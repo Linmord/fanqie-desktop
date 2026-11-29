@@ -1875,6 +1875,34 @@ html.moyu-window body {
   margin-left: auto;
 }
 
+.board-refresh.loading {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+/* 换一批后整块重挂一次，给一点淡入，让用户看出内容确实换了 */
+.board-fade {
+  animation: board-fade-in 0.22s ease-out;
+}
+
+@keyframes board-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.board-flash {
+  display: inline-block;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-3, #999);
+}
+
 .rank-card {
   position: relative;
 }
