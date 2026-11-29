@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import type { Book } from '@/types';
 
-export default function BookCard({ book }: { book: Book }) {
+export default function BookCard({ book, extra }: { book: Book; extra?: string }) {
   const nav = useNavigate();
 
   return (
@@ -16,6 +16,7 @@ export default function BookCard({ book }: { book: Book }) {
       />
       <div className="book-title" title={book.title}>{book.title}</div>
       <div className="book-author">{book.author}</div>
+      {extra && <div className="book-extra">{extra}</div>}
     </div>
   );
 }

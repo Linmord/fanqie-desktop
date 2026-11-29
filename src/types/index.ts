@@ -9,6 +9,10 @@ export interface Book {
   wordCount: number;
   status: '连载中' | '已完结';
   latestChapter: string;
+  /** APP 榜单里带的人在读数，网页接口没有这个字段 */
+  readCount?: number;
+  /** APP 榜单里带的书架收藏数 */
+  shelfCount?: number;
 }
 
 /** 章节信息 */
