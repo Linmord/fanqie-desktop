@@ -1202,6 +1202,11 @@ body {
   margin-left: 4px;
 }
 
+.bookshelf-progress.cover-only {
+  color: var(--text-3, #999);
+  font-style: italic;
+}
+
 .history-count {
   margin-left: 10px;
   font-size: 13px;
