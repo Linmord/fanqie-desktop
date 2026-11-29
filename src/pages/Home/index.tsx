@@ -6,7 +6,7 @@ import type { Book, RankBoardMeta } from '@/types';
 // 榜单目录由后端给（名称与说明都来自 App 侧的 cell 元信息），前端只保留分组渲染规则。
 const GROUP_LABEL: Record<string, string> = { main: '官方榜', pick: '男频女频' };
 
-// 榜单页先用上次的结果秒开，后台再刷新
+// 每个榜的上一批结果存在本地，切回来先秒开
 const BOARD_CACHE_KEY = 'fanqie.board.';
 
 // App 榜单里带 read_count（「xx 人在读」的原始数），转成和 App 一样的口语写法
@@ -26,110 +26,102 @@ function readBoardCache(id: string): Book[] {
   }
 }
 
-// round 每加一次就重拉一遍：和「切走再切回来」走的是同一段逻辑（重新挂载 + useEffect）。
-function Board({ board, round, onSettled }: { board: RankBoardMeta; round: number; onSettled: () => void }) {
-  const [books, setBooks] = useState<Book[]>(() => readBoardCache(board.id));
-  const [desc, setDesc] = useState(board.desc);
-  const [loading, setLoading] = useState(books.length === 0);
-  const [error, setError] = useState('');
-  // 数据真正换掉时再 +1，动画跟着新内容走
-  const [fadeKey, setFadeKey] = useState(0);
-  const settled = useRef(onSettled);
-  settled.current = onSettled;
-
-  useEffect(() => {
-    let cancelled = false;
-    setError('');
-    setLoading(true);
-    api
-      .rankBoard(board.id, board.id === 'random' ? 24 : 0)
-      .then((res) => {
-        if (cancelled) return;
-        setBooks(res.books);
-        setFadeKey((k) => k + 1);
-        if (res.desc) setDesc(res.desc);
-        try {
-          localStorage.setItem(BOARD_CACHE_KEY + board.id, JSON.stringify(res.books.slice(0, 40)));
-        } catch {
-          /* 存不下就算了，只是少了秒开 */
-        }
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message || '加载失败');
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-          settled.current();
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [board.id, round]);
-
-  if (loading && books.length === 0) return <div className="loading">加载中...</div>;
-  if (error && books.length === 0) return <div className="empty-state"><p>{error}</p></div>;
-  if (books.length === 0) {
-    return <div className="empty-state"><p>这个榜单暂时没有数据，请稍后再试</p></div>;
+function writeBoardCache(id: string, books: Book[]) {
+  try {
+    localStorage.setItem(BOARD_CACHE_KEY + id, JSON.stringify(books.slice(0, 40)));
+  } catch {
+    /* 存不下就算了，只是少了秒开 */
   }
+}
+
+type BoardData = { books: Book[]; desc: string };
+
+function RefreshIcon() {
   return (
-    <>
-      {desc && <p className="board-desc">{desc}</p>}
-      {/* key 跟着 round 走，换一批时整块重挂一次，触发淡入动画 */}
-      <div className="book-grid board-fade" key={fadeKey}>
-        {books.map((book, i) => (
-          <div key={book.id} className="rank-card">
-            <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
-            <BookCard book={book} extra={readCountText(book.readCount)} />
-          </div>
-        ))}
-      </div>
-    </>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M20 12a8 8 0 1 1-2.34-5.66" strokeLinecap="round" />
+      <path d="M20 4v4h-4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
 export default function Home() {
   const [boards, setBoards] = useState<RankBoardMeta[]>([]);
   const [active, setActive] = useState('recommend');
-  const [round, setRound] = useState(0);
-  const [refreshing, setRefreshing] = useState(false);
-  const [flash, setFlash] = useState('');
+  // 每个榜自己的第几批：切榜不动别人的批次，切回来还是原来那批
+  const [rounds, setRounds] = useState<Record<string, number>>({});
+  // key = 榜名@批次，同一批只拉一次
+  const [store, setStore] = useState<Record<string, BoardData>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [fadeKey, setFadeKey] = useState(0);
+  // 正在拉的那几批（key 集合），既用来防重也用来驱动按钮的加载态
+  const [loadingSet, setLoadingSet] = useState<Record<string, true>>({});
+  const inflight = useRef<Set<string>>(new Set());
+
+  const round = rounds[active] ?? 0;
+  const key = `${active}@${round}`;
+  const data = store[key];
+  const error = errors[key] || '';
 
   useEffect(() => {
     api.rankBoards().then((list) => {
       if (list.length === 0) return;
       setBoards(list);
-      // 首屏默认落在推荐榜
       setActive((cur) => (list.some((b) => b.id === cur) ? cur : 'recommend'));
     });
   }, []);
 
   const board = boards.find((b) => b.id === active);
+
+  useEffect(() => {
+    if (!active) return;
+    // 这一批已经有数据 / 正在拉，就什么都不做（切回来不重复请求）
+    if (store[key] || inflight.current.has(key)) return;
+
+    // 本地有缓存先顶上，再后台拉新的
+    const cached = readBoardCache(active);
+    if (cached.length > 0) {
+      setStore((s) => (s[key] ? s : { ...s, [key]: { books: cached, desc: board?.desc || '' } }));
+    }
+
+    let cancelled = false;
+    inflight.current.add(key);
+    setLoadingSet((s) => ({ ...s, [key]: true }));
+    api
+      .rankBoard(active, active === 'random' ? 24 : 0)
+      .then((res) => {
+        if (cancelled) return;
+        setStore((s) => ({ ...s, [key]: { books: res.books, desc: res.desc || board?.desc || '' } }));
+        writeBoardCache(active, res.books);
+        setFadeKey((k) => k + 1);
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setErrors((s) => ({ ...s, [key]: e.message || '加载失败' }));
+      })
+      .finally(() => {
+        inflight.current.delete(key);
+        setLoadingSet((s) => {
+          const next = { ...s };
+          delete next[key];
+          return next;
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [active, key]);
+
   const groups = ['main', 'pick'].filter((g) =>
     boards.some((b) => b.group === g && b.id !== 'random'),
   );
 
-  // 换一批：不切榜，只把 round 加一，让 Board 重跑一次请求（服务端每次都给新的一批）
+  // 换一批：只把当前榜的批次加一，触发上面那个 effect 重新拉一次
   const refresh = useCallback(() => {
-    if (refreshing) return;
-    setRefreshing(true);
-    setRound((r) => r + 1);
-  }, [refreshing]);
+    setRounds((r) => ({ ...r, [active]: (r[active] ?? 0) + 1 }));
+  }, [active]);
 
-  const settled = useCallback(() => {
-    setRefreshing(false);
-    setFlash('换了一批');
-    window.setTimeout(() => setFlash(''), 1200);
-  }, []);
-
-  // 切榜时也重置刷新态，免得按钮卡在加载中
-  const pick = useCallback((id: string) => {
-    setActive(id);
-    setRefreshing(false);
-  }, []);
-
-  const canRefresh = board && board.id !== 'random';
+  const refreshing = !!loadingSet[key];
 
   return (
     <div>
@@ -148,27 +140,45 @@ export default function Home() {
                   <button
                     key={b.id}
                     className={`category-tab${active === b.id ? ' active' : ''}`}
-                    onClick={() => pick(b.id)}
+                    onClick={() => setActive(b.id)}
                   >
                     {b.name}
                   </button>
                 ))}
               {g === 'main' && (
                 <button
-                  className={`btn-secondary board-refresh${refreshing ? ' loading' : ''}`}
+                  className={`board-refresh${refreshing ? ' loading' : ''}`}
                   onClick={refresh}
-                  disabled={!canRefresh || refreshing}
+                  disabled={refreshing}
                   title="重新拉一次这个榜，每次都是新的一批"
                 >
+                  <RefreshIcon />
                   {refreshing ? '换着…' : '换一批'}
                 </button>
               )}
             </div>
           ))}
 
-          {flash && <span className="board-flash">{flash}</span>}
-
-          {board && <Board key={board.id} board={board} round={round} onSettled={settled} />}
+          {error && !data ? (
+            <div className="empty-state"><p>{error}</p></div>
+          ) : !data ? (
+            <div className="loading">加载中...</div>
+          ) : data.books.length === 0 ? (
+            <div className="empty-state"><p>这个榜单暂时没有数据，请稍后再试</p></div>
+          ) : (
+            <>
+              {data.desc && <p className="board-desc">{data.desc}</p>}
+              {/* key 跟着批次走，换一批时整块重挂一次，触发淡入动画 */}
+              <div className="book-grid board-fade" key={fadeKey}>
+                {data.books.map((b, i) => (
+                  <div key={b.id} className="rank-card">
+                    <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
+                    <BookCard book={b} extra={readCountText(b.readCount)} />
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

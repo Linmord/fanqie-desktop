@@ -1871,13 +1871,57 @@ html.moyu-window body {
   letter-spacing: 0.04em;
 }
 
+/* 换一批：做成跟着标签走的小胶囊，不用大方块按钮 */
 .board-refresh {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px 6px 10px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.board-refresh svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  transition: transform 0.4s ease;
+}
+
+.board-refresh:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.board-refresh:hover:not(:disabled) svg {
+  transform: rotate(180deg);
 }
 
 .board-refresh.loading {
-  opacity: 0.7;
   cursor: progress;
+  color: var(--text-3, #999);
+}
+
+.board-refresh.loading svg {
+  animation: board-spin 0.9s linear infinite;
+}
+
+.board-refresh:disabled {
+  opacity: 0.75;
+}
+
+@keyframes board-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* 换一批后整块重挂一次，给一点淡入，让用户看出内容确实换了 */
