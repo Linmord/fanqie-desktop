@@ -242,6 +242,7 @@ export const ws: NativeAPI = {
   checkQrcode: (token) => call<QrcodeStatus>('checkQrcode', { token }),
   getUser: () => call<FanqieUser | null>('getUser'),
   logout: () => call<void>('logout'),
+  history: () => call<BookshelfItem[]>('history'),
   getCloudShelf: () => call<BookshelfItem[]>('getCloudShelf'),
   addToCloudShelf: (bookId) => call<void>('addToCloudShelf', { bookId }),
   removeFromCloudShelf: (bookId) => call<void>('removeFromCloudShelf', { bookId }),

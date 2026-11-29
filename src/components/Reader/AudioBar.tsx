@@ -8,7 +8,7 @@ import { useReader } from '@/stores/reader';
 import * as api from '@/services/api';
 
 const TITLE_PARA = 10000;
-const RATES = [0.75, 1, 1.25, 1.5, 2];
+const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const TONE_KEY = 'fq-audio-tone';
 const RATE_KEY = 'fq-audio-rate';
 

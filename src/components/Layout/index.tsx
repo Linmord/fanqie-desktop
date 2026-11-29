@@ -5,6 +5,7 @@ import {
   HomeOutlined,
   SearchOutlined,
   BookOutlined,
+  HistoryOutlined,
   UserOutlined,
   DesktopOutlined,
   SunOutlined,
@@ -30,6 +31,7 @@ const navItems = [
   { to: '/', icon: <HomeOutlined />, label: '发现' },
   { to: '/search', icon: <SearchOutlined />, label: '搜索' },
   { to: '/bookshelf', icon: <BookOutlined />, label: '书架' },
+  { to: '/history', icon: <HistoryOutlined />, label: '历史' },
 ];
 
 export default function Layout() {

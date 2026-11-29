@@ -44,6 +44,7 @@ export const native: NativeAPI = {
   checkQrcode: (token) => call('account_check_qrcode', { token }),
   getUser: () => call('account_get_user'),
   logout: () => call('account_logout'),
+  history: () => call('account_history'),
   getCloudShelf: () => call('account_get_cloud_shelf'),
   addToCloudShelf: (bookId) => call('account_add_to_cloud_shelf', { bookId }),
   removeFromCloudShelf: (bookId) => call('account_remove_from_cloud_shelf', { bookId }),

@@ -34,6 +34,8 @@ interface NativeAPI {
   checkQrcode(token: string): Promise<import('./types').QrcodeStatus>;
   getUser(): Promise<import('./types').FanqieUser | null>;
   logout(): Promise<void>;
+  /** 历史书架：云书架按最近阅读时间倒序（番茄没有独立的历史接口） */
+  history(): Promise<import('./types').BookshelfItem[]>;
   getCloudShelf(): Promise<import('./types').BookshelfItem[]>;
   addToCloudShelf(bookId: string): Promise<void>;
   removeFromCloudShelf(bookId: string): Promise<void>;

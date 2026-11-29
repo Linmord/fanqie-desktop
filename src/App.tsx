@@ -3,6 +3,7 @@ import Layout from './components/Layout';
 import Home from './pages/Home';
 import Search from './pages/Search';
 import Bookshelf from './pages/Bookshelf';
+import History from './pages/History';
 import BookDetail from './pages/BookDetail';
 import Reader from './pages/Reader';
 import Moyu from './pages/Moyu';
@@ -19,6 +20,7 @@ export default function App() {
           <Route index element={<Home />} />
           <Route path="/search" element={<Search />} />
           <Route path="/bookshelf" element={<Bookshelf />} />
+          <Route path="/history" element={<History />} />
           <Route path="/book/:id" element={<BookDetail />} />
         </Route>
       </Routes>

@@ -242,6 +242,25 @@ async fn account_logout() -> R<()> {
 
 #[tauri::command]
 async fn account_get_cloud_shelf() -> R<Value> {
+    enrich_shelf().await
+}
+
+/// 历史书架：APP 里那一栏没有独立接口，就是云书架按最近阅读时间倒序，
+/// 这里复用云书架的补全逻辑，再按 updatedAt（= read_timestamp）排一次。
+#[tauri::command]
+async fn account_history() -> R<Value> {
+    let mut shelf = enrich_shelf().await?;
+    if let Some(items) = shelf.as_array_mut() {
+        items.sort_by(|a, b| {
+            let ua = str_of(&a["updatedAt"]);
+            let ub = str_of(&b["updatedAt"]);
+            ub.cmp(&ua)
+        });
+    }
+    Ok(shelf)
+}
+
+async fn enrich_shelf() -> R<Value> {
     let mut shelf = account::get_cloud_shelf().await?;
     let Some(items) = shelf.as_array_mut() else { return Ok(shelf) };
 
@@ -421,6 +440,7 @@ macro_rules! handlers {
             account_get_user,
             account_logout,
             account_get_cloud_shelf,
+            account_history,
             account_add_to_cloud_shelf,
             account_remove_from_cloud_shelf,
             account_update_cloud_progress,

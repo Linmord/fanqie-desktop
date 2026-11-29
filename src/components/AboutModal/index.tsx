@@ -3,6 +3,32 @@ import { GithubOutlined, MessageOutlined } from '@ant-design/icons';
 import logo from '@/assets/logo.png';
 
 const REPO = 'https://github.com/MoYiC6/fanqie-desktop';
+const FORK_REPO = 'https://github.com/Linmord/fanqie-desktop';
+const GATEWAY_REPO = 'https://github.com/Linmord/fanqie-go';
+
+// 本 fork 相对上游做的事，改了这里等于同时改了「关于」弹窗里给用户看的说明
+const forkChanges = [
+  {
+    name: 'Go 重写的后端网关',
+    url: GATEWAY_REPO,
+    note: '把上游的 Rust 后端逐接口移植成 Go（crypto ⇄ fcrypto、webapi、appapi），并让 fanqie-server 直接托管这份前端，纯浏览器也能跑',
+  },
+  {
+    name: '听书倍速加到 3x',
+    url: '',
+    note: '原来最高 2x，现在补上 2.5x 与 3x',
+  },
+  {
+    name: '新增「历史」页',
+    url: '',
+    note: '番茄没有独立的历史接口，这里用云书架按最近阅读时间倒序，单独做成一个入口',
+  },
+  {
+    name: '修复书籍状态显示',
+    url: '',
+    note: '网页端 creationStatus 的语义是 0 = 已完结、1 = 连载中，上游解析反了，导致所有书都显示已完结',
+  },
+];
 
 const references = [
   { name: 'Jees996/fanqie-novel-downloader', url: 'https://github.com/Jees996/fanqie-novel-downloader', note: 'App 接口签名与正文解密' },
@@ -35,6 +61,27 @@ export default function AboutModal({ open, onClose }: Props) {
             <MessageOutlined /> 反馈问题
           </a>
         </div>
+
+        <section className="about-section">
+          <h3>本版（Linmord fork）的改动</h3>
+          <p className="about-fork-note">
+            这一版在上游基础上做了下面的改动，后端换成了 Go 实现：
+            <a href={FORK_REPO} target="_blank" rel="noreferrer">前端仓库</a>
+            <a href={GATEWAY_REPO} target="_blank" rel="noreferrer">Go 网关</a>
+          </p>
+          <ul>
+            {forkChanges.map((c) => (
+              <li key={c.name}>
+                {c.url ? (
+                  <a href={c.url} target="_blank" rel="noreferrer">{c.name}</a>
+                ) : (
+                  <strong>{c.name}</strong>
+                )}
+                <span>{c.note}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
 
         <section className="about-section">
           <h3>参考的开源项目</h3>

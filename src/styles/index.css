@@ -1202,6 +1202,10 @@ body {
   margin-left: 4px;
 }
 
+.about-fork-note {
+  margin-bottom: 2px;
+}
+
 .account-btn {
   width: 100%;
   display: flex;
