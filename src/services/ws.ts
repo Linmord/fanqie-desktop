@@ -20,6 +20,8 @@ import type {
   MoyuPrefs,
   ParaComment,
   QrcodeStatus,
+  RankBoardMeta,
+  RankBoardResult,
   ReaderSettings,
   ReplyPage,
   SearchResult,
@@ -228,6 +230,8 @@ export const ws: NativeAPI = {
   categories: () => call<{ id: string; name: string; children: { id: string; name: string }[] }[]>('categories'),
   ranking: (rankId = '', page = 0) => call<SearchResult>('ranking', { rankId, page }),
   recommend: () => call<{ title: string; books: Book[] }[]>('recommend'),
+  rankBoards: () => call<RankBoardMeta[]>('rankBoards'),
+  rankBoard: (id, limit = 0) => call<RankBoardResult>('rankBoard', { id, limit }),
 
   getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
   addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),

@@ -1,176 +1,136 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import BookCard from '@/components/BookCard';
 import * as api from '@/services/api';
-import type { Book } from '@/types';
+import type { Book, RankBoardMeta } from '@/types';
 
-type CategoryGroup = Awaited<ReturnType<typeof api.categories>>[number];
-type RecommendSection = Awaited<ReturnType<typeof api.recommend>>[number];
+// 榜单目录由后端给（名称与说明都来自 App 侧的 cell 元信息），前端只保留分组渲染规则。
+const GROUP_LABEL: Record<string, string> = { main: '官方榜', pick: '男频女频' };
 
-const RECOMMEND = 'recommend';
-const TOP = 'top';
-// 与官网排行页一致：2 阅读榜，1 新书榜
-const RANK_MOLDS = [
-  { id: '2', name: '阅读榜' },
-  { id: '1', name: '新书榜' },
-];
+// 榜单页先用上次的结果秒开，后台再刷新
+const BOARD_CACHE_KEY = 'fanqie.board.';
 
-// 推荐页先用上次的结果秒开，后台再刷新
-const RECOMMEND_CACHE_KEY = 'fanqie.recommend';
-
-function readRecommendCache(): RecommendSection[] {
+function readBoardCache(id: string): Book[] {
   try {
-    const list = JSON.parse(localStorage.getItem(RECOMMEND_CACHE_KEY) || '[]');
+    const list = JSON.parse(localStorage.getItem(BOARD_CACHE_KEY + id) || '[]');
     return Array.isArray(list) ? list : [];
   } catch {
     return [];
   }
 }
 
-function Recommend() {
-  const [sections, setSections] = useState<RecommendSection[]>(readRecommendCache);
-  const [loading, setLoading] = useState(sections.length === 0);
-
-  useEffect(() => {
-    api.recommend().then((list) => {
-      if (list.length > 0) {
-        setSections(list);
-        try {
-          localStorage.setItem(RECOMMEND_CACHE_KEY, JSON.stringify(list));
-        } catch { /* 存不下就算了，只是少了秒开 */ }
-      }
-      setLoading(false);
-    });
-  }, []);
-
-  if (loading) return <div className="loading">加载中...</div>;
-  if (sections.length === 0) {
-    return <div className="empty-state"><p>暂无内容，请稍后再试</p></div>;
-  }
-  return (
-    <>
-      {sections.map((s) => (
-        <section key={s.title} className="discover-section">
-          <h2 className="section-title">{s.title}</h2>
-          <div className="book-grid">
-            {s.books.map((book) => <BookCard key={book.id} book={book} />)}
-          </div>
-        </section>
-      ))}
-    </>
-  );
-}
-
-function Ranking({ rankId }: { rankId: string }) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
+function Board({ board, round }: { board: RankBoardMeta; round: number }) {
+  const [books, setBooks] = useState<Book[]>(() => readBoardCache(board.id));
+  const [desc, setDesc] = useState(board.desc);
+  const [loading, setLoading] = useState(books.length === 0);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     let cancelled = false;
+    setError('');
     setLoading(true);
-    api.ranking(rankId, page).then((res) => {
-      if (cancelled) return;
-      setBooks((prev) => {
-        if (page === 0) return res.books;
-        const seen = new Set(prev.map((b) => b.id));
-        return [...prev, ...res.books.filter((b) => !seen.has(b.id))];
+    // 换一批要连拉几次去重，后端按 limit 处理
+    api
+      .rankBoard(board.id, board.id === 'random' ? 24 : 0)
+      .then((res) => {
+        if (cancelled) return;
+        setBooks(res.books);
+        if (res.desc) setDesc(res.desc);
+        try {
+          localStorage.setItem(BOARD_CACHE_KEY + board.id, JSON.stringify(res.books.slice(0, 40)));
+        } catch {
+          /* 存不下就算了，只是少了秒开 */
+        }
+      })
+      .catch((e: Error) => {
+        if (!cancelled) setError(e.message || '加载失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
-      setHasMore(res.hasMore);
-      setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [rankId, page]);
+    return () => {
+      cancelled = true;
+    };
+  }, [board.id, round]);
 
+  if (loading && books.length === 0) return <div className="loading">加载中...</div>;
+  if (error && books.length === 0) return <div className="empty-state"><p>{error}</p></div>;
   if (books.length === 0) {
-    return loading
-      ? <div className="loading">加载中...</div>
-      : <div className="empty-state"><p>暂无内容，请稍后再试</p></div>;
+    return <div className="empty-state"><p>这个榜单暂时没有数据，请稍后再试</p></div>;
   }
   return (
     <>
+      {desc && <p className="board-desc">{desc}</p>}
       <div className="book-grid">
-        {books.map((book) => <BookCard key={book.id} book={book} />)}
+        {books.map((book, i) => (
+          <div key={book.id} className="rank-card">
+            <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
+            <BookCard book={book} />
+          </div>
+        ))}
       </div>
-      {loading ? (
-        <div className="loading">加载中...</div>
-      ) : hasMore && (
-        <div className="load-more">
-          <button className="btn-secondary" onClick={() => setPage((p) => p + 1)}>加载更多</button>
-        </div>
-      )}
     </>
   );
 }
 
 export default function Home() {
-  const [groups, setGroups] = useState<CategoryGroup[]>([]);
-  const [tab, setTab] = useState(RECOMMEND);
-  const [mold, setMold] = useState(RANK_MOLDS[0].id);
-  const [categoryId, setCategoryId] = useState('');
+  const [boards, setBoards] = useState<RankBoardMeta[]>([]);
+  const [active, setActive] = useState('recommend');
+  const [round, setRound] = useState(0);
 
   useEffect(() => {
-    api.categories().then(setGroups);
+    api.rankBoards().then((list) => {
+      if (list.length === 0) return;
+      setBoards(list);
+      // 首屏默认落在推荐榜
+      setActive((cur) => (list.some((b) => b.id === cur) ? cur : 'recommend'));
+    });
   }, []);
 
-  const group = groups.find((g) => g.id === tab);
+  const board = boards.find((b) => b.id === active);
+  const groups = ['main', 'pick'].filter((g) => boards.some((b) => b.group === g));
 
-  const selectTab = (id: string) => {
-    setTab(id);
-    const first = groups.find((g) => g.id === id)?.children[0]?.id;
-    if (first) setCategoryId(first);
-  };
+  // cell 榜在服务端是固定的 30 本，重取也没变化；「换一批」直接跳随机榜再重拉。
+  const refresh = useCallback(() => {
+    setActive('random');
+    setRound((r) => r + 1);
+  }, []);
 
   return (
     <div>
       <h1 className="page-title">发现好书</h1>
 
-      <div className="category-tabs">
-        {[{ id: RECOMMEND, name: '推荐' }, { id: TOP, name: '巅峰榜' }, ...groups].map((g) => (
-          <button
-            key={g.id}
-            className={`category-tab${tab === g.id ? ' active' : ''}`}
-            onClick={() => selectTab(g.id)}
-          >
-            {g.name}
-          </button>
-        ))}
-        {group && (
-          <div className="rank-molds">
-            {RANK_MOLDS.map((m) => (
-              <button
-                key={m.id}
-                className={`category-tab${mold === m.id ? ' active' : ''}`}
-                onClick={() => setMold(m.id)}
-              >
-                {m.name}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {group && (
-        <div className="category-tabs">
-          {group.children.map((cat) => (
-            <button
-              key={cat.id}
-              className={`category-tab${categoryId === cat.id ? ' active' : ''}`}
-              onClick={() => setCategoryId(cat.id)}
-            >
-              {cat.name}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {tab === TOP ? (
-        <Ranking key={TOP} rankId={TOP} />
-      ) : group && categoryId ? (
-        // 用 key 让换榜单时从第一页重新加载
-        <Ranking key={`${group.id}_${mold}_${categoryId}`} rankId={`${group.id}_${mold}_${categoryId}`} />
+      {boards.length === 0 ? (
+        <div className="loading">加载中...</div>
       ) : (
-        <Recommend />
+        <>
+          {groups.map((g) => (
+            <div key={g} className="category-tabs board-tabs">
+              <span className="board-group-label">{GROUP_LABEL[g] || g}</span>
+              {boards
+                .filter((b) => b.group === g)
+                .map((b) => (
+                  <button
+                    key={b.id}
+                    className={`category-tab${active === b.id ? ' active' : ''}`}
+                    onClick={() => setActive(b.id)}
+                  >
+                    {b.name}
+                  </button>
+                ))}
+              {g === 'main' && (
+                <button
+                  className="btn-secondary board-refresh"
+                  onClick={refresh}
+                  title="随机换一批热门书"
+                >
+                  换一批
+                </button>
+              )}
+            </div>
+          ))}
+
+          {board && <Board key={board.id} board={board} round={round} />}
+        </>
       )}
     </div>
   );

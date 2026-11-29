@@ -33,6 +33,8 @@ export const native: NativeAPI = {
   categories: () => call('api_categories'),
   ranking: (rankId, page) => call('api_ranking', { rankId, page }),
   recommend: () => call('api_recommend'),
+  rankBoards: () => call('api_rank_boards'),
+  rankBoard: (id, limit) => call('api_rank_board', { id, limit }),
 
   getBookshelf: () => call('store_get_bookshelf'),
   addToBookshelf: (item) => call('store_add_to_bookshelf', { item }),

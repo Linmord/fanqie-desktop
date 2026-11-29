@@ -20,6 +20,10 @@ interface NativeAPI {
   categories(): Promise<{ id: string; name: string; children: { id: string; name: string }[] }[]>;
   ranking(rankId?: string, page?: number): Promise<import('./types').SearchResult>;
   recommend(): Promise<{ title: string; books: import('./types').Book[] }[]>;
+  /** 榜单目录（App 侧排行榜的各个榜） */
+  rankBoards(): Promise<import('./types').RankBoardMeta[]>;
+  /** 某个榜单的书；limit>0 时随机榜会多拉几轮去重 */
+  rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
 
   getBookshelf(): Promise<import('./types').BookshelfItem[]>;
   addToBookshelf(item: import('./types').BookshelfItem): Promise<import('./types').BookshelfItem[]>;

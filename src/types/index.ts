@@ -28,6 +28,25 @@ export interface SearchResult {
   hasMore: boolean;
 }
 
+/** 榜单目录项（列表页 tab 用，不含书） */
+export interface RankBoardMeta {
+  id: string;
+  name: string;
+  desc: string;
+  /** main 官方榜 / pick 男频女频 */
+  group: string;
+}
+
+/** 一个榜单的书 */
+export interface RankBoardResult {
+  id: string;
+  name: string;
+  desc: string;
+  books: Book[];
+  total: number;
+  hasMore: boolean;
+}
+
 /** 书架条目 */
 export interface BookshelfItem {
   book: Book;
