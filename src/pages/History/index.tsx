@@ -52,7 +52,7 @@ export default function History() {
         </div>
         <div className="empty-state">
           <p>登录后可以看到最近在读的书</p>
-          <p>这里的数据来自番茄账号的云书架，按最近阅读时间倒序</p>
+          <p>这里的数据来自番茄账号的阅读历史（最近 200 条），按阅读时间倒序</p>
           <button className="btn-primary" onClick={openLogin} style={{ marginTop: 12 }}>
             登录番茄账号
           </button>
@@ -66,7 +66,9 @@ export default function History() {
   return (
     <div>
       <div className="shelf-header">
-        <h1 className="page-title">历史阅读</h1>
+        <h1 className="page-title">
+          历史阅读{items.length > 0 && <span className="history-count">{items.length} 本</span>}
+        </h1>
         <button className="shelf-sync" onClick={load}>
           <ReloadOutlined /> 刷新
         </button>
@@ -77,7 +79,7 @@ export default function History() {
       {items.length === 0 ? (
         <div className="empty-state">
           <p>还没有阅读记录</p>
-          <p>在番茄小说或本客户端里读过的书会出现在这里</p>
+          <p>在番茄小说或本客户端里读过的书会出现在这里，包括没加入书架的</p>
         </div>
       ) : (
         <div className="book-grid">
