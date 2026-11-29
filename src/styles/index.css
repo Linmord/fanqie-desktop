@@ -976,6 +976,7 @@ body {
 
 .detail-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: auto;
 }
@@ -988,6 +989,7 @@ body {
   border-radius: 8px;
   cursor: pointer;
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .btn-primary:hover {
@@ -1002,6 +1004,7 @@ body {
   border-radius: 8px;
   cursor: pointer;
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .btn-secondary:hover {
@@ -1998,101 +2001,62 @@ html.moyu-window body {
   font-size: 13px;
   color: var(--text-3, #999);
 }
-
-.board-tabs {
-  flex-wrap: wrap;
+/* ---- 离线下载 ---- */
+.offline-progress {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
 }
-
-/* 换一批：做成跟着标签走的小胶囊，不用大方块按钮 */
-.board-refresh {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 12px 6px 10px;
-  border-radius: 20px;
-  border: 1px solid var(--border);
-  background: transparent;
+.offline-bar {
+  display: inline-block;
+  width: 64px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.offline-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width .3s ease;
+}
+.offline-text {
+  font-size: 12px;
   color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  font-variant-numeric: tabular-nums;
 }
-
-.board-refresh svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-  transition: transform 0.4s ease;
+.offline-done-wrap {
+  display: inline-flex;
 }
-
-.board-refresh:hover:not(:disabled) {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.offline-done {
+  gap: 4px;
 }
-
-.board-refresh:hover:not(:disabled) svg {
-  transform: rotate(180deg);
-}
-
-.board-refresh.loading {
-  cursor: progress;
+.offline-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
   color: var(--text-3, #999);
 }
-
-.board-refresh.loading svg {
-  animation: board-spin 0.9s linear infinite;
+.offline-hint.error {
+  color: #f5222d;
 }
-
-.board-refresh:disabled {
-  opacity: 0.75;
-}
-
-@keyframes board-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* 换一批后整块重挂一次，给一点淡入，让用户看出内容确实换了 */
-.board-fade {
-  animation: board-fade-in 0.22s ease-out;
-}
-
-@keyframes board-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.rank-card {
-  position: relative;
-}
-
-.rank-badge {
+/* 书架卡片右上角的离线角标 */
+.offline-badge {
   position: absolute;
+  right: 6px;
   top: 6px;
-  left: 6px;
-  z-index: 2;
-  min-width: 22px;
-  padding: 1px 6px;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.55);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, .55);
   color: #fff;
-  font-size: 12px;
-  line-height: 18px;
-  text-align: center;
+  font-size: 10px;
+  line-height: 1.5;
+  pointer-events: none;
 }
-
-.rank-badge.top {
-  background: #f5222d;
+.offline-badge.downloading {
+  background: var(--accent);
 }

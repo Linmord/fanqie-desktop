@@ -180,6 +180,26 @@ export interface ReplyPage {
   hasMore: boolean;
 }
 
+/** 一本书的离线下载状态：state 为 downloading / done / canceled / error */
+export interface OfflineItem {
+  bookId: string;
+  title: string;
+  /** 全书章节数 */
+  total: number;
+  /** 已落盘的章节数 */
+  done: number;
+  /** 取不到正文的章节数（多半未购买） */
+  failed: number;
+  /** 0~100，后端算好的百分比 */
+  percent: number;
+  state: 'downloading' | 'done' | 'canceled' | 'error';
+  error?: string;
+  /** 失败章节的条数 */
+  missing: number;
+  startedAt: number;
+  updatedAt: number;
+}
+
 /** 摸鱼窗口的位置大小和外观；opacity 是底色不透明度 0~0.6，color 是文字颜色 */
 export interface MoyuPrefs {
   bounds: { x: number; y: number; width: number; height: number } | null;

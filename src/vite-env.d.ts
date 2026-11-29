@@ -45,6 +45,13 @@ interface NativeAPI {
   removeFromCloudShelf(bookId: string): Promise<void>;
   updateCloudProgress(bookId: string, itemId: string, index: number, progress: number): Promise<void>;
 
+  /** 离线下载：整本书正文落盘，断网也能读（Tauri 版未实现，保持可选） */
+  offlineList?(): Promise<import('./types').OfflineItem[]>;
+  offlineStatus?(bookId: string): Promise<import('./types').OfflineItem | null>;
+  offlineDownload?(bookId: string, title?: string): Promise<import('./types').OfflineItem>;
+  offlineCancel?(bookId: string): Promise<import('./types').OfflineItem>;
+  offlineRemove?(bookId: string): Promise<void>;
+
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
   getAppearance(): Promise<import('./types').Appearance>;

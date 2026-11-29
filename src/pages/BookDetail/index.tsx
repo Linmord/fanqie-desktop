@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeftOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, CloudDownloadOutlined, DeleteOutlined } from '@ant-design/icons';
 import * as api from '@/services/api';
 import { useBookshelf } from '@/stores/bookshelf';
-import type { Book, Chapter } from '@/types';
+import type { Book, Chapter, OfflineItem } from '@/types';
+
+const errText = (e: unknown) =>
+  (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+const STATE_TEXT: Record<OfflineItem['state'], string> = {
+  downloading: '下载中',
+  done: '已离线',
+  canceled: '已暂停',
+  error: '下载失败',
+};
 
 export default function BookDetail() {
   const { id } = useParams<{ id: string }>();
@@ -13,6 +23,11 @@ export default function BookDetail() {
   const [book, setBook] = useState<Book | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState<OfflineItem | null>(null);
+  const [offlineErr, setOfflineErr] = useState('');
+  const [starting, setStarting] = useState(false);
+  // 下载在网关后台跑，这里靠轮询拿进度，页面关掉也不影响下载
+  const timer = useRef<number>(0);
 
   const inShelf = id ? isInShelf(id) : false;
 
@@ -24,7 +39,28 @@ export default function BookDetail() {
       setChapters(chs);
       setLoading(false);
     });
+    if (api.canOffline) api.offlineStatus(id).then(setOffline).catch(() => setOffline(null));
   }, [id]);
+
+  const poll = useCallback(() => {
+    if (!id || !api.canOffline) return;
+    window.clearInterval(timer.current);
+    timer.current = window.setInterval(() => {
+      api
+        .offlineStatus(id)
+        .then((it) => {
+          setOffline(it);
+          if (!it || it.state !== 'downloading') window.clearInterval(timer.current);
+        })
+        .catch(() => window.clearInterval(timer.current));
+    }, 1200);
+  }, [id]);
+
+  useEffect(() => () => window.clearInterval(timer.current), []);
+  // 进页面时如果这本书正在下载，接着显示进度
+  useEffect(() => {
+    if (book && offline && offline.state === 'downloading') poll();
+  }, [book, offline, poll]);
 
   // 站内来过就能后退，直接开链接进来的就退到发现页
   const goBack = () => {
@@ -32,6 +68,36 @@ export default function BookDetail() {
     if (typeof idx === 'number' && idx > 0) nav(-1);
     else nav('/');
   };
+
+  const startOffline = useCallback(() => {
+    if (!book) return;
+    setOfflineErr('');
+    setStarting(true);
+    api
+      .offlineDownload(book.id, book.title)
+      .then((it) => {
+        setOffline(it);
+        poll();
+      })
+      .catch((e) => setOfflineErr(errText(e)))
+      .finally(() => setStarting(false));
+  }, [book, poll]);
+
+  const cancelOffline = useCallback(() => {
+    if (!book) return;
+    api
+      .offlineCancel(book.id)
+      .then(setOffline)
+      .catch((e) => setOfflineErr(errText(e)));
+  }, [book]);
+
+  const removeOffline = useCallback(() => {
+    if (!book) return;
+    api
+      .offlineRemove(book.id)
+      .then(() => setOffline(null))
+      .catch((e) => setOfflineErr(errText(e)));
+  }, [book]);
 
   const backBar = (
     <button className="detail-back" onClick={goBack}>
@@ -71,6 +137,44 @@ export default function BookDetail() {
     }
   };
 
+  // 离线按钮的四种形态：没下过 / 下载中 / 下完 / 断了
+  const offlineButton = (() => {
+    if (!api.canOffline) return null;
+    if (!offline) {
+      return (
+        <button className="btn-secondary" onClick={startOffline} disabled={starting || chapters.length === 0}>
+          <CloudDownloadOutlined /> {starting ? '准备中…' : '下载离线'}
+        </button>
+      );
+    }
+    if (offline.state === 'downloading') {
+      return (
+        <button className="btn-secondary offline-progress" onClick={cancelOffline} title="点击暂停">
+          <span className="offline-bar">
+            <span className="offline-bar-fill" style={{ width: `${offline.percent}%` }} />
+          </span>
+          <span className="offline-text">
+            {offline.done} / {offline.total} 章
+          </span>
+        </button>
+      );
+    }
+    return (
+      <span className="offline-done-wrap">
+        <button
+          className="btn-secondary offline-done"
+          onClick={offline.state === 'done' ? removeOffline : startOffline}
+          title={offline.state === 'done' ? '删除离线文件' : '继续下载'}
+        >
+          {offline.state === 'done' ? <DeleteOutlined /> : <CloudDownloadOutlined />}
+          {offline.state === 'done'
+            ? `${STATE_TEXT.done} ${offline.done} 章`
+            : `${STATE_TEXT[offline.state]}，点此继续`}
+        </button>
+      </span>
+    );
+  })();
+
   return (
     <div>
       {backBar}
@@ -97,7 +201,17 @@ export default function BookDetail() {
             >
               {inShelf ? '移出书架' : '加入书架'}
             </button>
+            {offlineButton}
           </div>
+          {offline?.state === 'done' && offline.failed > 0 && (
+            <p className="offline-hint">
+              {offline.failed} 章没取到正文（多半是会员章节），其余已保存在本地
+            </p>
+          )}
+          {offline?.state === 'error' && offline.error && (
+            <p className="offline-hint error">{offline.error}</p>
+          )}
+          {offlineErr && <p className="offline-hint error">{offlineErr}</p>}
         </div>
       </div>
 

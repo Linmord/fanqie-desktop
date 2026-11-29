@@ -18,6 +18,7 @@ import type {
   CommentPage,
   FanqieUser,
   MoyuPrefs,
+  OfflineItem,
   ParaComment,
   QrcodeStatus,
   RankBoardMeta,
@@ -252,6 +253,13 @@ export const ws: NativeAPI = {
   removeFromCloudShelf: (bookId) => call<void>('removeFromCloudShelf', { bookId }),
   updateCloudProgress: (bookId, itemId, index, progress) =>
     call<void>('updateCloudProgress', { bookId, itemId, index, progress }),
+
+  // 离线下载：正文由网关批量拉取落盘，这里只要状态
+  offlineList: () => call<OfflineItem[]>('offlineList'),
+  offlineStatus: (bookId) => call<OfflineItem | null>('offlineStatus', { bookId }),
+  offlineDownload: (bookId, title = '') => call<OfflineItem>('offlineDownload', { bookId, title }),
+  offlineCancel: (bookId) => call<OfflineItem>('offlineCancel', { bookId }),
+  offlineRemove: (bookId) => call<void>('offlineRemove', { bookId }),
 
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),

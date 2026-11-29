@@ -4,7 +4,7 @@ import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
 import * as api from '@/services/api';
-import type { BookshelfItem } from '@/types';
+import type { BookshelfItem, OfflineItem } from '@/types';
 
 type Tab = 'shelf' | 'history';
 
@@ -71,10 +71,41 @@ export default function Bookshelf() {
   // 刚同步过的 60 秒内来回切选项卡不再重拉（历史 507 本要好几秒）
   const histFreshAt = useRef(0);
   const shelfFreshAt = useRef(0);
+  // 哪些书已经下到本地，卡片右上角挂个角标
+  const [offlineMap, setOfflineMap] = useState<Record<string, OfflineItem>>({});
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // 有书在下载时每 3 秒刷一次状态，全下完就停
+  useEffect(() => {
+    if (!api.canOffline) return;
+    let alive = true;
+    let timer = 0;
+    const tick = () => {
+      api
+        .offlineList()
+        .then((list) => {
+          if (!alive) return;
+          const map: Record<string, OfflineItem> = {};
+          list.forEach((it) => {
+            map[it.bookId] = it;
+          });
+          setOfflineMap(map);
+          const busy = list.some((it) => it.state === 'downloading');
+          if (alive && busy) timer = window.setTimeout(tick, 3000);
+        })
+        .catch(() => {
+          /* 拿不到就不显示角标 */
+        });
+    };
+    tick();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [tab]);
 
   // 进页面先用本地缓存顶上，避免每次刷新都空白等三五秒
   useEffect(() => {
@@ -140,6 +171,17 @@ export default function Bookshelf() {
       sync();
     }
   }, [tab, user, sync, syncHistory]);
+
+  // 卡片右上角的离线角标：下载中显示百分比，下完显示「离线」
+  const offlineBadge = (bookId: string) => {
+    const it = offlineMap[bookId];
+    if (!it) return null;
+    if (it.state === 'downloading') {
+      return <span className="offline-badge downloading">{it.percent}%</span>;
+    }
+    if (it.state === 'done') return <span className="offline-badge">离线</span>;
+    return null;
+  };
 
   const shelfHeader = (
     <div className="shelf-header">
@@ -270,6 +312,7 @@ export default function Bookshelf() {
                   else nav(`/book/${item.book.id}`);
                 }}
               >
+                {offlineBadge(item.book.id)}
                 <img
                   className="book-cover"
                   src={item.book.cover || undefined}
@@ -336,6 +379,7 @@ export default function Bookshelf() {
               >
                 ×
               </button>
+              {offlineBadge(item.book.id)}
               <img
                 className="book-cover"
                 src={item.book.cover || undefined}

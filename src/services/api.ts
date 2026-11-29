@@ -117,6 +117,18 @@ export const addToCloudShelf = api.addToCloudShelf.bind(api);
 export const removeFromCloudShelf = api.removeFromCloudShelf.bind(api);
 export const updateCloudProgress = api.updateCloudProgress.bind(api);
 
+// 离线下载：Tauri 版还没实现，可选链兜住，界面上也据此隐藏入口
+export const canOffline = typeof api.offlineList === 'function';
+export const offlineList = () => api.offlineList?.() ?? Promise.resolve([]);
+export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? Promise.resolve(null);
+export const offlineDownload = (bookId: string, title?: string) =>
+  api.offlineDownload
+    ? api.offlineDownload(bookId, title)
+    : Promise.reject(new Error('当前客户端不支持离线下载'));
+export const offlineCancel = (bookId: string) =>
+  api.offlineCancel ? api.offlineCancel(bookId) : Promise.reject(new Error('当前客户端不支持离线下载'));
+export const offlineRemove = (bookId: string) => api.offlineRemove?.(bookId) ?? Promise.resolve();
+
 export const getBookmarks = api.getBookmarks.bind(api);
 export const saveBookmarks = api.saveBookmarks.bind(api);
 export const getSettings = api.getSettings.bind(api);
