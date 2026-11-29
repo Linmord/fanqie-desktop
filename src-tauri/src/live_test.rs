@@ -13,8 +13,7 @@ fn live_全链路() {
     util::init_root(dir.clone());
     // 设备注册走 i.snssdk.com，部分网络环境下握手会被掐断；有旧版已注册的设备就直接沿用
     if let Some(home) = std::env::var_os("HOME") {
-        let old = std::path::Path::new(&home)
-            .join("Library/Application Support/fanqie-desktop/data/device.json");
+        let old = std::path::Path::new(&home).join("Library/Application Support/fanqie-desktop/data/device.json");
         if old.exists() {
             std::fs::create_dir_all(dir.join("data")).unwrap();
             std::fs::copy(old, dir.join("data/device.json")).unwrap();
@@ -38,33 +37,18 @@ fn live_全链路() {
         assert!(arr.len() > 3, "目录为空");
         chapters::register_book(&book_id, arr.iter().map(|c| str_of(&c["id"])).collect());
         let first = str_of(&arr[0]["id"]);
-        println!(
-            "目录 {} 章，首章 id={} {}",
-            arr.len(),
-            first,
-            arr[0]["title"]
-        );
+        println!("目录 {} 章，首章 id={} {}", arr.len(), first, arr[0]["title"]);
 
-        let ch = chapters::get_chapter(api.clone(), &first)
-            .await
-            .expect("正文");
-        println!(
-            "正文 {} 段，首段：{}",
-            ch.para_idx.len(),
-            ch.content.lines().next().unwrap_or("")
-        );
+        let ch = chapters::get_chapter(api.clone(), &first).await.expect("正文");
+        println!("正文 {} 段，首段：{}", ch.para_idx.len(), ch.content.lines().next().unwrap_or(""));
         assert!(!ch.content.is_empty());
         // 第二章应已被预取进缓存
         let t = std::time::Instant::now();
         let second = str_of(&arr[1]["id"]);
-        chapters::get_chapter(api.clone(), &second)
-            .await
-            .expect("第二章");
+        chapters::get_chapter(api.clone(), &second).await.expect("第二章");
         println!("第二章耗时 {:?}（预取命中应远小于 6s）", t.elapsed());
 
-        let long = chapters::get_chapter(api.clone(), &str_of(&arr[10]["id"]))
-            .await
-            .expect("第十一章");
+        let long = chapters::get_chapter(api.clone(), &str_of(&arr[10]["id"])).await.expect("第十一章");
         assert!(long.content.chars().count() > 200, "正文过短");
         println!("第十一章 {} 字", long.content.chars().count());
 
@@ -75,28 +59,15 @@ fn live_全链路() {
         println!("音色 {} 个", tones.as_array().unwrap().len());
 
         let rank = webapi::get_ranking("1_2_1141", 0).await;
-        println!(
-            "排行 {} 本，首本：{}",
-            rank["books"].as_array().unwrap().len(),
-            rank["books"][0]["title"]
-        );
+        println!("排行 {} 本，首本：{}", rank["books"].as_array().unwrap().len(), rank["books"][0]["title"]);
         assert!(!rank["books"].as_array().unwrap().is_empty());
         let top = webapi::get_ranking("top", 0).await;
         println!("巅峰榜 {} 本", top["books"].as_array().unwrap().len());
         let rec = webapi::get_recommend().await;
         println!("首页推荐 {} 组", rec.as_array().unwrap().len());
         assert!(!rec.as_array().unwrap().is_empty());
-        println!(
-            "表情 {} 个",
-            webapi::get_emojis().await.as_object().unwrap().len()
-        );
-        println!(
-            "网页搜索兜底 {} 本",
-            webapi::search("三体", 0).await["books"]
-                .as_array()
-                .unwrap()
-                .len()
-        );
+        println!("表情 {} 个", webapi::get_emojis().await.as_object().unwrap().len());
+        println!("网页搜索兜底 {} 本", webapi::search("三体", 0).await["books"].as_array().unwrap().len());
     });
     let _ = std::fs::remove_dir_all(dir);
 }

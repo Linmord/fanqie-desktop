@@ -44,9 +44,7 @@ fn with<T>(f: impl FnOnce(&mut Account) -> T) -> T {
 }
 
 fn has_session_in(acc: &Account) -> bool {
-    SESSION_KEYS
-        .iter()
-        .any(|k| acc.jar.get(*k).map_or(false, |v| !v.is_empty()))
+    SESSION_KEYS.iter().any(|k| acc.jar.get(*k).map_or(false, |v| !v.is_empty()))
 }
 
 fn has_session() -> bool {
@@ -98,13 +96,7 @@ fn merge_cookies(headers: &reqwest::header::HeaderMap) {
 }
 
 fn cookie_header_raw() -> String {
-    with(|a| {
-        a.jar
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })
+    with(|a| a.jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
 }
 
 struct Opts<'a> {
@@ -115,11 +107,7 @@ struct Opts<'a> {
 
 impl Default for Opts<'static> {
     fn default() -> Self {
-        Opts {
-            body: None,
-            manual: false,
-            referer: "https://fanqienovel.com/",
-        }
+        Opts { body: None, manual: false, referer: "https://fanqienovel.com/" }
     }
 }
 
@@ -173,11 +161,7 @@ fn passport_query(extra: &[(&str, String)]) -> String {
 // ---------------------------------------------------------------- 登录
 /// App 接口也认网页登录的 Cookie（段评点赞、发评论用）；未登录返回空串
 pub fn get_cookie_header() -> String {
-    if has_session() {
-        cookie_header_raw()
-    } else {
-        String::new()
-    }
+    if has_session() { cookie_header_raw() } else { String::new() }
 }
 
 /// 申请登录二维码：返回 { token, image(dataURL), expireTime(秒) }
@@ -186,23 +170,10 @@ pub async fn get_qrcode() -> R<Value> {
         a.jar.clear();
         a.user = None;
     });
-    request(
-        LOGIN_PAGE,
-        Opts {
-            referer: LOGIN_PAGE,
-            ..Default::default()
-        },
-    )
-    .await?;
+    request(LOGIN_PAGE, Opts { referer: LOGIN_PAGE, ..Default::default() }).await?;
     let json = request_json(
-        &format!(
-            "{BASE}/passport/web/get_qrcode/?{}",
-            passport_query(&[("need_logo", "true".into()), ("next", format!("{BASE}/"))])
-        ),
-        Opts {
-            referer: LOGIN_PAGE,
-            ..Default::default()
-        },
+        &format!("{BASE}/passport/web/get_qrcode/?{}", passport_query(&[("need_logo", "true".into()), ("next", format!("{BASE}/"))])),
+        Opts { referer: LOGIN_PAGE, ..Default::default() },
     )
     .await?;
     let d = &json["data"];
@@ -230,18 +201,7 @@ async fn follow_redirects(first: &str) {
         if url.is_empty() {
             break;
         }
-        let Ok(res) = request(
-            &url,
-            Opts {
-                manual: true,
-                referer: LOGIN_PAGE,
-                ..Default::default()
-            },
-        )
-        .await
-        else {
-            return;
-        };
+        let Ok(res) = request(&url, Opts { manual: true, referer: LOGIN_PAGE, ..Default::default() }).await else { return };
         if has_session() {
             return;
         }
@@ -249,11 +209,7 @@ async fn follow_redirects(first: &str) {
             .headers
             .get(reqwest::header::LOCATION)
             .and_then(|l| l.to_str().ok())
-            .and_then(|loc| {
-                url::Url::parse(&url)
-                    .ok()
-                    .and_then(|base| base.join(loc).ok())
-            })
+            .and_then(|loc| url::Url::parse(&url).ok().and_then(|base| base.join(loc).ok()))
             .map(|u| u.to_string())
             .unwrap_or_default();
     }
@@ -263,27 +219,15 @@ async fn follow_redirects(first: &str) {
 ///   new 等待扫码 / scanned 已扫码待确认 / expired 已过期 / success 登录成功（附带 user）
 pub async fn check_qrcode(token: &str) -> R<Value> {
     let res = request(
-        &format!(
-            "{BASE}/passport/web/check_qrconnect/?{}",
-            passport_query(&[("token", token.to_string()), ("next", format!("{BASE}/"))])
-        ),
-        Opts {
-            manual: true,
-            referer: LOGIN_PAGE,
-            ..Default::default()
-        },
+        &format!("{BASE}/passport/web/check_qrconnect/?{}", passport_query(&[("token", token.to_string()), ("next", format!("{BASE}/"))])),
+        Opts { manual: true, referer: LOGIN_PAGE, ..Default::default() },
     )
     .await?;
     // 302 时没有 body
-    let data = serde_json::from_slice::<Value>(&res.body)
-        .map(|v| v["data"].clone())
-        .unwrap_or(Value::Null);
+    let data = serde_json::from_slice::<Value>(&res.body).map(|v| v["data"].clone()).unwrap_or(Value::Null);
     let status = str_of(&data["status"]);
 
-    if !has_session()
-        && (status == "confirmed" || status == "success")
-        && truthy(&data["redirect_url"])
-    {
+    if !has_session() && (status == "confirmed" || status == "success") && truthy(&data["redirect_url"]) {
         follow_redirects(&str_of(&data["redirect_url"])).await;
     }
     if has_session() {
@@ -336,22 +280,14 @@ pub async fn get_user() -> Value {
 
 pub async fn logout() {
     if has_session() {
-        let _ = request(
-            &format!("{BASE}/passport/web/logout/?{}", passport_query(&[])),
-            Opts::default(),
-        )
-        .await;
+        let _ = request(&format!("{BASE}/passport/web/logout/?{}", passport_query(&[])), Opts::default()).await;
     }
     clear();
 }
 
 // ---------------------------------------------------------------- 云书架
 fn ensure_login() -> R<()> {
-    if has_session() {
-        Ok(())
-    } else {
-        Err("未登录番茄账号".into())
-    }
+    if has_session() { Ok(()) } else { Err("未登录番茄账号".into()) }
 }
 
 fn check_code(json: &Value, action: &str) -> R<()> {
@@ -363,11 +299,7 @@ fn check_code(json: &Value, action: &str) -> R<()> {
     if code == 101108.0 || code == 101119.0 {
         return Err("番茄登录已失效，请重新登录".into());
     }
-    let why = if truthy(&json["message"]) {
-        str_of(&json["message"])
-    } else {
-        str_of(&json["code"])
-    };
+    let why = if truthy(&json["message"]) { str_of(&json["message"]) } else { str_of(&json["code"]) };
     Err(format!("{action}失败：{why}"))
 }
 
@@ -376,10 +308,7 @@ fn normalize_cover(url: &str) -> String {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"(novel-(?:pic|static)/[^~?#]+)").unwrap());
     match re.captures(url) {
-        Some(m) => format!(
-            "https://p6-novel.byteimg.com/{}~tplv-shrink:320:0.image",
-            &m[1]
-        ),
+        Some(m) => format!("https://p6-novel.byteimg.com/{}~tplv-shrink:320:0.image", &m[1]),
         None => url.to_string(),
     }
 }
@@ -394,40 +323,23 @@ fn iso(ms: f64) -> String {
 /// 返回 [{ book, lastReadChapterId, lastReadChapterTitle, progress, addedAt, updatedAt }]
 pub async fn get_cloud_shelf() -> R<Value> {
     ensure_login()?;
-    let info = request_json(
-        &format!("{BASE}/reading/bookapi/bookshelf/info/v:version/?{SHELF_PARAMS}"),
-        Opts::default(),
-    )
-    .await?;
+    let info = request_json(&format!("{BASE}/reading/bookapi/bookshelf/info/v:version/?{SHELF_PARAMS}"), Opts::default()).await?;
     check_code(&info, "获取书架")?;
     let d = &info["data"];
-    let list = if d.is_array() {
-        d
-    } else {
-        &d["book_shelf_info"]
-    };
+    let list = if d.is_array() { d } else { &d["book_shelf_info"] };
     let shelf: Vec<Value> = list
         .as_array()
         .map(|a| a.as_slice())
         .unwrap_or(&[])
         .iter()
-        .filter(|b| {
-            truthy(&b["book_id"])
-                && (if b["book_type"].is_null() {
-                    "0".to_string()
-                } else {
-                    str_of(&b["book_type"])
-                }) == "0"
-        })
+        .filter(|b| truthy(&b["book_id"]) && (if b["book_type"].is_null() { "0".to_string() } else { str_of(&b["book_type"]) }) == "0")
         .cloned()
         .collect();
     if shelf.is_empty() {
         return Ok(json!([]));
     }
 
-    let progress_json = request_json(&format!("{BASE}/api/reader/book/progress"), Opts::default())
-        .await
-        .unwrap_or(Value::Null);
+    let progress_json = request_json(&format!("{BASE}/api/reader/book/progress"), Opts::default()).await.unwrap_or(Value::Null);
     let progress_map: BTreeMap<String, Value> = progress_json["data"]
         .as_array()
         .map(|a| a.as_slice())
@@ -443,27 +355,16 @@ pub async fn get_cloud_shelf() -> R<Value> {
             .iter()
             .map(|b| {
                 let id = str_of(&b["book_id"]);
-                let item_id = progress_map
-                    .get(&id)
-                    .map(|p| str_of(&p["item_id"]))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "0".into());
+                let item_id = progress_map.get(&id).map(|p| str_of(&p["item_id"])).filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into());
                 json!({ "book_id": id, "item_id": item_id })
             })
             .collect();
         let json = request_json(
             &format!("{BASE}/api/bookshelf/multidetail"),
-            Opts {
-                body: Some(json!({ "books": books })),
-                ..Default::default()
-            },
+            Opts { body: Some(json!({ "books": books })), ..Default::default() },
         )
         .await?;
-        for item in json["data"]["detail_list"]
-            .as_array()
-            .map(|a| a.as_slice())
-            .unwrap_or(&[])
-        {
+        for item in json["data"]["detail_list"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             details.insert(str_of(&item["book_id"]), item.clone());
         }
     }
@@ -515,10 +416,7 @@ pub async fn add_to_cloud_shelf(book_id: &str) -> R<()> {
     });
     let json = request_json(
         &format!("{BASE}/reading/bookapi/bookshelf/add/v:version?{SHELF_PARAMS}"),
-        Opts {
-            body: Some(body),
-            ..Default::default()
-        },
+        Opts { body: Some(body), ..Default::default() },
     )
     .await?;
     check_code(&json, "加入书架")
@@ -528,22 +426,14 @@ pub async fn remove_from_cloud_shelf(book_id: &str) -> R<()> {
     ensure_login()?;
     let json = request_json(
         &format!("{BASE}/reading/bookapi/bookshelf/delete/v:version?{SHELF_PARAMS}"),
-        Opts {
-            body: Some(json!({ "identify_data": [{ "book_id": book_id }] })),
-            ..Default::default()
-        },
+        Opts { body: Some(json!({ "identify_data": [{ "book_id": book_id }] })), ..Default::default() },
     )
     .await?;
     check_code(&json, "移出书架")
 }
 
 /// 上报阅读进度：item_id 为章节 id，progress 为整书进度（0~1）
-pub async fn update_cloud_progress(
-    book_id: &str,
-    item_id: &str,
-    index: i64,
-    progress: f64,
-) -> R<()> {
+pub async fn update_cloud_progress(book_id: &str, item_id: &str, index: i64, progress: f64) -> R<()> {
     ensure_login()?;
     let body = json!({
         "book_id": book_id,
@@ -554,13 +444,6 @@ pub async fn update_cloud_progress(
         "read_timestamp": chrono::Utc::now().timestamp().to_string(),
         "genre_type": 0,
     });
-    let json = request_json(
-        &format!("{BASE}/api/reader/book/update_progress"),
-        Opts {
-            body: Some(body),
-            ..Default::default()
-        },
-    )
-    .await?;
+    let json = request_json(&format!("{BASE}/api/reader/book/update_progress"), Opts { body: Some(body), ..Default::default() }).await?;
     check_code(&json, "同步进度")
 }

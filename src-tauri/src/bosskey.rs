@@ -25,11 +25,7 @@ fn toggle(app: &AppHandle) {
         let _ = app.show();
         return;
     }
-    if !app
-        .webview_windows()
-        .values()
-        .any(|w| w.is_visible().unwrap_or(false))
-    {
+    if !app.webview_windows().values().any(|w| w.is_visible().unwrap_or(false)) {
         return;
     }
     MAC_HIDDEN.store(true, Ordering::Relaxed);
@@ -59,13 +55,11 @@ fn toggle(app: &AppHandle) {
 
 pub fn register(app: &AppHandle) {
     let _ = &HIDDEN;
-    let result = app
-        .global_shortcut()
-        .on_shortcut(ACCELERATOR, |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                toggle(app);
-            }
-        });
+    let result = app.global_shortcut().on_shortcut(ACCELERATOR, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            toggle(app);
+        }
+    });
     match result {
         Ok(()) => REGISTERED.store(true, Ordering::Relaxed),
         Err(e) => eprintln!("老板键 {ACCELERATOR} 注册失败，可能被其他 App 占用：{e}"),

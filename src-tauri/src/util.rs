@@ -18,9 +18,7 @@ pub fn init_root(root: PathBuf) {
 }
 
 fn root() -> PathBuf {
-    ROOT.get()
-        .cloned()
-        .unwrap_or_else(|| std::env::temp_dir().join("fanqie-desktop"))
+    ROOT.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("fanqie-desktop"))
 }
 
 /// 书架、设置、设备信息、账号
@@ -52,11 +50,7 @@ pub fn num(v: &Value) -> f64 {
         Value::Bool(true) => 1.0,
         _ => 0.0,
     };
-    if n.is_nan() {
-        0.0
-    } else {
-        n
-    }
+    if n.is_nan() { 0.0 } else { n }
 }
 
 /// JS 的真值判断
@@ -85,9 +79,7 @@ pub fn num_json(f: f64) -> Value {
     if f.fract() == 0.0 && f.abs() < 9.0e15 {
         Value::from(f as i64)
     } else {
-        serde_json::Number::from_f64(f)
-            .map(Value::Number)
-            .unwrap_or(Value::Null)
+        serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
     }
 }
 
@@ -106,11 +98,7 @@ impl Resp {
 
 fn build_client(follow: bool, compress: bool) -> reqwest::Client {
     let mut b = reqwest::Client::builder()
-        .redirect(if follow {
-            reqwest::redirect::Policy::default()
-        } else {
-            reqwest::redirect::Policy::none()
-        })
+        .redirect(if follow { reqwest::redirect::Policy::default() } else { reqwest::redirect::Policy::none() })
         .connect_timeout(Duration::from_secs(15));
     // 签名的 App 接口对请求头很敏感（带 Accept-Encoding 后正文解不开），只给官网网页开压缩
     if !compress {
@@ -142,15 +130,7 @@ pub struct Req<'a> {
 
 impl<'a> Req<'a> {
     pub fn get(url: &'a str) -> Self {
-        Req {
-            method: "GET",
-            url,
-            headers: vec![],
-            body: None,
-            timeout: Duration::from_secs(15),
-            follow: true,
-            compress: false,
-        }
+        Req { method: "GET", url, headers: vec![], body: None, timeout: Duration::from_secs(15), follow: true, compress: false }
     }
 
     pub fn header(mut self, k: &str, v: impl Into<String>) -> Self {
@@ -186,11 +166,8 @@ impl<'a> Req<'a> {
     }
 
     pub async fn send(self) -> R<Resp> {
-        let method =
-            reqwest::Method::from_bytes(self.method.as_bytes()).map_err(|e| e.to_string())?;
-        let mut rb = client(self.follow, self.compress)
-            .request(method, self.url)
-            .timeout(self.timeout);
+        let method = reqwest::Method::from_bytes(self.method.as_bytes()).map_err(|e| e.to_string())?;
+        let mut rb = client(self.follow, self.compress).request(method, self.url).timeout(self.timeout);
         for (k, v) in &self.headers {
             rb = rb.header(k.as_str(), v.as_str());
         }
@@ -213,11 +190,7 @@ impl<'a> Req<'a> {
         let status = res.status().as_u16();
         let headers = res.headers().clone();
         let body = res.bytes().await.map_err(|e| e.to_string())?.to_vec();
-        Ok(Resp {
-            status,
-            headers,
-            body,
-        })
+        Ok(Resp { status, headers, body })
     }
 }
 

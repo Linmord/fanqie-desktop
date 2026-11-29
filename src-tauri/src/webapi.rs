@@ -18,7 +18,8 @@ const WEB_HOST: &str = "https://fanqienovel.com";
 fn encode_uri(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for b in path.bytes() {
-        let keep = b.is_ascii_alphanumeric() || b"-_.!~*'();/?:@&=+$,#[]%".contains(&b);
+        let keep = b.is_ascii_alphanumeric()
+            || b"-_.!~*'();/?:@&=+$,#[]%".contains(&b);
         if keep {
             out.push(b as char);
         } else {
@@ -71,8 +72,7 @@ pub(crate) fn normalize_book(raw: &Value) -> Option<Value> {
     if !truthy(raw) {
         return None;
     }
-    let status_ongoing = raw["creationStatus"].as_i64() == Some(0)
-        && raw["creationStatus"].is_number()
+    let status_ongoing = raw["creationStatus"].as_i64() == Some(0) && raw["creationStatus"].is_number()
         || raw["creation_status"].as_str() == Some("0");
     Some(json!({
         "id": str_of(or(&[&raw["bookId"], &raw["book_id"], &Value::Null])),
@@ -97,8 +97,7 @@ fn clean_content(html: &str) -> String {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static NL: OnceLock<Regex> = OnceLock::new();
     let img = IMG.get_or_init(|| Regex::new(r"<img[^>]*>").unwrap());
-    let block =
-        BLOCK.get_or_init(|| Regex::new(r"(?i)</?(p|div|br|header|footer|section)[^>]*>").unwrap());
+    let block = BLOCK.get_or_init(|| Regex::new(r"(?i)</?(p|div|br|header|footer|section)[^>]*>").unwrap());
     let tag = TAG.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
     let nl = NL.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
     let s = img.replace_all(html, "");
@@ -111,45 +110,26 @@ fn clean_content(html: &str) -> String {
 pub async fn search(query: &str, _page: i64) -> Value {
     let run = async {
         let (html, _) = web_request(&format!("/search/{query}")).await?;
-        let Some(state) = extract_state(&html) else {
-            return Ok::<Value, String>(empty_result());
-        };
+        let Some(state) = extract_state(&html) else { return Ok::<Value, String>(empty_result()) };
 
-        let list = state["search"]["searchBookList"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let list = state["search"]["searchBookList"].as_array().cloned().unwrap_or_default();
         if !list.is_empty() {
             let books: Vec<Value> = list.iter().filter_map(normalize_web_book).collect();
-            let total = if truthy(&state["search"]["total"]) {
-                state["search"]["total"].clone()
-            } else {
-                json!(books.len())
-            };
+            let total = if truthy(&state["search"]["total"]) { state["search"]["total"].clone() } else { json!(books.len()) };
             let has_more = books.len() >= 10;
             return Ok(json!({ "books": books, "total": total, "hasMore": has_more }));
         }
 
         // 搜索页面可能没有 SSR 数据，从首页推荐里搜索
         let (home_html, _) = web_request("/").await?;
-        let Some(home_state) = extract_state(&home_html) else {
-            return Ok(empty_result());
-        };
+        let Some(home_state) = extract_state(&home_html) else { return Ok(empty_result()) };
         let home = &home_state["home"];
         let q = query.to_lowercase();
         let mut seen: Vec<String> = vec![];
         let mut unique: Vec<Value> = vec![];
-        for key in [
-            "boyList",
-            "girlList",
-            "readRankList",
-            "newRankList",
-            "topRankList",
-            "weekList",
-        ] {
+        for key in ["boyList", "girlList", "readRankList", "newRankList", "topRankList", "weekList"] {
             for b in home[key].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                let name =
-                    str_of(or(&[&b["bookName"], &b["book_name"], &Value::Null])).to_lowercase();
+                let name = str_of(or(&[&b["bookName"], &b["book_name"], &Value::Null])).to_lowercase();
                 let author = str_of(&b["author"]).to_lowercase();
                 if !(name.contains(&q) || author.contains(&q)) {
                     continue;
@@ -188,11 +168,7 @@ async fn get_page_state(book_id: &str) -> R<Value> {
     let cell: PageCell = {
         let mut cache = page_cache().lock().unwrap();
         cache.retain(|_, (at, _)| at.elapsed() < PAGE_TTL);
-        cache
-            .entry(book_id.to_string())
-            .or_insert_with(|| (Instant::now(), Arc::new(OnceCell::new())))
-            .1
-            .clone()
+        cache.entry(book_id.to_string()).or_insert_with(|| (Instant::now(), Arc::new(OnceCell::new()))).1.clone()
     };
     let result = cell
         .get_or_init(|| async {
@@ -232,11 +208,7 @@ pub async fn get_chapters(book_id: &str) -> Value {
     let page = &state["page"];
     let mut chapters: Vec<Value> = vec![];
     let mut index = 0;
-    for vol in page["chapterListWithVolume"]
-        .as_array()
-        .map(|a| a.as_slice())
-        .unwrap_or(&[])
-    {
+    for vol in page["chapterListWithVolume"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         for ch in vol.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             if truthy(&ch["itemId"]) {
                 chapters.push(json!({
@@ -263,12 +235,7 @@ pub async fn get_chapters(book_id: &str) -> Value {
 }
 
 async fn fetch_buffer(url: &str) -> R<Vec<u8>> {
-    Ok(Req::get(url)
-        .header("User-Agent", WEB_UA)
-        .timeout(15)
-        .send()
-        .await?
-        .body)
+    Ok(Req::get(url).header("User-Agent", WEB_UA).timeout(15).send().await?.body)
 }
 
 async fn inline_font_css(css: &str) -> String {
@@ -276,9 +243,8 @@ async fn inline_font_css(css: &str) -> String {
         return String::new();
     }
     static URL_RE: OnceLock<Regex> = OnceLock::new();
-    let url_re = URL_RE.get_or_init(|| {
-        Regex::new(r#"url\(["']?(https?://[^"')]+\.(?:woff2?|otf|ttf))["']?\)"#).unwrap()
-    });
+    let url_re = URL_RE
+        .get_or_init(|| Regex::new(r#"url\(["']?(https?://[^"')]+\.(?:woff2?|otf|ttf))["']?\)"#).unwrap());
     let mut result = css.to_string();
     for m in url_re.captures_iter(css) {
         let whole = &m[0];
@@ -305,24 +271,12 @@ pub async fn get_chapter_content(item_id: &str) -> Value {
     let run = async {
         let (body, headers) = web_request(&format!("/reader/{item_id}")).await?;
         let state = extract_state(&body);
-        let Some(chapter) = state
-            .as_ref()
-            .map(|s| &s["reader"]["chapterData"])
-            .filter(|c| truthy(c))
-        else {
+        let Some(chapter) = state.as_ref().map(|s| &s["reader"]["chapterData"]).filter(|c| truthy(c)) else {
             return Ok::<Value, String>(json!({ "content": "", "fontCss": "" }));
         };
         let content = clean_content(&str_of(&chapter["content"]));
-        let header_css = headers
-            .get("x-tt-zhal")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let raw_css = if !header_css.is_empty() {
-            header_css
-        } else {
-            str_of(&state.as_ref().unwrap()["common"]["css"])
-        };
+        let header_css = headers.get("x-tt-zhal").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let raw_css = if !header_css.is_empty() { header_css } else { str_of(&state.as_ref().unwrap()["common"]["css"]) };
         let font_css = inline_font_css(&raw_css).await;
         Ok(json!({ "content": content, "fontCss": font_css }))
     };
@@ -334,53 +288,24 @@ pub async fn get_chapter_content(item_id: &str) -> Value {
 
 // 排行榜分类（取自 fanqienovel.com/rank 的 rankCategoryTypeList）
 const RANK_MALE: [(&str, &str); 19] = [
-    ("1141", "西方奇幻"),
-    ("1140", "东方仙侠"),
-    ("8", "科幻末世"),
-    ("261", "都市日常"),
-    ("124", "都市修真"),
-    ("1014", "都市高武"),
-    ("273", "历史古代"),
-    ("27", "战神赘婿"),
-    ("263", "都市种田"),
-    ("258", "传统玄幻"),
-    ("272", "历史脑洞"),
-    ("539", "悬疑脑洞"),
-    ("262", "都市脑洞"),
-    ("257", "玄幻脑洞"),
-    ("751", "悬疑灵异"),
-    ("504", "抗战谍战"),
-    ("746", "游戏体育"),
-    ("718", "动漫衍生"),
-    ("1016", "男频衍生"),
+    ("1141", "西方奇幻"), ("1140", "东方仙侠"), ("8", "科幻末世"), ("261", "都市日常"),
+    ("124", "都市修真"), ("1014", "都市高武"), ("273", "历史古代"), ("27", "战神赘婿"),
+    ("263", "都市种田"), ("258", "传统玄幻"), ("272", "历史脑洞"), ("539", "悬疑脑洞"),
+    ("262", "都市脑洞"), ("257", "玄幻脑洞"), ("751", "悬疑灵异"), ("504", "抗战谍战"),
+    ("746", "游戏体育"), ("718", "动漫衍生"), ("1016", "男频衍生"),
 ];
 const RANK_FEMALE: [(&str, &str); 18] = [
-    ("1139", "古风世情"),
-    ("8", "科幻末世"),
-    ("746", "游戏体育"),
-    ("1015", "女频衍生"),
-    ("248", "玄幻言情"),
-    ("23", "种田"),
-    ("79", "年代"),
-    ("267", "现言脑洞"),
-    ("246", "宫斗宅斗"),
-    ("539", "悬疑脑洞"),
-    ("253", "古言脑洞"),
-    ("24", "快穿"),
-    ("749", "青春甜宠"),
-    ("745", "星光璀璨"),
-    ("747", "女频悬疑"),
-    ("750", "职场婚恋"),
-    ("748", "豪门总裁"),
-    ("1017", "民国言情"),
+    ("1139", "古风世情"), ("8", "科幻末世"), ("746", "游戏体育"), ("1015", "女频衍生"),
+    ("248", "玄幻言情"), ("23", "种田"), ("79", "年代"), ("267", "现言脑洞"),
+    ("246", "宫斗宅斗"), ("539", "悬疑脑洞"), ("253", "古言脑洞"), ("24", "快穿"),
+    ("749", "青春甜宠"), ("745", "星光璀璨"), ("747", "女频悬疑"), ("750", "职场婚恋"),
+    ("748", "豪门总裁"), ("1017", "民国言情"),
 ];
 
 /// 分组 id 即性别参数（1 男频 / 0 女频）；同一分类号在男女频下是不同的榜单
 pub fn get_categories() -> Value {
     let children = |list: &[(&str, &str)]| -> Vec<Value> {
-        list.iter()
-            .map(|(id, name)| json!({ "id": id, "name": name }))
-            .collect()
+        list.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect()
     };
     json!([
         { "id": "1", "name": "男频", "children": children(&RANK_MALE) },
@@ -395,25 +320,15 @@ const RANK_PAGE_SIZE: i64 = 30;
 pub async fn get_ranking(rank_id: &str, page: i64) -> Value {
     let run = async {
         if rank_id == "top" {
-            let (json_text, _) =
-                web_request("/api/author/misc/top_book_list/v1/?limit=200&offset=0").await?;
+            let (json_text, _) = web_request("/api/author/misc/top_book_list/v1/?limit=200&offset=0").await?;
             let v: Value = serde_json::from_str(&json_text).map_err(|e| e.to_string())?;
-            let books: Vec<Value> = v["book_list"]
-                .as_array()
-                .map(|a| a.as_slice())
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(normalize_web_book)
-                .collect();
+            let books: Vec<Value> =
+                v["book_list"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_web_book).collect();
             let n = books.len();
             return Ok::<Value, String>(json!({ "books": books, "total": n, "hasMore": false }));
         }
         let mut parts = rank_id.split('_');
-        let (gender, mold, cid) = (
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or(""),
-        );
+        let (gender, mold, cid) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let offset = page * RANK_PAGE_SIZE;
         let (json_text, _) = web_request(&format!(
             "/api/rank/category/list?app_id=2503&rank_list_type=3&offset={offset}&limit={RANK_PAGE_SIZE}&category_id={cid}&rank_version=&gender={gender}&rankMold={mold}"
@@ -435,9 +350,7 @@ pub async fn get_ranking(rank_id: &str, page: i64) -> Value {
             })
             .collect();
         let total = crate::util::num(&data["total_num"]) as i64;
-        Ok(
-            json!({ "books": books, "total": total, "hasMore": offset + (list.len() as i64) < total }),
-        )
+        Ok(json!({ "books": books, "total": total, "hasMore": offset + (list.len() as i64) < total }))
     };
     run.await.unwrap_or_else(|e| {
         eprintln!("Ranking error: {e}");
@@ -446,18 +359,13 @@ pub async fn get_ranking(rank_id: &str, page: i64) -> Value {
 }
 
 // 官网首页的推荐模块（服务端渲染，文字是明文）
-const RECOMMEND_SECTIONS: [(&str, &str); 4] = [
-    ("weekList", "本周推荐"),
-    ("editorList", "编辑推荐"),
-    ("boyList", "男频精选"),
-    ("girlList", "女频精选"),
-];
+const RECOMMEND_SECTIONS: [(&str, &str); 4] =
+    [("weekList", "本周推荐"), ("editorList", "编辑推荐"), ("boyList", "男频精选"), ("girlList", "女频精选")];
 
 // 首页推荐的内存缓存：启动时预取，前端进首页时直接命中；10 分钟后重新抓取。
 // 用异步锁把抓取期间的并发请求排在一起，前端来得比预取快时等同一次结果，不重复抓
 const RECOMMEND_TTL: Duration = Duration::from_secs(600);
-static RECOMMEND_CACHE: tokio::sync::Mutex<Option<(Instant, Value)>> =
-    tokio::sync::Mutex::const_new(None);
+static RECOMMEND_CACHE: tokio::sync::Mutex<Option<(Instant, Value)>> = tokio::sync::Mutex::const_new(None);
 
 pub async fn get_recommend() -> Value {
     let mut cache = RECOMMEND_CACHE.lock().await;
@@ -481,13 +389,8 @@ async fn fetch_recommend() -> Value {
         let sections: Vec<Value> = RECOMMEND_SECTIONS
             .iter()
             .map(|(key, title)| {
-                let books: Vec<Value> = home[*key]
-                    .as_array()
-                    .map(|a| a.as_slice())
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter_map(normalize_web_book)
-                    .collect();
+                let books: Vec<Value> =
+                    home[*key].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_web_book).collect();
                 (title, books)
             })
             .filter(|(_, books)| !books.is_empty())
@@ -504,12 +407,7 @@ async fn fetch_recommend() -> Value {
 // ------------------------------------------------------------------ 段评表情
 // 番茄没有公开的表情接口，借用抖音网页版的表情图（同属字节，名称大多一致）
 const EMOJI_ALIASES: [(&str, &str); 6] = [
-    ("[吃瓜]", "[吃瓜群众]"),
-    ("[酷]", "[酷拽]"),
-    ("[哭]", "[流泪]"),
-    ("[笑]", "[微笑]"),
-    ("[爱慕]", "[色]"),
-    ("[盯]", "[看]"),
+    ("[吃瓜]", "[吃瓜群众]"), ("[酷]", "[酷拽]"), ("[哭]", "[流泪]"), ("[笑]", "[微笑]"), ("[爱慕]", "[色]"), ("[盯]", "[看]"),
 ];
 
 static EMOJIS: OnceCell<Value> = OnceCell::const_new();
@@ -523,11 +421,7 @@ pub async fn get_emojis() -> Value {
         let buf = fetch_buffer("https://www.douyin.com/aweme/v1/web/emoji/list").await?;
         let v: Value = serde_json::from_slice(&buf).map_err(|e| e.to_string())?;
         let mut map = serde_json::Map::new();
-        for e in v["emoji_list"]
-            .as_array()
-            .map(|a| a.as_slice())
-            .unwrap_or(&[])
-        {
+        for e in v["emoji_list"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             let url = &e["emoji_url"]["url_list"][0];
             if truthy(&e["display_name"]) && truthy(url) {
                 map.insert(str_of(&e["display_name"]), url.clone());

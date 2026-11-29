@@ -12,25 +12,13 @@ const API: &str = "https://api.github.com/repos/MoYiC6/fanqie-desktop/releases/l
 const RELEASES: &str = "https://github.com/MoYiC6/fanqie-desktop/releases/latest";
 
 fn parse_version(v: &str) -> Vec<u64> {
-    v.trim_start_matches('v')
-        .split('.')
-        .map(|p| {
-            p.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .unwrap_or("")
-                .parse()
-                .unwrap_or(0)
-        })
-        .collect()
+    v.trim_start_matches('v').split('.').map(|p| p.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("").parse().unwrap_or(0)).collect()
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
     let (a, b) = (parse_version(latest), parse_version(current));
     for i in 0..a.len().max(b.len()) {
-        let (x, y) = (
-            a.get(i).copied().unwrap_or(0),
-            b.get(i).copied().unwrap_or(0),
-        );
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
         if x != y {
             return x > y;
         }
@@ -51,9 +39,7 @@ pub fn check(app: AppHandle) {
             .send()
             .await;
         let Ok(res) = res else { return };
-        let Ok(release) = serde_json::from_slice::<Value>(&res.body) else {
-            return;
-        };
+        let Ok(release) = serde_json::from_slice::<Value>(&res.body) else { return };
         let tag = release["tag_name"].as_str().unwrap_or("");
         if tag.is_empty() || !is_newer(tag, &current) {
             return;
@@ -63,10 +49,7 @@ pub fn check(app: AppHandle) {
         app.dialog()
             .message(format!("当前版本 v{current}，前往 GitHub 下载新版安装包。"))
             .title(format!("发现新版本 v{version}"))
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "去下载".into(),
-                "稍后".into(),
-            ))
+            .buttons(MessageDialogButtons::OkCancelCustom("去下载".into(), "稍后".into()))
             .show(move |ok| {
                 if ok {
                     let _ = handle.opener().open_url(RELEASES, None::<&str>);
