@@ -12,7 +12,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use crate::crypto::{
-    aes_cbc_decrypt, aes_cbc_encrypt, base64_decode, base64_encode, sign_request, tt_encrypt, SHARED_KEY,
+    aes_cbc_decrypt, aes_cbc_encrypt, base64_decode, base64_encode, sign_request, tt_encrypt,
+    SHARED_KEY,
 };
 use crate::util::{self, form_encode, num, num_json, str_of, truthy, Req, R};
 
@@ -24,14 +25,40 @@ const COMMENT_BASE: &str = "https://api5-normal-sinfonlinec.fqnovel.com/novel/co
 const APP_UA: &str = "com.dragon.read";
 const REGISTER_URL: &str = "https://i.snssdk.com/service/2/device_register/?tt_data=a";
 
-const ANDROID_VERSIONS: [(&str, u32); 6] = [("9", 29), ("10", 30), ("11", 31), ("12", 32), ("13", 33), ("14", 34)];
+const ANDROID_VERSIONS: [(&str, u32); 6] = [
+    ("9", 29),
+    ("10", 30),
+    ("11", 31),
+    ("12", 32),
+    ("13", 33),
+    ("14", 34),
+];
 const DEVICE_MODELS: [&str; 21] = [
-    "RMX1931", "MI8", "Honor10", "P30", "V1921A", "Redmi Note 7", "Redmi K20 Pro", "MI 9", "Mi 10 Pro",
-    "SM-G9750", "Pixel 6", "HD1910", "M2011K2C", "LIO-AN00", "VOG-TL00", "PCLM10", "GM1900", "Pixel 7 Pro",
-    "Pixel 6a", "SM-N9760", "POCO F1",
+    "RMX1931",
+    "MI8",
+    "Honor10",
+    "P30",
+    "V1921A",
+    "Redmi Note 7",
+    "Redmi K20 Pro",
+    "MI 9",
+    "Mi 10 Pro",
+    "SM-G9750",
+    "Pixel 6",
+    "HD1910",
+    "M2011K2C",
+    "LIO-AN00",
+    "VOG-TL00",
+    "PCLM10",
+    "GM1900",
+    "Pixel 7 Pro",
+    "Pixel 6a",
+    "SM-N9760",
+    "POCO F1",
 ];
 const DEVICE_BRANDS: [&str; 12] = [
-    "realme", "Xiaomi", "Huawei", "OPPO", "vivo", "samsung", "OnePlus", "google", "Redmi", "HONOR", "motorola", "POCO",
+    "realme", "Xiaomi", "Huawei", "OPPO", "vivo", "samsung", "OnePlus", "google", "Redmi", "HONOR",
+    "motorola", "POCO",
 ];
 
 const TIMEOUT: u64 = 30;
@@ -89,7 +116,9 @@ fn cache_path() -> std::path::PathBuf {
 
 fn rand_hex(k: usize) -> String {
     let mut rng = rand::thread_rng();
-    (0..k).map(|_| char::from(b"0123456789abcdef"[rng.gen_range(0..16)])).collect()
+    (0..k)
+        .map(|_| char::from(b"0123456789abcdef"[rng.gen_range(0..16)]))
+        .collect()
 }
 
 fn uuid() -> String {
@@ -97,7 +126,14 @@ fn uuid() -> String {
     b[6] = (b[6] & 0x0F) | 0x40;
     b[8] = (b[8] & 0x3F) | 0x80;
     let h = hex::encode(b);
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
 
 fn ipv6_unique_local() -> String {
@@ -110,7 +146,10 @@ fn ipv6_unique_local() -> String {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn build_register_body() -> Value {
@@ -174,11 +213,19 @@ fn build_query(device: &Device, extra: &[(&str, String)]) -> String {
         ("os_version".into(), "10".into()),
         (
             "device_type".into(),
-            if device.device_type.is_empty() { "P30".into() } else { device.device_type.clone() },
+            if device.device_type.is_empty() {
+                "P30".into()
+            } else {
+                device.device_type.clone()
+            },
         ),
         (
             "device_brand".into(),
-            if device.device_brand.is_empty() { "realme".into() } else { device.device_brand.clone() },
+            if device.device_brand.is_empty() {
+                "realme".into()
+            } else {
+                device.device_brand.clone()
+            },
         ),
         ("update_version_code".into(), "70132".into()),
         ("manifest_version_code".into(), "70132".into()),
@@ -195,10 +242,14 @@ fn build_query(device: &Device, extra: &[(&str, String)]) -> String {
 
 /// 设备号转 16 字节大端十六进制后按字节反转
 fn reverse_hex(device_id: &str) -> R<String> {
-    let n: u128 = device_id.parse().map_err(|_| format!("设备号不是数字：{device_id}"))?;
+    let n: u128 = device_id
+        .parse()
+        .map_err(|_| format!("设备号不是数字：{device_id}"))?;
     let be = format!("{n:032x}");
     let bytes = hex::decode(&be).map_err(|e| e.to_string())?;
-    Ok(hex::encode(bytes.iter().rev().copied().collect::<Vec<u8>>()))
+    Ok(hex::encode(
+        bytes.iter().rev().copied().collect::<Vec<u8>>(),
+    ))
 }
 
 // ------------------------------------------------------------------ 正文解析
@@ -221,7 +272,9 @@ fn clean_fragment(fragment: &str) -> String {
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
         .replace("&nbsp;", " ");
-    let text = text.replace(['\u{200b}', '\u{feff}'], "").replace('\u{3000}', " ");
+    let text = text
+        .replace(['\u{200b}', '\u{feff}'], "")
+        .replace('\u{3000}', " ");
     ws.replace_all(&text, " ").trim().to_string()
 }
 
@@ -237,12 +290,18 @@ pub fn parse_chapter_xhtml(xhtml: &str) -> Chapter {
     let idx_re = IDX.get_or_init(|| Regex::new(r#"\sidx="(\d+)""#).unwrap());
     let blk = BLK.get_or_init(|| Regex::new(r"(?is)<blk(?:\s[^>]*)?>(.*?)</blk>").unwrap());
 
-    let mut out = Chapter { paragraphs: vec![], para_idx: vec![] };
+    let mut out = Chapter {
+        paragraphs: vec![],
+        para_idx: vec![],
+    };
     if xhtml.is_empty() {
         return out;
     }
     let xhtml = style.replace_all(xhtml, "").into_owned();
-    let title = h1.captures(&xhtml).map(|m| clean_fragment(&m[1])).unwrap_or_default();
+    let title = h1
+        .captures(&xhtml)
+        .map(|m| clean_fragment(&m[1]))
+        .unwrap_or_default();
 
     // para_idx 是段落在原文里的 idx 属性，段评按它定位；没有时记 -1
     for m in p.captures_iter(&xhtml) {
@@ -281,7 +340,10 @@ fn https_(u: &Value) -> String {
 
 // 配图：web_uri 是 300 宽的缩略图，web_url 是原图；动图（image_type 2）只有一个 dynamic_url
 fn comment_images(content: &Value) -> Value {
-    let list = content["image_data_list"]["image_data"].as_array().cloned().unwrap_or_default();
+    let list = content["image_data_list"]["image_data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let items: Vec<Value> = list
         .iter()
         .filter_map(|im| {
@@ -300,17 +362,39 @@ fn comment_images(content: &Value) -> Value {
 
 // 回复里的 comment_id 是它所属的一级评论，自己的 id 在 reply_id
 fn flatten_comment(c: &Value, is_reply: bool) -> Value {
-    let cm = if truthy(&c["common"]) { &c["common"] } else { &c["Common"] };
+    let cm = if truthy(&c["common"]) {
+        &c["common"]
+    } else {
+        &c["Common"]
+    };
     let user = &cm["user_info"];
     let base = &user["base_info"];
     let tag = &user["user_tag"];
-    let stat = if truthy(&c["stat"]) { &c["stat"] } else { &c["Stat"] };
+    let stat = if truthy(&c["stat"]) {
+        &c["stat"]
+    } else {
+        &c["Stat"]
+    };
     let reply_to = &c["reply_to_user_info"]["base_info"];
-    let own_id = if is_reply { util::or(&[&c["reply_id"], &c["comment_id"]]) } else { &c["comment_id"] };
-    let own_id = if truthy(own_id) { own_id } else { &c["comment_id"] };
+    let own_id = if is_reply {
+        util::or(&[&c["reply_id"], &c["comment_id"]])
+    } else {
+        &c["comment_id"]
+    };
+    let own_id = if truthy(own_id) {
+        own_id
+    } else {
+        &c["comment_id"]
+    };
     let titles: Vec<Value> = tag["user_title_info"]
         .as_array()
-        .map(|a| a.iter().map(|t| &t["zh_title"]).filter(|t| truthy(t)).cloned().collect())
+        .map(|a| {
+            a.iter()
+                .map(|t| &t["zh_title"])
+                .filter(|t| truthy(t))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
     let service_id = num(&cm["service_id"]);
     json!({
@@ -356,13 +440,20 @@ fn parse_json(body: &[u8]) -> R<Value> {
 // ------------------------------------------------------------------ 客户端
 impl AppApi {
     pub fn new() -> Self {
-        AppApi { state: Mutex::new(State::default()), last_request: StdMutex::new(None) }
+        AppApi {
+            state: Mutex::new(State::default()),
+            last_request: StdMutex::new(None),
+        }
     }
 
     // ----- 缓存
     fn load_cache(st: &mut State) -> bool {
-        let Ok(text) = std::fs::read_to_string(cache_path()) else { return false };
-        let Ok(data) = serde_json::from_str::<DeviceCache>(&text) else { return false };
+        let Ok(text) = std::fs::read_to_string(cache_path()) else {
+            return false;
+        };
+        let Ok(data) = serde_json::from_str::<DeviceCache>(&text) else {
+            return false;
+        };
         if data.device.device_id.is_empty() || data.device.install_id.is_empty() {
             return false;
         }
@@ -423,12 +514,16 @@ impl AppApi {
         const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let iv: Vec<u8> = {
             let mut rng = rand::thread_rng();
-            (0..16).map(|_| CHARS[rng.gen_range(0..CHARS.len())]).collect()
+            (0..16)
+                .map(|_| CHARS[rng.gen_range(0..CHARS.len())])
+                .collect()
         };
-        let data: Vec<u8> = hex::decode(reverse_hex(&device.device_id)?).map_err(|e| e.to_string())?[..8].to_vec();
+        let data: Vec<u8> =
+            hex::decode(reverse_hex(&device.device_id)?).map_err(|e| e.to_string())?[..8].to_vec();
         let mut content = iv.clone();
         content.extend(aes_cbc_encrypt(&SHARED_KEY, &iv, &data)?);
-        let body = serde_json::to_vec(&json!({ "content": base64_encode(&content) })).map_err(|e| e.to_string())?;
+        let body = serde_json::to_vec(&json!({ "content": base64_encode(&content) }))
+            .map_err(|e| e.to_string())?;
         let res = Req::get(&url)
             .headers(sign_request(&url, Some(&body)))
             .header("User-Agent", APP_UA)
@@ -464,7 +559,10 @@ impl AppApi {
             }
             Self::save_cache(&st);
         }
-        Ok(Ready { device: st.device.clone().unwrap(), key: st.key.clone().unwrap() })
+        Ok(Ready {
+            device: st.device.clone().unwrap(),
+            key: st.key.clone().unwrap(),
+        })
     }
 
     /// 启动时预热：提前注册设备和正文密钥，避免用户第一次读书时才等这两次请求
@@ -499,7 +597,8 @@ impl AppApi {
     async fn throttle(&self) {
         let wait = {
             let last = self.last_request.lock().unwrap();
-            last.map(|t| INTERVAL.saturating_sub(t.elapsed())).unwrap_or_default()
+            last.map(|t| INTERVAL.saturating_sub(t.elapsed()))
+                .unwrap_or_default()
         };
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -525,7 +624,14 @@ impl AppApi {
                 &rd.device,
                 &[
                     ("item_ids", item_ids.join(",")),
-                    ("book_id", if book_id.is_empty() { "0".into() } else { book_id.to_string() }),
+                    (
+                        "book_id",
+                        if book_id.is_empty() {
+                            "0".into()
+                        } else {
+                            book_id.to_string()
+                        }
+                    ),
                     ("novel_text_type", "1".into()),
                     ("req_type", "1".into()),
                 ],
@@ -564,7 +670,10 @@ impl AppApi {
                 use std::io::Read;
                 let mut out = Vec::new();
                 // 密钥过期时服务端照常返回，只是 AES 解出来是乱码：按密钥失效处理，让上层重新注册
-                if flate2::read::GzDecoder::new(&plain[..]).read_to_end(&mut out).is_err() {
+                if flate2::read::GzDecoder::new(&plain[..])
+                    .read_to_end(&mut out)
+                    .is_err()
+                {
                     invalid += 1;
                     continue;
                 }
@@ -636,7 +745,14 @@ impl AppApi {
         let rd = self.ready().await?;
         let url = format!(
             "{APP_BASE}/bookapi/search/page/v/?{}",
-            build_query(&rd.device, &[("query", query.to_string()), ("offset", "0".into()), ("count", "10".into())])
+            build_query(
+                &rd.device,
+                &[
+                    ("query", query.to_string()),
+                    ("offset", "0".into()),
+                    ("count", "10".into())
+                ]
+            )
         );
         let res = self.signed_get(&url, TIMEOUT).await?;
         if res.status != 200 || res.body.is_empty() {
@@ -674,15 +790,28 @@ impl AppApi {
 
     // ----- 段评（不需要登录；签名只覆盖 URL，写操作才把 body 一起签）
     // 读接口带上 Cookie 才知道「我赞过没有」；写接口必须带
-    async fn comment_call(&self, path: &str, body: Option<Value>, write: bool, host: &str, cookie: &str) -> R<Value> {
+    async fn comment_call(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        write: bool,
+        host: &str,
+        cookie: &str,
+    ) -> R<Value> {
         let rd = self.ready().await?;
         if write && cookie.is_empty() {
             return Err("请先登录番茄账号".into());
         }
-        let url = format!("{host}{path}?{}", build_query(&rd.device, &[("compliance_status", "0".into())]));
+        let url = format!(
+            "{host}{path}?{}",
+            build_query(&rd.device, &[("compliance_status", "0".into())])
+        );
         let buf = body.map(|b| serde_json::to_vec(&b).unwrap_or_default());
         let mut req = Req::get(&url)
-            .headers(sign_request(&url, if write { buf.as_deref() } else { None }))
+            .headers(sign_request(
+                &url,
+                if write { buf.as_deref() } else { None },
+            ))
             .header("User-Agent", APP_UA)
             .header("Accept", "*/*")
             .timeout(15);
@@ -690,7 +819,9 @@ impl AppApi {
             req = req.header("Cookie", cookie);
         }
         if let Some(b) = buf {
-            req = req.header("Content-Type", "application/json; charset=utf-8").post(b);
+            req = req
+                .header("Content-Type", "application/json; charset=utf-8")
+                .post(b);
         }
         let res = req.send().await?;
         if res.body.is_empty() {
@@ -708,12 +839,24 @@ impl AppApi {
                 format!("评论接口错误 {}", str_of(&payload["code"]))
             });
         }
-        Ok(if truthy(&payload["data"]) { payload["data"].clone() } else { json!({}) })
+        Ok(if truthy(&payload["data"]) {
+            payload["data"].clone()
+        } else {
+            json!({})
+        })
     }
 
     /// { 段落idx: 评论数 }
     pub async fn comment_stats(&self, item_id: &str, cookie: &str) -> R<Value> {
-        let data = self.comment_call(&format!("/idea/list/{item_id}/v1/"), None, false, COMMENT_BASE, cookie).await?;
+        let data = self
+            .comment_call(
+                &format!("/idea/list/{item_id}/v1/"),
+                None,
+                false,
+                COMMENT_BASE,
+                cookie,
+            )
+            .await?;
         let mut stats = Map::new();
         if let Some(m) = data["data"].as_object() {
             for (idx, v) in m {
@@ -741,7 +884,15 @@ impl AppApi {
             "count": 20, "sort": sort, "cursor": cursor,
             "business_param": { "book_id": book_id, "item_version": "0", "para_index": para_index },
         });
-        let data = self.comment_call(&format!("/comment/list/{item_id}/v1/"), Some(body), false, COMMENT_BASE, cookie).await?;
+        let data = self
+            .comment_call(
+                &format!("/comment/list/{item_id}/v1/"),
+                Some(body),
+                false,
+                COMMENT_BASE,
+                cookie,
+            )
+            .await?;
         let info = &data["common_list_info"];
         let comments: Vec<Value> = data["data_list"]
             .as_array()
@@ -765,7 +916,15 @@ impl AppApi {
             "comment_id": comment_id, "comment_source": 5, "comment_type": 1, "group_type": 15,
             "count": 20, "cursor": cursor,
         });
-        let data = self.comment_call(&format!("/reply/list/{comment_id}/v1/"), Some(body), false, COMMENT_BASE, cookie).await?;
+        let data = self
+            .comment_call(
+                &format!("/reply/list/{comment_id}/v1/"),
+                Some(body),
+                false,
+                COMMENT_BASE,
+                cookie,
+            )
+            .await?;
         let info = &data["common_list_info"];
         let replies: Vec<Value> = data["reply_list"]
             .as_array()
@@ -774,8 +933,16 @@ impl AppApi {
             .iter()
             .map(|r| flatten_comment(r, true))
             .collect();
-        let cursor_out = if truthy(&info["cursor"]) { str_of(&info["cursor"]) } else { str_of(&data["cursor"]) };
-        let has_more = if info["has_more"].is_null() { &data["has_more"] } else { &info["has_more"] };
+        let cursor_out = if truthy(&info["cursor"]) {
+            str_of(&info["cursor"])
+        } else {
+            str_of(&data["cursor"])
+        };
+        let has_more = if info["has_more"].is_null() {
+            &data["has_more"]
+        } else {
+            &info["has_more"]
+        };
         Ok(json!({ "replies": replies, "cursor": cursor_out, "hasMore": truthy(has_more) }))
     }
 
@@ -792,8 +959,14 @@ impl AppApi {
             "text": text, "group_id": item_id, "group_type": 15, "data_type": 1, "comment_type": 0, "commit_source": 2,
             "business_param": para_business(book_id, para_index, para_text),
         });
-        let data = self.comment_call("/comment/add/v1/", Some(body), true, COMMENT_BASE, cookie).await?;
-        let c = if truthy(&data["comment_info"]) { &data["comment_info"] } else { &data["comment"] };
+        let data = self
+            .comment_call("/comment/add/v1/", Some(body), true, COMMENT_BASE, cookie)
+            .await?;
+        let c = if truthy(&data["comment_info"]) {
+            &data["comment_info"]
+        } else {
+            &data["comment"]
+        };
         if !truthy(c) {
             return Err("番茄没有确认段评发送结果，请稍后刷新查看".into());
         }
@@ -823,8 +996,14 @@ impl AppApi {
         if !to_reply_id.is_empty() {
             body["reply_to_replyid"] = json!(to_reply_id);
         }
-        let data = self.comment_call("/reply/add/v1/", Some(body), true, COMMENT_BASE, cookie).await?;
-        let r = if truthy(&data["reply"]) { &data["reply"] } else { &data["reply_info"] };
+        let data = self
+            .comment_call("/reply/add/v1/", Some(body), true, COMMENT_BASE, cookie)
+            .await?;
+        let r = if truthy(&data["reply"]) {
+            &data["reply"]
+        } else {
+            &data["reply_info"]
+        };
         if !truthy(r) {
             return Err("番茄没有确认回复发送结果，请稍后刷新查看".into());
         }
@@ -846,7 +1025,14 @@ impl AppApi {
             "digg_type": if like { 1 } else { 3 }, "target_type": if is_reply { 2 } else { 1 },
             "service_id": if service_id == 0 { 1 } else { service_id },
         });
-        self.comment_call("/reading/ugc/novel_comment/digg/v", Some(body), true, COMMENT_HOST, cookie).await?;
+        self.comment_call(
+            "/reading/ugc/novel_comment/digg/v",
+            Some(body),
+            true,
+            COMMENT_HOST,
+            cookie,
+        )
+        .await?;
         Ok(())
     }
 
@@ -859,11 +1045,14 @@ impl AppApi {
         // 只认未转义的 "key": 形式，嵌在字符串里的 JSON（\"key\":）不动
         static BIG: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let big = BIG.get_or_init(|| Regex::new(r#""(\w+)":(\d{16,})([,}\]])"#).unwrap());
-        let text = big.replace_all(&String::from_utf8_lossy(&res.body), r#""$1":"$2"$3"#).into_owned();
+        let text = big
+            .replace_all(&String::from_utf8_lossy(&res.body), r#""$1":"$2"$3"#)
+            .into_owned();
         if text.trim().is_empty() {
             return Err("听书接口返回空响应".into());
         }
-        let payload: Value = serde_json::from_str(&text).map_err(|e| format!("听书接口响应无效：{e}"))?;
+        let payload: Value =
+            serde_json::from_str(&text).map_err(|e| format!("听书接口响应无效：{e}"))?;
         let code = num(&payload["code"]);
         if code == 101019.0 {
             return Err("这个音色暂不支持本章，换一个试试".into());
@@ -880,18 +1069,39 @@ impl AppApi {
 
     /// 本书可用的音色：真人主播在前，AI 朗读按官方推荐顺序；key 里带上类型，播放时据此走不同接口
     pub async fn audio_tones(&self, book_id: &str) -> R<Value> {
-        let payload = self.audio_call("/bookapi/audio/toneinfo/", &[("book_id", book_id.to_string())]).await?;
+        let payload = self
+            .audio_call(
+                "/bookapi/audio/toneinfo/",
+                &[("book_id", book_id.to_string())],
+            )
+            .await?;
         let data = &payload["data"];
         let mut out: Vec<Value> = vec![];
-        for t in data["audio_tones"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        for t in data["audio_tones"]
+            .as_array()
+            .map(|a| a.as_slice())
+            .unwrap_or(&[])
+        {
             if !truthy(&t["abook_id"]) {
                 continue;
             }
-            let title = if truthy(&t["title"]) { str_of(&t["title"]) } else { "真人主播".into() };
-            let title = title.strip_prefix("主播：").or_else(|| title.strip_prefix("主播:")).unwrap_or(&title).to_string();
+            let title = if truthy(&t["title"]) {
+                str_of(&t["title"])
+            } else {
+                "真人主播".into()
+            };
+            let title = title
+                .strip_prefix("主播：")
+                .or_else(|| title.strip_prefix("主播:"))
+                .unwrap_or(&title)
+                .to_string();
             out.push(json!({ "key": format!("abook:{}", str_of(&t["abook_id"])), "kind": "narrator", "title": title, "description": "" }));
         }
-        for t in data["tts_tones"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        for t in data["tts_tones"]
+            .as_array()
+            .map(|a| a.as_slice())
+            .unwrap_or(&[])
+        {
             if !truthy(&t["id"]) {
                 continue;
             }
@@ -913,7 +1123,11 @@ impl AppApi {
         let payload = self
             .audio_call(
                 "/reader/audio/playinfo/",
-                &[("item_ids", item_id.to_string()), ("tone_id", tone_id.to_string()), ("pv_player", "-1".into())],
+                &[
+                    ("item_ids", item_id.to_string()),
+                    ("tone_id", tone_id.to_string()),
+                    ("pv_player", "-1".into()),
+                ],
             )
             .await?;
         let info = &payload["data"][0];
@@ -986,7 +1200,9 @@ impl AppApi {
                 best = Some(e);
             }
         }
-        let audio_id = best.map(|b| b.0.clone()).ok_or("主播还没录到这一章，可以换 AI 音色")?;
+        let audio_id = best
+            .map(|b| b.0.clone())
+            .ok_or("主播还没录到这一章，可以换 AI 音色")?;
         let mut starts: Vec<(f64, f64)> = rows
             .iter()
             .filter(|r| str_of(&r["item_id"]) == audio_id)
@@ -997,7 +1213,10 @@ impl AppApi {
             .iter()
             .enumerate()
             .map(|(i, (para, start))| {
-                let end = starts.get(i + 1).map(|n| num_json(n.1)).unwrap_or_else(|| json!(9007199254740991i64));
+                let end = starts
+                    .get(i + 1)
+                    .map(|n| num_json(n.1))
+                    .unwrap_or_else(|| json!(9007199254740991i64));
                 json!({ "para": num_json(*para), "start": num_json(*start), "end": end })
             })
             .collect();

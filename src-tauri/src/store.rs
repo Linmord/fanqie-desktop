@@ -55,7 +55,10 @@ pub fn add_to_bookshelf(item: Value) -> Value {
 
 pub fn remove_from_bookshelf(book_id: &str) -> Value {
     let _g = LOCK.lock().unwrap();
-    let shelf: Vec<Value> = read_shelf().into_iter().filter(|b| !shelf_ids_eq(b, book_id)).collect();
+    let shelf: Vec<Value> = read_shelf()
+        .into_iter()
+        .filter(|b| !shelf_ids_eq(b, book_id))
+        .collect();
     let out = Value::Array(shelf);
     write_json("bookshelf.json", &out);
     out
@@ -69,7 +72,10 @@ pub fn update_bookshelf_item(book_id: &str, data: Value) -> Value {
             for (k, v) in src {
                 dst.insert(k.clone(), v.clone());
             }
-            dst.insert("updatedAt".into(), json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+            dst.insert(
+                "updatedAt".into(),
+                json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
         }
         let out = Value::Array(shelf);
         write_json("bookshelf.json", &out);
@@ -106,7 +112,11 @@ pub fn save_settings(settings: Value) -> Value {
 // 书签只存本地：{ [bookId]: Bookmark[] }
 pub fn get_bookmarks(book_id: &str) -> Value {
     let _g = LOCK.lock().unwrap();
-    read_json("bookmarks.json", json!({}))[book_id].as_array().cloned().map(Value::Array).unwrap_or_else(|| json!([]))
+    read_json("bookmarks.json", json!({}))[book_id]
+        .as_array()
+        .cloned()
+        .map(Value::Array)
+        .unwrap_or_else(|| json!([]))
 }
 
 pub fn save_bookmarks(book_id: &str, list: Value) -> Value {
@@ -131,7 +141,10 @@ fn default_moyu() -> Value {
 pub fn get_moyu() -> Value {
     let _g = LOCK.lock().unwrap();
     let mut v = default_moyu();
-    if let (Some(dst), Some(src)) = (v.as_object_mut(), read_json("moyu.json", json!({})).as_object()) {
+    if let (Some(dst), Some(src)) = (
+        v.as_object_mut(),
+        read_json("moyu.json", json!({})).as_object(),
+    ) {
         for (k, x) in src {
             dst.insert(k.clone(), x.clone());
         }
@@ -157,12 +170,20 @@ const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
 pub fn get_appearance() -> String {
     let _g = LOCK.lock().unwrap();
     let mode = str_of(&read_json("appearance.json", json!("system")));
-    if APPEARANCES.contains(&mode.as_str()) { mode } else { "system".into() }
+    if APPEARANCES.contains(&mode.as_str()) {
+        mode
+    } else {
+        "system".into()
+    }
 }
 
 pub fn save_appearance(mode: &str) -> R<String> {
     let _g = LOCK.lock().unwrap();
-    let value = if APPEARANCES.contains(&mode) { mode } else { "system" };
+    let value = if APPEARANCES.contains(&mode) {
+        mode
+    } else {
+        "system"
+    };
     write_json("appearance.json", &json!(value));
     Ok(value.to_string())
 }
@@ -174,7 +195,14 @@ pub fn migrate_legacy(old_dir: &std::path::Path) {
         return;
     }
     let _ = std::fs::create_dir_all(&dir);
-    for name in ["bookshelf.json", "settings.json", "appearance.json", "device.json", "bookmarks.json", "moyu.json"] {
+    for name in [
+        "bookshelf.json",
+        "settings.json",
+        "appearance.json",
+        "device.json",
+        "bookmarks.json",
+        "moyu.json",
+    ] {
         let src = old_dir.join(name);
         if src.exists() && !dir.join(name).exists() {
             let _ = std::fs::copy(&src, dir.join(name));

@@ -87,7 +87,10 @@ export default function Home() {
   }, []);
 
   const board = boards.find((b) => b.id === active);
-  const groups = ['main', 'pick'].filter((g) => boards.some((b) => b.group === g));
+  // 「换一批」不占 tab，只由下面的按钮触发
+  const groups = ['main', 'pick'].filter((g) =>
+    boards.some((b) => b.group === g && b.id !== 'random'),
+  );
 
   // cell 榜在服务端是固定的 30 本，重取也没变化；「换一批」直接跳随机榜再重拉。
   const refresh = useCallback(() => {
@@ -107,7 +110,7 @@ export default function Home() {
             <div key={g} className="category-tabs board-tabs">
               <span className="board-group-label">{GROUP_LABEL[g] || g}</span>
               {boards
-                .filter((b) => b.group === g)
+                .filter((b) => b.group === g && b.id !== 'random')
                 .map((b) => (
                   <button
                     key={b.id}

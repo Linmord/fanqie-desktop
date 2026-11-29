@@ -13,7 +13,12 @@ static MAIN_WAS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 // 上次的位置所在的显示器已经拔掉时，退回默认位置
 fn saved_bounds(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
     let b = store::get_moyu()["bounds"].clone();
-    let (x, y, w, h) = (b["x"].as_f64()?, b["y"].as_f64()?, b["width"].as_f64()?, b["height"].as_f64()?);
+    let (x, y, w, h) = (
+        b["x"].as_f64()?,
+        b["y"].as_f64()?,
+        b["width"].as_f64()?,
+        b["height"].as_f64()?,
+    );
     let visible = app.available_monitors().ok()?.iter().any(|m| {
         let s = m.scale_factor();
         let (mx, my) = (m.position().x as f64 / s, m.position().y as f64 / s);
@@ -87,7 +92,10 @@ pub fn close(app: &AppHandle, chapter_id: String, para: i64) -> R<()> {
         if MAIN_WAS_FULLSCREEN.swap(false, Ordering::Relaxed) {
             let _ = main.set_fullscreen(true);
         }
-        let _ = main.emit("moyu:exit", json!({ "chapterId": chapter_id, "para": para }));
+        let _ = main.emit(
+            "moyu:exit",
+            json!({ "chapterId": chapter_id, "para": para }),
+        );
     }
     if let Some(w) = app.get_webview_window("moyu") {
         let _ = w.close();

@@ -6,13 +6,14 @@ mod bosskey;
 mod chapters;
 mod crypto;
 mod fontdecode;
+#[cfg(test)]
+mod live_test;
 mod moyu;
+mod rank;
 mod store;
 mod updater;
 mod util;
 mod webapi;
-#[cfg(test)]
-mod live_test;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -47,7 +48,10 @@ async fn api_book_detail(book_id: String) -> R<Value> {
 #[tauri::command]
 async fn api_chapters(book_id: String) -> R<Value> {
     let chapters = webapi::get_chapters(&book_id).await;
-    let ids = chapters.as_array().map(|a| a.iter().map(|c| str_of(&c["id"])).collect()).unwrap_or_default();
+    let ids = chapters
+        .as_array()
+        .map(|a| a.iter().map(|c| str_of(&c["id"])).collect())
+        .unwrap_or_default();
     chapters::register_book(&book_id, ids);
     Ok(chapters)
 }
@@ -67,7 +71,8 @@ async fn api_chapter_content(api: Api<'_>, item_id: String) -> R<Value> {
 // ---------------------------------------------------------------- 段评
 #[tauri::command]
 async fn comment_stats(api: Api<'_>, item_id: String) -> R<Value> {
-    api.comment_stats(&item_id, &account::get_cookie_header()).await
+    api.comment_stats(&item_id, &account::get_cookie_header())
+        .await
 }
 
 #[tauri::command]
@@ -80,12 +85,25 @@ async fn comment_list(
     sort: Option<i64>,
 ) -> R<Value> {
     let cookie = account::get_cookie_header();
-    api.comment_list(&item_id, &book_id, para_index, &cursor.unwrap_or_default(), sort.unwrap_or(1), &cookie).await
+    api.comment_list(
+        &item_id,
+        &book_id,
+        para_index,
+        &cursor.unwrap_or_default(),
+        sort.unwrap_or(1),
+        &cookie,
+    )
+    .await
 }
 
 #[tauri::command]
 async fn comment_replies(api: Api<'_>, comment_id: String, cursor: Option<String>) -> R<Value> {
-    api.comment_replies(&comment_id, &cursor.unwrap_or_default(), &account::get_cookie_header()).await
+    api.comment_replies(
+        &comment_id,
+        &cursor.unwrap_or_default(),
+        &account::get_cookie_header(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -97,7 +115,15 @@ async fn comment_add(
     para_text: String,
     text: String,
 ) -> R<Value> {
-    api.comment_add(&item_id, &book_id, para_index, &para_text, &text, &account::get_cookie_header()).await
+    api.comment_add(
+        &item_id,
+        &book_id,
+        para_index,
+        &para_text,
+        &text,
+        &account::get_cookie_header(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -114,8 +140,18 @@ async fn comment_reply(
     to_reply_id: Option<String>,
 ) -> R<Value> {
     let cookie = account::get_cookie_header();
-    api.reply_add(&item_id, &book_id, para_index, &para_text, &root_id, &to_user_id, &text, &to_reply_id.unwrap_or_default(), &cookie)
-        .await
+    api.reply_add(
+        &item_id,
+        &book_id,
+        para_index,
+        &para_text,
+        &root_id,
+        &to_user_id,
+        &text,
+        &to_reply_id.unwrap_or_default(),
+        &cookie,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -127,7 +163,15 @@ async fn comment_digg(
     is_reply: bool,
     service_id: Option<i64>,
 ) -> R<()> {
-    api.comment_digg(&book_id, &id, like, is_reply, service_id.unwrap_or(1), &account::get_cookie_header()).await
+    api.comment_digg(
+        &book_id,
+        &id,
+        like,
+        is_reply,
+        service_id.unwrap_or(1),
+        &account::get_cookie_header(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -147,12 +191,23 @@ async fn audio_play_info(api: Api<'_>, item_id: String, tone_id: Value) -> R<Val
 }
 
 #[tauri::command]
-async fn audio_timepoints(api: Api<'_>, book_id: String, item_id: String, tone_id: Value) -> R<Value> {
-    api.audio_timepoints(&book_id, &item_id, &str_of(&tone_id)).await
+async fn audio_timepoints(
+    api: Api<'_>,
+    book_id: String,
+    item_id: String,
+    tone_id: Value,
+) -> R<Value> {
+    api.audio_timepoints(&book_id, &item_id, &str_of(&tone_id))
+        .await
 }
 
 #[tauri::command]
-async fn audio_narration(api: Api<'_>, book_id: String, item_id: String, abook_id: String) -> R<Value> {
+async fn audio_narration(
+    api: Api<'_>,
+    book_id: String,
+    item_id: String,
+    abook_id: String,
+) -> R<Value> {
     api.audio_narration(&book_id, &item_id, &abook_id).await
 }
 
@@ -164,7 +219,11 @@ async fn api_categories() -> R<Value> {
 
 #[tauri::command]
 async fn api_ranking(rank_id: Option<String>, page: Option<i64>) -> R<Value> {
-    Ok(webapi::get_ranking(&rank_id.unwrap_or_else(|| "1_2_1141".into()), page.unwrap_or(0)).await)
+    Ok(webapi::get_ranking(
+        &rank_id.unwrap_or_else(|| "1_2_1141".into()),
+        page.unwrap_or(0),
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -262,25 +321,41 @@ async fn account_history() -> R<Value> {
 
 async fn enrich_shelf() -> R<Value> {
     let mut shelf = account::get_cloud_shelf().await?;
-    let Some(items) = shelf.as_array_mut() else { return Ok(shelf) };
+    let Some(items) = shelf.as_array_mut() else {
+        return Ok(shelf);
+    };
 
     // 书架详情接口不带作者：先用本地缓存，缺的再并发查网页详情补全；失败不影响书架本身
     let cached: HashMap<String, Value> = store::get_bookshelf()
         .as_array()
-        .map(|a| a.iter().map(|i| (str_of(&i["book"]["id"]), i["book"].clone())).collect())
+        .map(|a| {
+            a.iter()
+                .map(|i| (str_of(&i["book"]["id"]), i["book"].clone()))
+                .collect()
+        })
         .unwrap_or_default();
     for item in items.iter_mut() {
         let book = &mut item["book"];
-        let Some(c) = cached.get(&str_of(&book["id"])) else { continue };
+        let Some(c) = cached.get(&str_of(&book["id"])) else {
+            continue;
+        };
         if truthy(&c["author"]) {
             if !truthy(&book["author"]) {
                 book["author"] = c["author"].clone();
             }
             if !truthy(&book["category"]) {
-                book["category"] = if truthy(&c["category"]) { c["category"].clone() } else { json!("") };
+                book["category"] = if truthy(&c["category"]) {
+                    c["category"].clone()
+                } else {
+                    json!("")
+                };
             }
             if !truthy(&book["wordCount"]) {
-                book["wordCount"] = if truthy(&c["wordCount"]) { c["wordCount"].clone() } else { json!(0) };
+                book["wordCount"] = if truthy(&c["wordCount"]) {
+                    c["wordCount"].clone()
+                } else {
+                    json!(0)
+                };
             }
         }
     }
@@ -297,7 +372,9 @@ async fn enrich_shelf() -> R<Value> {
             let (queue, details) = (queue.clone(), details.clone());
             tauri::async_runtime::spawn(async move {
                 loop {
-                    let Some(id) = queue.lock().await.pop_front() else { break };
+                    let Some(id) = queue.lock().await.pop_front() else {
+                        break;
+                    };
                     let d = webapi::get_book_detail(&id).await;
                     if truthy(&d) {
                         details.lock().await.insert(id, d);
@@ -312,11 +389,23 @@ async fn enrich_shelf() -> R<Value> {
     let details = details.lock().await;
     for item in items.iter_mut() {
         let book = &mut item["book"];
-        let Some(d) = details.get(&str_of(&book["id"])) else { continue };
-        book["author"] = if truthy(&d["author"]) { d["author"].clone() } else { json!("") };
+        let Some(d) = details.get(&str_of(&book["id"])) else {
+            continue;
+        };
+        book["author"] = if truthy(&d["author"]) {
+            d["author"].clone()
+        } else {
+            json!("")
+        };
         for k in ["category", "wordCount", "latestChapter"] {
             if !truthy(&book[k]) {
-                book[k] = if truthy(&d[k]) { d[k].clone() } else if k == "wordCount" { json!(0) } else { json!("") };
+                book[k] = if truthy(&d[k]) {
+                    d[k].clone()
+                } else if k == "wordCount" {
+                    json!(0)
+                } else {
+                    json!("")
+                };
             }
         }
     }
@@ -335,7 +424,12 @@ async fn account_remove_from_cloud_shelf(book_id: String) -> R<()> {
 }
 
 #[tauri::command]
-async fn account_update_cloud_progress(book_id: String, item_id: String, index: i64, progress: f64) -> R<()> {
+async fn account_update_cloud_progress(
+    book_id: String,
+    item_id: String,
+    index: i64,
+    progress: f64,
+) -> R<()> {
     account::update_cloud_progress(&book_id, &item_id, index, progress).await
 }
 
@@ -347,7 +441,11 @@ fn paint_window(window: &WebviewWindow) {
         "light" => false,
         _ => window.theme().map(|t| t == Theme::Dark).unwrap_or(false),
     };
-    let color = if dark { tauri::window::Color(0x26, 0x26, 0x24, 0xFF) } else { tauri::window::Color(0xFA, 0xF9, 0xF5, 0xFF) };
+    let color = if dark {
+        tauri::window::Color(0x26, 0x26, 0x24, 0xFF)
+    } else {
+        tauri::window::Color(0xFA, 0xF9, 0xF5, 0xFF)
+    };
     let _ = window.set_background_color(Some(color));
 }
 
@@ -423,6 +521,8 @@ macro_rules! handlers {
             api_categories,
             api_ranking,
             api_recommend,
+            api_rank_boards,
+            api_rank_board,
             store_get_bookshelf,
             store_add_to_bookshelf,
             store_remove_from_bookshelf,
@@ -497,7 +597,11 @@ mod ipc_test {
     use tauri::test::{mock_builder, mock_context, noop_assets};
     use tauri::webview::InvokeRequest;
 
-    fn invoke(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
+    fn invoke(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        body: Value,
+    ) -> Result<Value, Value> {
         tauri::test::get_ipc_response(
             webview,
             InvokeRequest {
@@ -524,37 +628,75 @@ mod ipc_test {
             .invoke_handler(handlers!())
             .build(mock_context(noop_assets()))
             .unwrap();
-        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
 
         // 命令 → 第一个必填参数（前端传的名字）
         let first_required = [
-            ("api_search", "query"), ("api_book_detail", "bookId"), ("api_chapters", "bookId"),
-            ("api_chapter_content", "itemId"), ("comment_stats", "itemId"), ("comment_list", "itemId"),
-            ("comment_replies", "commentId"), ("comment_add", "itemId"), ("comment_reply", "itemId"),
-            ("comment_digg", "bookId"), ("audio_tones", "bookId"), ("audio_play_info", "itemId"),
-            ("audio_timepoints", "bookId"), ("audio_narration", "bookId"),
-            ("store_add_to_bookshelf", "item"), ("store_remove_from_bookshelf", "bookId"),
-            ("store_update_bookshelf_item", "bookId"), ("store_replace_bookshelf", "items"),
-            ("store_save_settings", "settings"), ("store_get_bookmarks", "bookId"), ("store_save_bookmarks", "bookId"), ("moyu_save_prefs", "patch"), ("account_check_qrcode", "token"),
-            ("account_add_to_cloud_shelf", "bookId"), ("account_remove_from_cloud_shelf", "bookId"),
-            ("account_update_cloud_progress", "bookId"), 
+            ("api_search", "query"),
+            ("api_book_detail", "bookId"),
+            ("api_chapters", "bookId"),
+            ("api_chapter_content", "itemId"),
+            ("comment_stats", "itemId"),
+            ("comment_list", "itemId"),
+            ("comment_replies", "commentId"),
+            ("comment_add", "itemId"),
+            ("comment_reply", "itemId"),
+            ("comment_digg", "bookId"),
+            ("audio_tones", "bookId"),
+            ("audio_play_info", "itemId"),
+            ("audio_timepoints", "bookId"),
+            ("audio_narration", "bookId"),
+            ("store_add_to_bookshelf", "item"),
+            ("store_remove_from_bookshelf", "bookId"),
+            ("store_update_bookshelf_item", "bookId"),
+            ("store_replace_bookshelf", "items"),
+            ("store_save_settings", "settings"),
+            ("store_get_bookmarks", "bookId"),
+            ("store_save_bookmarks", "bookId"),
+            ("moyu_save_prefs", "patch"),
+            ("account_check_qrcode", "token"),
+            ("account_add_to_cloud_shelf", "bookId"),
+            ("account_remove_from_cloud_shelf", "bookId"),
+            ("account_update_cloud_progress", "bookId"),
         ];
         for (cmd, key) in first_required {
             let err = invoke(&webview, cmd, json!({})).expect_err(cmd);
-            assert!(err.to_string().contains(key), "{cmd} 的错误应点名 {key}，实际：{err}");
+            assert!(
+                err.to_string().contains(key),
+                "{cmd} 的错误应点名 {key}，实际：{err}"
+            );
         }
 
         // 后面几个参数名：补齐前面的，逐个核对
         let all = [
             ("comment_list", vec!["itemId", "bookId", "paraIndex"]),
-            ("comment_add", vec!["itemId", "bookId", "paraIndex", "paraText", "text"]),
-            ("comment_reply", vec!["itemId", "bookId", "paraIndex", "paraText", "rootId", "toUserId", "text"]),
+            (
+                "comment_add",
+                vec!["itemId", "bookId", "paraIndex", "paraText", "text"],
+            ),
+            (
+                "comment_reply",
+                vec![
+                    "itemId",
+                    "bookId",
+                    "paraIndex",
+                    "paraText",
+                    "rootId",
+                    "toUserId",
+                    "text",
+                ],
+            ),
             ("comment_digg", vec!["bookId", "id", "like", "isReply"]),
             ("audio_play_info", vec!["itemId", "toneId"]),
             ("audio_timepoints", vec!["bookId", "itemId", "toneId"]),
             ("audio_narration", vec!["bookId", "itemId", "abookId"]),
             ("store_update_bookshelf_item", vec!["bookId", "data"]),
-            ("account_update_cloud_progress", vec!["bookId", "itemId", "index", "progress"]),
+            (
+                "account_update_cloud_progress",
+                vec!["bookId", "itemId", "index", "progress"],
+            ),
         ];
         for (cmd, keys) in all {
             let mut body = serde_json::Map::new();
@@ -573,7 +715,10 @@ mod ipc_test {
                     body.insert(prev.to_string(), v);
                 }
                 let err = invoke(&webview, cmd, Value::Object(body.clone())).expect_err(cmd);
-                assert!(err.to_string().contains(k), "{cmd}：缺 {k} 时错误应点名它，实际：{err}");
+                assert!(
+                    err.to_string().contains(k),
+                    "{cmd}：缺 {k} 时错误应点名它，实际：{err}"
+                );
             }
         }
 
@@ -581,21 +726,58 @@ mod ipc_test {
         let item = json!({ "book": { "id": "42", "title": "测试" }, "progress": 0 });
         let shelf = invoke(&webview, "store_add_to_bookshelf", json!({ "item": item })).unwrap();
         assert_eq!(shelf[0]["book"]["id"], "42");
-        let shelf = invoke(&webview, "store_update_bookshelf_item", json!({ "bookId": "42", "data": { "progress": 0.5 } })).unwrap();
+        let shelf = invoke(
+            &webview,
+            "store_update_bookshelf_item",
+            json!({ "bookId": "42", "data": { "progress": 0.5 } }),
+        )
+        .unwrap();
         assert_eq!(shelf[0]["progress"], 0.5);
         assert!(shelf[0]["updatedAt"].as_str().unwrap().ends_with('Z'));
-        let shelf = invoke(&webview, "store_remove_from_bookshelf", json!({ "bookId": "42" })).unwrap();
+        let shelf = invoke(
+            &webview,
+            "store_remove_from_bookshelf",
+            json!({ "bookId": "42" }),
+        )
+        .unwrap();
         assert_eq!(shelf, json!([]));
         let marks = json!([{ "chapterId": "1", "para": 2 }]);
-        invoke(&webview, "store_save_bookmarks", json!({ "bookId": "42", "list": marks })).unwrap();
-        assert_eq!(invoke(&webview, "store_get_bookmarks", json!({ "bookId": "42" })).unwrap(), marks);
-        invoke(&webview, "store_save_bookmarks", json!({ "bookId": "42", "list": [] })).unwrap();
-        assert_eq!(invoke(&webview, "store_get_bookmarks", json!({ "bookId": "42" })).unwrap(), json!([]));
-        let prefs = invoke(&webview, "moyu_save_prefs", json!({ "patch": { "fontSize": 20 } })).unwrap();
-        assert_eq!((prefs["fontSize"].clone(), prefs["color"].clone()), (json!(20), json!("dark")));
+        invoke(
+            &webview,
+            "store_save_bookmarks",
+            json!({ "bookId": "42", "list": marks }),
+        )
+        .unwrap();
+        assert_eq!(
+            invoke(&webview, "store_get_bookmarks", json!({ "bookId": "42" })).unwrap(),
+            marks
+        );
+        invoke(
+            &webview,
+            "store_save_bookmarks",
+            json!({ "bookId": "42", "list": [] }),
+        )
+        .unwrap();
+        assert_eq!(
+            invoke(&webview, "store_get_bookmarks", json!({ "bookId": "42" })).unwrap(),
+            json!([])
+        );
+        let prefs = invoke(
+            &webview,
+            "moyu_save_prefs",
+            json!({ "patch": { "fontSize": 20 } }),
+        )
+        .unwrap();
+        assert_eq!(
+            (prefs["fontSize"].clone(), prefs["color"].clone()),
+            (json!(20), json!("dark"))
+        );
         let settings = invoke(&webview, "store_get_settings", json!({})).unwrap();
         assert_eq!(settings["fontSize"], 18);
-        assert_eq!(invoke(&webview, "api_categories", json!({})).unwrap()[0]["name"], "男频");
+        assert_eq!(
+            invoke(&webview, "api_categories", json!({})).unwrap()[0]["name"],
+            "男频"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
