@@ -37,7 +37,7 @@ export default function History() {
     setLoading(true);
     setErr('');
     api.history()
-      .then((list) => setItems(list.filter((i) => i.lastReadChapterId)))
+      .then(setItems)
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
   };
@@ -102,9 +102,9 @@ export default function History() {
               />
               <div className="book-title" title={item.book.title}>{item.book.title}</div>
               <div className="book-author">{item.book.author}</div>
-              {item.lastReadChapterTitle && (
-                <div className="bookshelf-progress">读到：{item.lastReadChapterTitle}</div>
-              )}
+              <div className="bookshelf-progress">
+                {item.lastReadChapterTitle ? `读到：${item.lastReadChapterTitle}` : '书封页'}
+              </div>
               <div className="bookshelf-progress">{whenText(item.updatedAt)}</div>
             </div>
           ))}
