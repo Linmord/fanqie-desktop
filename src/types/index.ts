@@ -37,7 +37,7 @@ export interface RankBoardMeta {
   id: string;
   name: string;
   desc: string;
-  /** main 官方榜 / pick 男频女频 */
+  /** 分组名，目前后端只有 main 一组，留字段方便以后加男女频分区 */
   group: string;
 }
 

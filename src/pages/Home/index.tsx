@@ -3,9 +3,7 @@ import BookCard from '@/components/BookCard';
 import * as api from '@/services/api';
 import type { Book, RankBoardMeta } from '@/types';
 
-// 榜单目录由后端给（名称与说明都来自 App 侧的 cell 元信息），前端只保留分组渲染规则。
-const GROUP_LABEL: Record<string, string> = { main: '官方榜', pick: '男频女频' };
-
+// 榜单目录由后端给（名称与说明都来自 App 侧的 cell 元信息），前端只管渲染。
 // 每个榜的上一批结果存在本地，切回来先秒开
 const BOARD_CACHE_KEY = 'fanqie.board.';
 
@@ -112,9 +110,8 @@ export default function Home() {
     };
   }, [active, key]);
 
-  const groups = ['main', 'pick'].filter((g) =>
-    boards.some((b) => b.group === g && b.id !== 'random'),
-  );
+  // random 是换一批的兜底通道，不作为 tab 出现
+  const tabs = boards.filter((b) => b.id !== 'random');
 
   // 换一批：只把当前榜的批次加一，触发上面那个 effect 重新拉一次
   const refresh = useCallback(() => {
@@ -131,33 +128,26 @@ export default function Home() {
         <div className="loading">加载中...</div>
       ) : (
         <>
-          {groups.map((g) => (
-            <div key={g} className="category-tabs board-tabs">
-              <span className="board-group-label">{GROUP_LABEL[g] || g}</span>
-              {boards
-                .filter((b) => b.group === g && b.id !== 'random')
-                .map((b) => (
-                  <button
-                    key={b.id}
-                    className={`category-tab${active === b.id ? ' active' : ''}`}
-                    onClick={() => setActive(b.id)}
-                  >
-                    {b.name}
-                  </button>
-                ))}
-              {g === 'main' && (
-                <button
-                  className={`board-refresh${refreshing ? ' loading' : ''}`}
-                  onClick={refresh}
-                  disabled={refreshing}
-                  title="重新拉一次这个榜，每次都是新的一批"
-                >
-                  <RefreshIcon />
-                  {refreshing ? '换着…' : '换一批'}
-                </button>
-              )}
-            </div>
-          ))}
+          <div className="category-tabs board-tabs">
+            {tabs.map((b) => (
+              <button
+                key={b.id}
+                className={`category-tab${active === b.id ? ' active' : ''}`}
+                onClick={() => setActive(b.id)}
+              >
+                {b.name}
+              </button>
+            ))}
+            <button
+              className={`board-refresh${refreshing ? ' loading' : ''}`}
+              onClick={refresh}
+              disabled={refreshing}
+              title="重新拉一次这个榜，每次都是新的一批"
+            >
+              <RefreshIcon />
+              {refreshing ? '换着…' : '换一批'}
+            </button>
+          </div>
 
           {error && !data ? (
             <div className="empty-state"><p>{error}</p></div>

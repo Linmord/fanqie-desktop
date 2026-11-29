@@ -1863,14 +1863,6 @@ html.moyu-window body {
   gap: 8px;
 }
 
-.board-group-label {
-  margin-right: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-3, #999);
-  letter-spacing: 0.04em;
-}
-
 /* 换一批：做成跟着标签走的小胶囊，不用大方块按钮 */
 .board-refresh {
   margin-left: auto;
@@ -1938,13 +1930,6 @@ html.moyu-window body {
     opacity: 1;
     transform: none;
   }
-}
-
-.board-flash {
-  display: inline-block;
-  margin-bottom: 10px;
-  font-size: 12px;
-  color: var(--text-3, #999);
 }
 
 .rank-card {
