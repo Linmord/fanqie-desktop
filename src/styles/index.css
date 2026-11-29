@@ -1215,11 +1215,15 @@ body {
   font-style: italic;
 }
 
-.history-count {
-  margin-left: 10px;
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--text-3, #999);
+/* 书架页的两个选项卡：跟榜单标签同一套观感，数量以角标跟在名字后面 */
+.shelf-tabs {
+  margin: 14px 0 18px;
+}
+
+.tab-count {
+  margin-left: 6px;
+  font-size: 11px;
+  opacity: 0.7;
 }
 
 .about-fork-note {

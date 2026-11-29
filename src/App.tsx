@@ -1,9 +1,8 @@
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import Home from './pages/Home';
 import Search from './pages/Search';
 import Bookshelf from './pages/Bookshelf';
-import History from './pages/History';
 import BookDetail from './pages/BookDetail';
 import Reader from './pages/Reader';
 import Moyu from './pages/Moyu';
@@ -20,7 +19,8 @@ export default function App() {
           <Route index element={<Home />} />
           <Route path="/search" element={<Search />} />
           <Route path="/bookshelf" element={<Bookshelf />} />
-          <Route path="/history" element={<History />} />
+          {/* 历史已并入书架页，老链接与书签重定向过去 */}
+          <Route path="/history" element={<Navigate to="/bookshelf?tab=history" replace />} />
           <Route path="/book/:id" element={<BookDetail />} />
         </Route>
       </Routes>

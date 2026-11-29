@@ -5,7 +5,6 @@ import {
   HomeOutlined,
   SearchOutlined,
   BookOutlined,
-  HistoryOutlined,
   UserOutlined,
   DesktopOutlined,
   SunOutlined,
@@ -30,8 +29,8 @@ let bossKeyChecked = false;
 const navItems = [
   { to: '/', icon: <HomeOutlined />, label: '发现' },
   { to: '/search', icon: <SearchOutlined />, label: '搜索' },
+  // 历史并进了书架页的选项卡，导航里不再单独占一项
   { to: '/bookshelf', icon: <BookOutlined />, label: '书架' },
-  { to: '/history', icon: <HistoryOutlined />, label: '历史' },
 ];
 
 export default function Layout() {

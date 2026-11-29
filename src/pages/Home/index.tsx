@@ -3,9 +3,8 @@ import BookCard from '@/components/BookCard';
 import * as api from '@/services/api';
 import type { Book, RankBoardMeta } from '@/types';
 
-// 榜单目录由后端给（名称与说明都来自 App 侧的 cell 元信息），前端只管渲染。
-// 每个榜的上一批结果存在本地，切回来先秒开
-const BOARD_CACHE_KEY = 'fanqie.board.';
+// 每个榜的当前批次存在本地，刷新页面时原样恢复，不再重新请求
+const BOARD_CACHE_KEY = 'fanqie.board.v2.';
 
 // App 榜单里带 read_count（「xx 人在读」的原始数），转成和 App 一样的口语写法
 function readCountText(n?: number): string {
@@ -15,24 +14,29 @@ function readCountText(n?: number): string {
   return `${n} 人在读`;
 }
 
-function readBoardCache(id: string): Book[] {
+type BoardData = { books: Book[]; desc: string };
+type BoardCache = { round: number; books: Book[]; desc: string };
+
+function readBoardCache(id: string): BoardCache | null {
   try {
-    const list = JSON.parse(localStorage.getItem(BOARD_CACHE_KEY + id) || '[]');
-    return Array.isArray(list) ? list : [];
+    const raw = JSON.parse(localStorage.getItem(BOARD_CACHE_KEY + id) || 'null');
+    if (!raw || !Array.isArray(raw.books) || raw.books.length === 0) return null;
+    return { round: Number(raw.round) || 0, books: raw.books, desc: String(raw.desc || '') };
   } catch {
-    return [];
+    return null;
   }
 }
 
-function writeBoardCache(id: string, books: Book[]) {
+function writeBoardCache(id: string, round: number, books: Book[], desc: string) {
   try {
-    localStorage.setItem(BOARD_CACHE_KEY + id, JSON.stringify(books.slice(0, 40)));
+    localStorage.setItem(
+      BOARD_CACHE_KEY + id,
+      JSON.stringify({ round, books: books.slice(0, 40), desc } satisfies BoardCache),
+    );
   } catch {
     /* 存不下就算了，只是少了秒开 */
   }
 }
-
-type BoardData = { books: Book[]; desc: string };
 
 function RefreshIcon() {
   return (
@@ -54,6 +58,8 @@ export default function Home() {
   const [fadeKey, setFadeKey] = useState(0);
   // 正在拉的那几批（key 集合），既用来防重也用来驱动按钮的加载态
   const [loadingSet, setLoadingSet] = useState<Record<string, true>>({});
+  // 本地缓存恢复完之前不请求，否则刷新页面会先闪一下旧数据再被新数据覆盖
+  const [hydrated, setHydrated] = useState(false);
   const inflight = useRef<Set<string>>(new Set());
 
   const round = rounds[active] ?? 0;
@@ -61,26 +67,35 @@ export default function Home() {
   const data = store[key];
   const error = errors[key] || '';
 
+  // 榜单目录 + 各榜上一次的批次，一次性从本地恢复
   useEffect(() => {
     api.rankBoards().then((list) => {
-      if (list.length === 0) return;
+      if (list.length === 0) {
+        setHydrated(true);
+        return;
+      }
+      const restoredRounds: Record<string, number> = {};
+      const restoredStore: Record<string, BoardData> = {};
+      list.forEach((b) => {
+        const c = readBoardCache(b.id);
+        if (!c) return;
+        restoredRounds[b.id] = c.round;
+        restoredStore[`${b.id}@${c.round}`] = { books: c.books, desc: c.desc || b.desc };
+      });
       setBoards(list);
+      setRounds(restoredRounds);
+      setStore(restoredStore);
       setActive((cur) => (list.some((b) => b.id === cur) ? cur : 'recommend'));
+      setHydrated(true);
     });
   }, []);
 
   const board = boards.find((b) => b.id === active);
 
   useEffect(() => {
-    if (!active) return;
-    // 这一批已经有数据 / 正在拉，就什么都不做（切回来不重复请求）
+    if (!hydrated || !active) return;
+    // 这一批已经有数据 / 正在拉，就什么都不做：刷新页面或切回来都不重复请求
     if (store[key] || inflight.current.has(key)) return;
-
-    // 本地有缓存先顶上，再后台拉新的
-    const cached = readBoardCache(active);
-    if (cached.length > 0) {
-      setStore((s) => (s[key] ? s : { ...s, [key]: { books: cached, desc: board?.desc || '' } }));
-    }
 
     let cancelled = false;
     inflight.current.add(key);
@@ -89,8 +104,9 @@ export default function Home() {
       .rankBoard(active, active === 'random' ? 24 : 0)
       .then((res) => {
         if (cancelled) return;
-        setStore((s) => ({ ...s, [key]: { books: res.books, desc: res.desc || board?.desc || '' } }));
-        writeBoardCache(active, res.books);
+        const desc = res.desc || board?.desc || '';
+        setStore((s) => ({ ...s, [key]: { books: res.books, desc } }));
+        writeBoardCache(active, round, res.books, desc);
         setFadeKey((k) => k + 1);
       })
       .catch((e: Error) => {
@@ -108,7 +124,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [active, key]);
+  }, [hydrated, active, key]);
 
   // random 是换一批的兜底通道，不作为 tab 出现
   const tabs = boards.filter((b) => b.id !== 'random');
