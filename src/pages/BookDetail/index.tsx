@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { ArrowLeftOutlined } from '@ant-design/icons';
 import * as api from '@/services/api';
 import { useBookshelf } from '@/stores/bookshelf';
 import type { Book, Chapter } from '@/types';
@@ -25,8 +26,44 @@ export default function BookDetail() {
     });
   }, [id]);
 
-  if (loading) return <div className="loading">加载中...</div>;
-  if (!book) return <div className="empty-state"><p>书籍不存在</p></div>;
+  // 站内来过就能后退，直接开链接进来的就退到发现页
+  const goBack = () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx;
+    if (typeof idx === 'number' && idx > 0) nav(-1);
+    else nav('/');
+  };
+
+  const backBar = (
+    <button className="detail-back" onClick={goBack}>
+      <ArrowLeftOutlined /> 返回
+    </button>
+  );
+
+  if (loading) {
+    return (
+      <div>
+        {backBar}
+        <div className="detail-skeleton">
+          <div className="skeleton-cover" />
+          <div className="detail-skeleton-info">
+            <div className="skeleton-line big" />
+            <div className="skeleton-line short" />
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
+            <div className="skeleton-line short" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!book) {
+    return (
+      <div>
+        {backBar}
+        <div className="empty-state"><p>书籍不存在</p></div>
+      </div>
+    );
+  }
 
   const startReading = () => {
     if (chapters.length > 0) {
@@ -36,6 +73,7 @@ export default function BookDetail() {
 
   return (
     <div>
+      {backBar}
       <div className="detail-header">
         <img className="detail-cover" src={book.cover || undefined} alt={book.title} />
         <div className="detail-info">

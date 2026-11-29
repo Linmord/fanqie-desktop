@@ -1,13 +1,45 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import BookCard from '@/components/BookCard';
 import * as api from '@/services/api';
 import type { Book } from '@/types';
+
+// 从搜索结果点进书再退回来时，关键词和结果都还在（页面切走会卸载组件）
+const SEARCH_CACHE_KEY = 'fanqie.search.v1';
+
+type SearchCache = { query: string; books: Book[] };
+
+function readCache(): SearchCache {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(SEARCH_CACHE_KEY) || 'null');
+    if (!raw || !Array.isArray(raw.books)) return { query: '', books: [] };
+    return { query: String(raw.query || ''), books: raw.books as Book[] };
+  } catch {
+    return { query: '', books: [] };
+  }
+}
+
+function writeCache(query: string, books: Book[]) {
+  try {
+    sessionStorage.setItem(SEARCH_CACHE_KEY, JSON.stringify({ query, books }));
+  } catch {
+    /* 存不下就算了 */
+  }
+}
 
 export default function Search() {
   const [query, setQuery] = useState('');
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+
+  // 回到这一页先把上次的结果摆回来
+  useEffect(() => {
+    const cached = readCache();
+    if (!cached.query) return;
+    setQuery(cached.query);
+    setBooks(cached.books);
+    setSearched(true);
+  }, []);
 
   const doSearch = useCallback(async () => {
     const q = query.trim();
@@ -17,6 +49,7 @@ export default function Search() {
     const res = await api.search(q, 0);
     setBooks(res.books);
     setLoading(false);
+    writeCache(q, res.books);
   }, [query]);
 
   return (

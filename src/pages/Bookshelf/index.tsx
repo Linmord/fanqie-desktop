@@ -8,7 +8,34 @@ import type { BookshelfItem } from '@/types';
 
 type Tab = 'shelf' | 'history';
 
+// 历史数据缓存在本地，刷新页面先出旧数据再后台更新，不再白屏等几秒
+const HIST_CACHE_KEY = 'fanqie.history.v1';
+const HIST_CACHE_LIMIT = 600;
+// 估算一次全量同步的耗时，用来推动进度条
+const ESTIMATED_SYNC_MS = 3500;
+
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+function readHistCache(): { items: BookshelfItem[]; at: number } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HIST_CACHE_KEY) || 'null');
+    if (!raw || !Array.isArray(raw.items) || raw.items.length === 0) return { items: [], at: 0 };
+    return { items: raw.items as BookshelfItem[], at: Number(raw.at) || 0 };
+  } catch {
+    return { items: [], at: 0 };
+  }
+}
+
+function writeHistCache(items: BookshelfItem[]) {
+  try {
+    localStorage.setItem(
+      HIST_CACHE_KEY,
+      JSON.stringify({ at: Date.now(), items: items.slice(0, HIST_CACHE_LIMIT) }),
+    );
+  } catch {
+    /* 存不下就算了，只是少了秒开 */
+  }
+}
 
 /** 2026-11-29T18:29:14Z → 今天 18:29 / 昨天 18:29 / 11-27 18:29 / 2025-11-27 */
 function whenText(iso: string): string {
@@ -39,6 +66,8 @@ export default function Bookshelf() {
   const [histLoading, setHistLoading] = useState(false);
   const [histErr, setHistErr] = useState('');
   const [histReady, setHistReady] = useState(false);
+  // 已拉到 / 总量，同步时先把进度摆出来，别让人对着空白干等
+  const [histProgress, setHistProgress] = useState<[number, number]>([0, 0]);
   // 刚同步过的 60 秒内来回切选项卡不再重拉（历史 507 本要好几秒）
   const histFreshAt = useRef(0);
   const shelfFreshAt = useRef(0);
@@ -47,31 +76,60 @@ export default function Bookshelf() {
     load();
   }, [load]);
 
+  // 进页面先用本地缓存顶上，避免每次刷新都空白等三五秒
+  useEffect(() => {
+    const { items: cached, at } = readHistCache();
+    if (!cached.length) return;
+    setHist(cached);
+    setHistReady(true);
+    setHistProgress([cached.length, cached.length]);
+    // 上一轮是 60 秒内拉到的就把它当刚同步过，刷新不重复拉
+    histFreshAt.current = at || Date.now();
+  }, []);
+
+  // 当前条数放进 ref，syncHistory 就不必依赖 hist.length（否则回调每次变，切选项卡的 effect 会反复触发）
+  const histCountRef = useRef(0);
+  useEffect(() => {
+    histCountRef.current = hist.length;
+  }, [hist.length]);
+
   const syncHistory = useCallback((force = false) => {
-    if (!user) {
-      setHist([]);
-      setHistReady(true);
-      return;
-    }
+    // 登录态还没恢复时什么都不做：这时清空会把刚读出来的缓存抹掉，表现为刷新后白屏
+    if (!user) return;
     if (!force && histFreshAt.current && Date.now() - histFreshAt.current < 60000) return;
     setHistLoading(true);
     setHistErr('');
+    // 后端一次返回全部（500 多本要好几秒），拿不到真实分段：按上次的条数估一个进度，拉到就填满
+    const total = histCountRef.current;
+    const startedAt = Date.now();
+    setHistProgress([0, total]);
+    const timer = window.setInterval(() => {
+      if (!total) return;
+      const ratio = Math.min(0.94, (Date.now() - startedAt) / ESTIMATED_SYNC_MS);
+      setHistProgress([Math.round(total * ratio), total]);
+    }, 120);
     api
       .history()
       .then((list) => {
         setHist(list);
         setHistReady(true);
+        setHistProgress([list.length, list.length]);
         histFreshAt.current = Date.now();
+        writeHistCache(list);
       })
       .catch((e) => setHistErr(errText(e)))
-      .finally(() => setHistLoading(false));
+      .finally(() => {
+        window.clearInterval(timer);
+        setHistLoading(false);
+      });
   }, [user]);
 
-  // 首次进入由 load() 负责拉书架（内部已含云同步），这里只处理之后的切换
+  // 首次进入由 load() 负责拉书架（内部已含云同步）；直接落在历史页时要自己拉一次
   const firstRender = useRef(true);
   useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false;
+      if (tab === 'history') syncHistory();
       return;
     }
     // 换选项卡时自动同步一次：书架同步云端，历史重拉阅读记录
@@ -118,6 +176,45 @@ export default function Bookshelf() {
     </div>
   );
 
+  // 同步横幅：有缓存时压在列表上方，没有缓存时就是整页的加载态
+  const histBanner = (() => {
+    if (!user || !histLoading) return null;
+    const [done, total] = histProgress;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    return (
+      <div className="sync-banner">
+        <div className="sync-banner-text">
+          <span className="sync-dot" />
+          正在同步阅读历史
+          {total > 0 && (
+            <span className="sync-count">
+              {done} / {total}
+            </span>
+          )}
+        </div>
+        <div className="sync-track">
+          <div className="sync-fill" style={{ width: total > 0 ? `${pct}%` : '35%' }} />
+        </div>
+        <p className="sync-hint">
+          {histReady ? '下面是上次同步的结果，可以边看边等' : '第一次同步要拉几百本书，大约几秒钟'}
+        </p>
+      </div>
+    );
+  })();
+
+  // 没有缓存的首次加载：摆几个骨架卡片，比只写「加载中…」更像在干活
+  const histSkeleton = (
+    <div className="book-grid">
+      {Array.from({ length: 12 }).map((_, i) => (
+        <div className="book-card skeleton-card" key={i} style={{ animationDelay: `${i * 60}ms` }}>
+          <div className="skeleton-cover" />
+          <div className="skeleton-line" />
+          <div className="skeleton-line short" />
+        </div>
+      ))}
+    </div>
+  );
+
   const tabs = (
     <div className="category-tabs shelf-tabs">
       <button
@@ -150,14 +247,19 @@ export default function Bookshelf() {
               登录番茄账号
             </button>
           </div>
-        ) : !histReady && histLoading ? (
-          <div className="loading">加载中...</div>
+        ) : hist.length === 0 && histLoading ? (
+          <>
+            {histBanner}
+            {histSkeleton}
+          </>
         ) : hist.length === 0 ? (
           <div className="empty-state">
             <p>还没有阅读记录</p>
             <p>在番茄小说或本客户端里打开过的书都会出现在这里，包括没加入书架、只点开过封面的</p>
           </div>
         ) : (
+          <>
+          {histBanner}
           <div className="book-grid">
             {hist.map((item) => (
               <div
@@ -185,13 +287,22 @@ export default function Bookshelf() {
               </div>
             ))}
           </div>
+          </>
         )}
       </div>
     );
   }
 
   // ---------- 书架 ----------
-  if (loading) return <div className="loading">加载中...</div>;
+  if (loading) {
+    return (
+      <div>
+        {shelfHeader}
+        {tabs}
+        {histSkeleton}
+      </div>
+    );
+  }
 
   return (
     <div>
