@@ -46,7 +46,9 @@ export default function Layout() {
     if (bossKeyChecked) return;
     bossKeyChecked = true;
     api.bossKeyRegistered().then((ok) => {
-      if (!ok) message.warning('老板键 ⌥+Q 被其他 App 占用，暂时无法使用');
+      // 由 fanqie-server 托管的网页里没有全局快捷键，不该报"被占用"
+      const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+      if (!ok && inTauri) message.warning('老板键 ⌥+Q 被其他 App 占用，暂时无法使用');
     });
   }, []);
 

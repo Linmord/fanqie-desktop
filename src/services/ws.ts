@@ -1,0 +1,299 @@
+/**
+ * 浏览器里的 NativeAPI 实现：把 src/services/native.ts 里那套 Tauri 命令换成 fanqie-server 的 WebSocket 调用。
+ * 同一个前端因此既能装进 Tauri，也能由 `fanqie-server -static dist` 直接托管在浏览器里跑。
+ *
+ * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
+ * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
+ */
+import type {
+  Appearance,
+  AudioNarration,
+  AudioTimepoint,
+  AudioTone,
+  Book,
+  Bookmark,
+  BookshelfItem,
+  Chapter,
+  ChapterContent,
+  CommentPage,
+  FanqieUser,
+  MoyuPrefs,
+  ParaComment,
+  QrcodeStatus,
+  ReaderSettings,
+  ReplyPage,
+  SearchResult,
+} from '@/types';
+
+interface Boot {
+  token?: string;
+  path?: string;
+  base?: string;
+}
+
+const boot: Boot = (window as unknown as { __FANQIE_WS__?: Boot }).__FANQIE_WS__ ?? {};
+const TOKEN_KEY = 'fanqie.ws.token';
+const BASE_KEY = 'fanqie.ws.base';
+const DEV_BASE = 'http://127.0.0.1:8787';
+/** 单次调用最多等这么久，网关在后台拉数据时不至于让界面永远转圈 */
+const TIMEOUT = 60000;
+
+function resolveBase(): string {
+  if (boot.base) return boot.base;
+  // 由 fanqie-server 托管时页面与网关同源
+  if (boot.token) return location.origin;
+  return localStorage.getItem(BASE_KEY) || DEV_BASE;
+}
+
+function resolveToken(): string {
+  if (boot.token) {
+    localStorage.setItem(TOKEN_KEY, boot.token);
+    return boot.token;
+  }
+  const fromQuery = new URLSearchParams(location.search).get('token');
+  if (fromQuery) {
+    localStorage.setItem(TOKEN_KEY, fromQuery);
+    return fromQuery;
+  }
+  return localStorage.getItem(TOKEN_KEY) || '';
+}
+
+function wsURL(): string {
+  const url = new URL(resolveBase());
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.pathname = boot.path || '/ws';
+  const token = resolveToken();
+  url.search = token ? `?token=${encodeURIComponent(token)}` : '';
+  return url.toString();
+}
+
+type Waiter = {
+  ok: (value: unknown) => void;
+  fail: (err: Error) => void;
+  timer: number;
+};
+
+let sock: WebSocket | null = null;
+let connecting: Promise<WebSocket> | null = null;
+let seq = 0;
+const waiting = new Map<string, Waiter>();
+const listeners = new Map<string, Set<(data: unknown) => void>>();
+
+function fanout(event: string, data: unknown) {
+  const set = listeners.get(event);
+  if (!set) return;
+  for (const cb of [...set]) {
+    try {
+      cb(data);
+    } catch (err) {
+      console.error(`事件 ${event} 的处理器抛错`, err);
+    }
+  }
+}
+
+function receive(raw: string) {
+  let msg: { id?: string; ok?: boolean; result?: unknown; error?: { message?: string }; event?: string; data?: unknown };
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (typeof msg.event === 'string') {
+    fanout(msg.event, msg.data);
+    return;
+  }
+  const waiter = waiting.get(String(msg.id));
+  if (!waiter) return;
+  waiting.delete(String(msg.id));
+  window.clearTimeout(waiter.timer);
+  if (msg.ok) waiter.ok(msg.result);
+  else waiter.fail(new Error(msg.error?.message || '本地服务返回失败'));
+}
+
+function dropPending(reason: string) {
+  for (const [id, waiter] of waiting) {
+    window.clearTimeout(waiter.timer);
+    waiter.fail(new Error(reason));
+    waiting.delete(id);
+  }
+}
+
+function connect(): Promise<WebSocket> {
+  if (sock && sock.readyState === WebSocket.OPEN) return Promise.resolve(sock);
+  if (connecting) return connecting;
+
+  const pending = new Promise<WebSocket>((resolve, reject) => {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsURL());
+    } catch (err) {
+      connecting = null;
+      reject(new Error(`连不上本地服务：${(err as Error).message}`));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      connecting = null;
+      try {
+        ws.close();
+      } catch {
+        /* 关不掉也无所谓，下面按超时处理 */
+      }
+      reject(new Error('连接本地服务超时，fanqie-server 可能没启动'));
+    }, 8000);
+    ws.onopen = () => {
+      window.clearTimeout(timer);
+      sock = ws;
+      connecting = null;
+      resolve(ws);
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') receive(ev.data);
+    };
+    ws.onerror = () => {
+      window.clearTimeout(timer);
+      connecting = null;
+      reject(new Error(`连不上本地服务 ${resolveBase()}，检查 fanqie-server 是否在运行、令牌是否正确`));
+    };
+    ws.onclose = () => {
+      window.clearTimeout(timer);
+      if (sock === ws) sock = null;
+      connecting = null;
+      dropPending('与本地服务的连接已断开');
+    };
+  });
+
+  connecting = pending;
+  return pending;
+}
+
+async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  const ws = await connect();
+  const id = String(++seq);
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      waiting.delete(id);
+      reject(new Error(`${method} 超时`));
+    }, TIMEOUT);
+    waiting.set(id, { ok: (value) => resolve(value as T), fail: reject, timer });
+    try {
+      ws.send(JSON.stringify({ id, method, params }));
+    } catch (err) {
+      window.clearTimeout(timer);
+      waiting.delete(id);
+      reject(err as Error);
+    }
+  });
+}
+
+// ---- 摸鱼窗口：浏览器里没有独立置顶窗口，用弹窗 + BroadcastChannel 传位置 ----
+
+const MOYU_CHANNEL = 'fanqie-moyu';
+
+function moyuChannel(): BroadcastChannel | null {
+  try {
+    return typeof BroadcastChannel === 'function' ? new BroadcastChannel(MOYU_CHANNEL) : null;
+  } catch {
+    return null;
+  }
+}
+
+const channel = moyuChannel();
+
+// ---- NativeAPI ----
+
+export const ws: NativeAPI = {
+  search: (query, page) => call<SearchResult>('search', { query, page }),
+  bookDetail: (bookId) => call<Book | null>('bookDetail', { bookId }),
+  chapters: (bookId) => call<Chapter[]>('chapters', { bookId }),
+  chapterContent: (itemId) => call<ChapterContent>('chapterContent', { itemId }),
+
+  commentStats: (itemId) => call<Record<string, number>>('commentStats', { itemId }),
+  commentList: (itemId, bookId, paraIndex, cursor = '', sort = 1) =>
+    call<CommentPage>('commentList', { itemId, bookId, paraIndex, cursor, sort }),
+  commentReplies: (commentId, cursor = '') => call<ReplyPage>('commentReplies', { commentId, cursor }),
+  commentAdd: (itemId, bookId, paraIndex, paraText, text) =>
+    call<ParaComment>('commentAdd', { itemId, bookId, paraIndex, paraText, text }),
+  commentReply: (itemId, bookId, paraIndex, paraText, rootId, toUserId, text, toReplyId = '') =>
+    call<ParaComment>('commentReply', { itemId, bookId, paraIndex, paraText, rootId, toUserId, text, toReplyId }),
+  commentDigg: (bookId, id, like, isReply, serviceId) =>
+    call<void>('commentDigg', { bookId, id, like, isReply, serviceId }),
+  commentEmojis: () => call<Record<string, string>>('commentEmojis'),
+
+  audioTones: (bookId) => call<AudioTone[]>('audioTones', { bookId }),
+  audioPlayInfo: (itemId, toneId) => call<{ url: string; backupUrl: string }>('audioPlayInfo', { itemId, toneId }),
+  audioTimepoints: (bookId, itemId, toneId) => call<AudioTimepoint[]>('audioTimepoints', { bookId, itemId, toneId }),
+  audioNarration: (bookId, itemId, abookId) =>
+    call<AudioNarration>('audioNarration', { bookId, itemId, abookId }),
+
+  categories: () => call<{ id: string; name: string; children: { id: string; name: string }[] }[]>('categories'),
+  ranking: (rankId = '', page = 0) => call<SearchResult>('ranking', { rankId, page }),
+  recommend: () => call<{ title: string; books: Book[] }[]>('recommend'),
+
+  getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
+  addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),
+  removeFromBookshelf: (bookId) => call<BookshelfItem[]>('removeFromBookshelf', { bookId }),
+  updateBookshelfItem: (bookId, data) => call<BookshelfItem[]>('updateBookshelfItem', { bookId, data }),
+  replaceBookshelf: (items) => call<BookshelfItem[]>('replaceBookshelf', { items }),
+
+  getBookmarks: (bookId) => call<Bookmark[]>('getBookmarks', { bookId }),
+  saveBookmarks: (bookId, list) => call<Bookmark[]>('saveBookmarks', { bookId, list }),
+
+  getQrcode: () => call<{ token: string; image: string; expireTime: number }>('getQrcode'),
+  checkQrcode: (token) => call<QrcodeStatus>('checkQrcode', { token }),
+  getUser: () => call<FanqieUser | null>('getUser'),
+  logout: () => call<void>('logout'),
+  getCloudShelf: () => call<BookshelfItem[]>('getCloudShelf'),
+  addToCloudShelf: (bookId) => call<void>('addToCloudShelf', { bookId }),
+  removeFromCloudShelf: (bookId) => call<void>('removeFromCloudShelf', { bookId }),
+  updateCloudProgress: (bookId, itemId, index, progress) =>
+    call<void>('updateCloudProgress', { bookId, itemId, index, progress }),
+
+  getSettings: () => call<ReaderSettings>('getSettings'),
+  saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),
+  getAppearance: () => call<Appearance>('getAppearance'),
+  setAppearance: (mode) => call<Appearance>('setAppearance', { mode }),
+  // 网页里没有全局快捷键，界面会据此把老板键显示成不可用
+  bossKeyRegistered: () => Promise.resolve(false),
+
+  // 浏览器自带的网页全屏，和桌面端的窗口全屏效果一致
+  isFullScreen: () => Promise.resolve(!!document.fullscreenElement),
+  toggleFullScreen: () =>
+    document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
+  onFullScreenChange: (cb) => {
+    const listener = () => cb(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', listener);
+    return () => document.removeEventListener('fullscreenchange', listener);
+  },
+
+  // 摸鱼窗口：开一个弹窗，退出时把读到哪儿传回主窗口
+  openMoyu: (bookId, chapterId, para) => {
+    const url = `${location.origin}${location.pathname}#/moyu/${bookId}/${chapterId}?para=${para}`;
+    window.open(url, 'fanqie-moyu', 'popup=yes,width=560,height=720');
+    return Promise.resolve();
+  },
+  closeMoyu: (chapterId, para) => {
+    channel?.postMessage({ chapterId, para });
+    window.close();
+    return Promise.resolve();
+  },
+  // 弹窗位置由浏览器管，页面里拖不动
+  startMoyuDrag: () => Promise.resolve(),
+
+  getMoyuPrefs: () => call<MoyuPrefs>('getMoyuPrefs'),
+  saveMoyuPrefs: (patch) => call<MoyuPrefs>('saveMoyuPrefs', { patch }),
+  onMoyuExit: (cb) => {
+    if (!channel) return () => {};
+    const listener = (ev: MessageEvent) => {
+      const data = ev.data as { chapterId?: string; para?: number } | null;
+      if (!data || typeof data.chapterId !== 'string') return;
+      cb({ chapterId: data.chapterId, para: Number(data.para) || 0 });
+    };
+    channel.addEventListener('message', listener);
+    return () => channel.removeEventListener('message', listener);
+  },
+};
+
+/** 主窗口加载时调一次，把注入或 URL 里的令牌落到 localStorage，之后刷新不用再带 ?token= */
+export function rememberToken() {
+  resolveToken();
+}

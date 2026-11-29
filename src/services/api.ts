@@ -1,5 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { native } from './native';
+import { ws } from './ws';
 
 const noop = () => Promise.resolve({ books: [], total: 0, hasMore: false });
 const noopNull = () => Promise.resolve(null);
@@ -71,7 +72,9 @@ const fallback: NativeAPI = {
   },
 };
 
-const api = isTauri() ? native : fallback;
+// 桌面端走 Tauri 命令；浏览器里由 fanqie-server 托管时走同一条 WebSocket 协议，
+// 两者实现的都是同一份 NativeAPI，页面代码无需区分环境。
+const api = isTauri() ? native : typeof WebSocket === 'undefined' ? fallback : ws;
 
 export const search = api.search.bind(api);
 export const bookDetail = api.bookDetail.bind(api);
