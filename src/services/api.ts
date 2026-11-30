@@ -1,5 +1,3 @@
-import { isTauri } from '@tauri-apps/api/core';
-import { native } from './native';
 import { ws } from './ws';
 
 const noop = () => Promise.resolve({ books: [], total: 0, hasMore: false });
@@ -75,9 +73,10 @@ const fallback: NativeAPI = {
   },
 };
 
-// 桌面端走 Tauri 命令；浏览器里由 fanqie-server 托管时走同一条 WebSocket 协议，
+// 前端始终通过 fanqie-server 的 WebSocket 协议取数据；没有 WebSocket 的环境退回空实现，
 // 两者实现的都是同一份 NativeAPI，页面代码无需区分环境。
-const api = isTauri() ? native : typeof WebSocket === 'undefined' ? fallback : ws;
+// 后端只有 Go 写的 fanqie-server 一个；没有 WebSocket 的环境（如静态预览）退回空实现
+const api = typeof WebSocket === 'undefined' ? fallback : ws;
 
 export const search = api.search.bind(api);
 export const bookDetail = api.bookDetail.bind(api);
@@ -117,7 +116,7 @@ export const addToCloudShelf = api.addToCloudShelf.bind(api);
 export const removeFromCloudShelf = api.removeFromCloudShelf.bind(api);
 export const updateCloudProgress = api.updateCloudProgress.bind(api);
 
-// 离线下载：Tauri 版还没实现，可选链兜住，界面上也据此隐藏入口
+// 离线下载：老服务端没有这些方法时可选链兜住，界面上也据此隐藏入口
 export const canOffline = typeof api.offlineList === 'function';
 export const offlineList = () => api.offlineList?.() ?? Promise.resolve([]);
 export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? Promise.resolve(null);

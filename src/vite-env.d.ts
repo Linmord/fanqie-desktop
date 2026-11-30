@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-/** 桌面端原生能力，由 src-tauri 的命令实现（src/services/native.ts） */
+/** 后端能力，由 fanqie-server 的 WebSocket 实现（src/services/ws.ts） */
 interface NativeAPI {
   search(query: string, page?: number): Promise<import('./types').SearchResult>;
   bookDetail(bookId: string): Promise<import('./types').Book | null>;
@@ -45,7 +45,7 @@ interface NativeAPI {
   removeFromCloudShelf(bookId: string): Promise<void>;
   updateCloudProgress(bookId: string, itemId: string, index: number, progress: number): Promise<void>;
 
-  /** 离线下载：整本书正文落盘，断网也能读（Tauri 版未实现，保持可选） */
+  /** 离线下载：整本书正文落盘，断网也能读（旧服务端没有时保持可选） */
   offlineList?(): Promise<import('./types').OfflineItem[]>;
   offlineStatus?(bookId: string): Promise<import('./types').OfflineItem | null>;
   offlineDownload?(bookId: string, title?: string): Promise<import('./types').OfflineItem>;

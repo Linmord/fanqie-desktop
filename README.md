@@ -1,65 +1,62 @@
 # 番茄小说桌面版
 
-非官方的番茄小说客户端，支持 macOS / Windows / Linux 和浏览器。
+非官方的番茄小说客户端。前端（本仓库）开源，后端是 Go 写的本地服务（源码私有，只发布二进制），前端已经内嵌在服务端里——**下载一个文件，双击就有完整界面**，不需要装 Node、Rust 或任何运行时。
 
 > ⚠️ 仅供学习与技术研究，严禁商用。使用前请阅读 [免责声明](./DISCLAIMER.md)。
 
-![发现页](./docs/screenshots/home.jpg)
+## 下载
 
-## 这个 fork 改了什么
+到 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 按系统取一个文件：
 
-上游是 [MoYiC6/fanqie-desktop](https://github.com/MoYiC6/fanqie-desktop)（Tauri + Rust）。这个 fork 把**后端换成了 Go 网关**，并修了一批上游的问题：
-
-| | 说明 |
+| 系统 | 文件 |
 | --- | --- |
-| Go 网关 | Rust 后端逐接口移植为 Go（[fanqie-go](https://github.com/Linmord/fanqie-go)），`fanqie-server` 直接托管前端，**纯浏览器也能跑**，不必装 Tauri |
-| 阅读历史 | 接入 App 的 `read_history/list` 接口，能拉到全部阅读记录，包括只点开过封面、没进正文的书 |
-| 榜单 | 发现页改用 App 侧真实榜单（推荐 / 完本 / 番茄 / 黑马 / 热搜 / 听书 / 巅峰…），支持换一批 |
-| 离线下载 | 整本下载到本地，书架显示下载进度，断网也能读 |
-| 听书倍速 | 上限从 2x 提到 3x（补上 2.5x） |
-| 修复 | 书籍状态全显示「已完结」、从正文返回目录页重新加载 |
+| Windows x64 | `fanqie-server-<版本>-windows-amd64.exe` |
+| Windows arm64 | `fanqie-server-<版本>-windows-arm64.exe` |
+| macOS Apple 芯片 | `fanqie-server-<版本>-darwin-arm64` |
+| macOS Intel | `fanqie-server-<版本>-darwin-amd64` |
+| Linux x86_64 | `fanqie-server-<版本>-linux-amd64` |
+| Linux arm64 | `fanqie-server-<版本>-linux-arm64` |
+
+双击（macOS / Linux 先 `chmod +x`）就会起本地服务并自动打开系统浏览器。没有签名，首次可能被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」时执行 `xattr -cr <文件>`。
+
+数据放在可执行文件旁边的 `data/`，登录态、离线章节都在里面，换机器拷走整个文件夹即可。
 
 ## 功能
 
-- **发现 / 搜索 / 详情**：App 侧榜单、按书名或作者搜索、完整目录
-- **书架 / 历史**：本地书架随时可用；扫码登录后同步云书架与阅读进度
-- **阅读器**：正文无章节限制、连续章节流、双页翻页、目录抽屉、书签、章内搜索、字号行距与四种主题可调
+- **发现 / 搜索 / 详情**：App 侧真实榜单（推荐 / 完本 / 番茄 / 黑马 / 热搜 / 听书 / 巅峰…），按书名或作者搜索
+- **书架 / 历史**：本地书架；扫码登录后同步云书架与阅读进度，「历史」页能拉到全部阅读记录，包括只点开过封面没读正文的书
+- **阅读器**：正文无章节限制、连续章节流、双页翻页、目录抽屉、书签、章内搜索、字号行距与四种主题
 - **听书**：官方音频 + AI 朗读，0.75–3 倍速，支持媒体键
 - **段评**：每段评论数、楼中楼回复、点赞发评
+- **离线下载**：整本缓存到本地，断网也能读
 - **摸鱼**：透明置顶小窗 + 老板键 `⌥Q`
 
-## 快速开始
+## 本地开发
 
-### 浏览器 / 本地服务（推荐）
-
-先在 [fanqie-go](https://github.com/Linmord/fanqie-go) 构建网关，再让它托管本仓库的前端：
-
-```bash
-cd fanqie-desktop && npm install && npm run build
-
-cd ../fanqie-go
-go build -o bin/fanqie-server ./cmd/fanqie-server
-./bin/fanqie-server -addr 127.0.0.1:8787 -static ../fanqie-desktop/dist
-```
-
-打开 <http://127.0.0.1:8787/>，侧栏登录番茄账号即可。
-
-### 桌面端（Tauri）
+需要 Node.js 18+ 和一个 `fanqie-server`（从 Releases 下一个即可）。
 
 ```bash
 npm install
-npm run dev      # 开发模式
-npm run build    # 打包当前平台
+npm run dev            # Vite 起在 http://localhost:5173
 ```
 
-需要 Node.js 18+ 和 [Rust 工具链](https://www.rust-lang.org/tools/install)。
+再把网关跑起来，然后带令牌打开开发地址：
+
+```bash
+./fanqie-server -addr 127.0.0.1:8787 -data-dir ./data -open=false
+# 令牌在启动日志里，也可以读 data/ws-token.txt
+# 浏览器打开 http://localhost:5173/?token=<令牌>
+```
+
+其他命令：`npm run typecheck` 类型检查、`npm run build:web` 只构建前端（产物打包进服务端）。
 
 ## 技术栈
 
-Tauri 2 · React 18 · TypeScript · Vite 6 · Ant Design 5 · Tailwind CSS 3 · Zustand 5 · Go（网关）
+React 18 · TypeScript · Vite · Ant Design 5 · Tailwind CSS 3 · Zustand 5；界面通过 WebSocket 调本地 Go 服务。
 
 ## 致谢
 
+上游 [MoYiC6/fanqie-desktop](https://github.com/MoYiC6/fanqie-desktop)（原 Tauri + Rust 版，本仓库从这里 fork）·
 [Jees996/fanqie-novel-downloader](https://github.com/Jees996/fanqie-novel-downloader)（App 接口签名与正文解密）·
 [naiyQAQ/fanqie-assistant](https://github.com/naiyQAQ/fanqie-assistant)（加解密实现参考）
 

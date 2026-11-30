@@ -1,6 +1,6 @@
 # 第三方声明
 
-src-tauri/src/appapi.rs and src-tauri/src/crypto.rs are ported from fanqie-novel-downloader
+The App-side request signing and content decryption in the fanqie-server backend are ported from fanqie-novel-downloader
 (https://github.com/Jees996/fanqie-novel-downloader), licensed under MIT:
 
 Copyright (c) 2026 xian lee

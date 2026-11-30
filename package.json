@@ -1,19 +1,18 @@
 {
   "name": "fanqie-desktop",
-  "version": "1.1.1",
-  "description": "番茄小说桌面客户端",
+  "version": "1.2.0",
+  "description": "番茄小说客户端（前端 + Go 网关）",
+  "type": "module",
   "scripts": {
-    "dev": "tauri dev",
-    "build": "tauri build",
+    "dev": "vite",
+    "build": "vite build",
     "dev:web": "vite",
     "build:web": "vite build",
-    "tauri": "tauri",
-    "typecheck": "tsc -p tsconfig.check.json"
+    "typecheck": "tsc -p tsconfig.check.json",
+    "preview": "vite preview"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.1",
-    "@tauri-apps/api": "^2.12.5",
-    "@tauri-apps/plugin-opener": "^2.7.3",
     "antd": "^5.22.0",
     "axios": "^1.7.7",
     "react": "^18.3.1",
@@ -22,7 +21,6 @@
     "zustand": "^5.0.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.5",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",

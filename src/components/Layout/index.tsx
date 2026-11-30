@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { Avatar, Dropdown, Tooltip, message } from 'antd';
+import { Avatar, Dropdown, Tooltip } from 'antd';
 import {
   HomeOutlined,
   SearchOutlined,
@@ -15,16 +15,12 @@ import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
 import AboutModal from '@/components/AboutModal';
-import * as api from '@/services/api';
 
 const appearanceIcon = {
   system: <DesktopOutlined />,
   light: <SunOutlined />,
   dark: <MoonOutlined />,
 };
-
-// 老板键被占用的提示每次启动只弹一次，Layout 重新挂载时不重复
-let bossKeyChecked = false;
 
 const navItems = [
   { to: '/', icon: <HomeOutlined />, label: '发现' },
@@ -43,20 +39,10 @@ export default function Layout() {
     init().then(() => useBookshelf.getState().load());
   }, [init]);
 
-  useEffect(() => {
-    if (bossKeyChecked) return;
-    bossKeyChecked = true;
-    api.bossKeyRegistered().then((ok) => {
-      // 由 fanqie-server 托管的网页里没有全局快捷键，不该报"被占用"
-      const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-      if (!ok && inTauri) message.warning('老板键 ⌥+Q 被其他 App 占用，暂时无法使用');
-    });
-  }, []);
-
   return (
     <>
-      <aside className="sidebar" data-tauri-drag-region>
-        <nav className="sidebar-nav" data-tauri-drag-region>
+      <aside className="sidebar">
+        <nav className="sidebar-nav">
           {navItems.map((item) => (
             <NavLink
               key={item.to}
@@ -110,7 +96,7 @@ export default function Layout() {
         </div>
       </aside>
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
-      <div className="titlebar-drag" data-tauri-drag-region />
+      <div className="titlebar-drag" />
       <main className="content">
         <Outlet />
       </main>
