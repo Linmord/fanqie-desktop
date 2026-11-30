@@ -8,7 +8,9 @@
 
 ## 下载
 
-从 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 下载对应系统的文件，双击运行（macOS / Linux 先 `chmod +x`）。没签名，首次被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」执行 `xattr -cr <文件>`。
+从 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 下载 `fanqie-desktop-<版本>-<系统>-<架构>`，双击就是一个原生窗口（Windows 用系统自带 WebView2，不打包 Chromium，单文件 16 MB）。
+
+`fanqie-server-*` 是同一个程序的无窗口版本，适合丢在服务器上或自己开浏览器用。macOS 第一次运行先 `chmod +x`。没签名，首次被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」执行 `xattr -cr <文件>`。
 
 数据默认在系统配置目录（Windows `%APPDATA%\fanqie-go\data`），加 `-data-dir ./data` 就是绿色版。
 
