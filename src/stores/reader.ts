@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Chapter, ReaderSettings } from '@/types';
 import * as api from '@/services/api';
+import { loadChapters as catalogChapters } from '@/services/catalog';
 import { DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
 
 /** 章节流里的一章：正文按章加载，加载失败的章节停在流里显示占位卡 */
@@ -112,8 +113,13 @@ export const useReader = create<ReaderState>((set, get) => {
     settings: DEFAULT_SETTINGS,
 
     loadChapters: async (bookId) => {
+      // 已经有同一本书的目录就不清空重拉：从正文退回目录页再点进来，
+      // 目录（几百章）会白屏一两秒，缓存里有的直接用
+      if (get().bookId === bookId && get().chapters.length) return;
       set({ bookId, chapters: [], segments: [], currentId: '' });
-      const chapters = await api.chapters(bookId);
+      const chapters = await catalogChapters(bookId);
+      // 等目录的这段时间里可能已经切到别的书了，别把旧数据盖上去
+      if (get().bookId !== bookId) return;
       set({ chapters });
     },
 
