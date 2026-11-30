@@ -47,13 +47,14 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # apt 默认把每个包打成一行 Get:，几万字节会把这一步之后的日志全部挤掉
       - name: 安装 Linux 系统依赖
         if: startsWith(matrix.os, 'ubuntu')
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf 2>&1 | tail -3
 
-      - run: npm ci
+      - run: npm ci --loglevel=error
 
       # 应用靠 package.json 的版本号判断有没有新版本：标签和它对不上，装上后会一直提示更新
       - name: 校验标签与版本号一致
