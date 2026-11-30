@@ -173,6 +173,17 @@ async fn api_recommend() -> R<Value> {
     Ok(webapi::get_recommend().await)
 }
 
+// 书城榜单：榜单目录与单个榜单的内容（rank.rs 与 internal/webapi/rank.go 口径一致）
+#[tauri::command]
+async fn api_rank_boards() -> R<Value> {
+    Ok(rank::get_rank_boards())
+}
+
+#[tauri::command]
+async fn api_rank_board(id: String, limit: Option<i64>) -> R<Value> {
+    Ok(rank::get_rank_board(&id, limit.unwrap_or(0)).await)
+}
+
 // ---------------------------------------------------------------- 书架 / 设置
 #[tauri::command]
 async fn store_get_bookshelf() -> R<Value> {
