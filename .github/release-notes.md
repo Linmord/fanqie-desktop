@@ -1,4 +1,4 @@
-Go + React + TypeScript + 系统 WebView（Windows 用 WebView2，macOS 用 WebKit）。一个文件双击运行，浏览器里就是完整客户端。
+Go + React + TypeScript + Webview_go
 
 **平台可用性**：只有 Windows x64 经过本机验证；macOS / Linux 桌面版由 CI 交叉编译产出，未经真机测试。
 

@@ -1,6 +1,6 @@
 # 番茄小说桌面版
 
-Go + React + TypeScript + 系统 WebView（Windows 用 WebView2，macOS 用 WebKit）。
+Go + React + TypeScript + Webview_go
 
 <img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
 
