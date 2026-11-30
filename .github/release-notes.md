@@ -20,7 +20,7 @@
 - macOS：没有签名，第一次打开在「系统设置 → 隐私与安全性」里点「仍要打开」；提示文件损坏时执行 `xattr -cr <文件>`。
 - Linux：`chmod +x fanqie-server-1.2.0-linux-amd64` 后运行。
 
-启动后会自动打开浏览器（`-open=false` 可关掉），数据存在同目录的 `data/`。
+启动后会自动打开浏览器（`-open=false` 可关掉）。数据默认在系统配置目录（Windows `%APPDATA%\fanqie-go\data`，macOS `~/Library/Application Support/fanqie-go`，Linux `~/.config/fanqie-go`），加 `-data-dir ./data` 可改成绿色版。
 
 ### 这一版的功能
 

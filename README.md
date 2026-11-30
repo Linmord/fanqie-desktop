@@ -19,7 +19,7 @@
 
 双击（macOS / Linux 先 `chmod +x`）就会起本地服务并自动打开系统浏览器。没有签名，首次可能被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」时执行 `xattr -cr <文件>`。
 
-数据放在可执行文件旁边的 `data/`，登录态、离线章节都在里面，换机器拷走整个文件夹即可。
+数据默认存在系统配置目录（Windows `%APPDATA%\fanqie-go\data`，macOS `~/Library/Application Support/fanqie-go/data`，Linux `~/.config/fanqie-go/data`），登录态、离线章节都在里面。想做成绿色版就加 `-data-dir ./data`，数据就落在程序旁边的 `data/`，整个文件夹拷走即可。
 
 ## 功能
 
