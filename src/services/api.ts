@@ -128,6 +128,19 @@ export const offlineCancel = (bookId: string) =>
   api.offlineCancel ? api.offlineCancel(bookId) : Promise.reject(new Error('当前客户端不支持离线下载'));
 export const offlineRemove = (bookId: string) => api.offlineRemove?.(bookId) ?? Promise.resolve();
 
+// 检查更新：老服务端没有这个方法时退化成「已是最新」并给出发布页
+export const canCheckUpdate = typeof api.checkUpdate === 'function';
+export const checkUpdate = (): Promise<import('@/types').UpdateInfo> =>
+  api.checkUpdate?.() ??
+  Promise.resolve({
+    current: __APP_VERSION__,
+    latest: __APP_VERSION__,
+    hasUpdate: false,
+    url: 'https://github.com/Linmord/fanqie-desktop/releases/latest',
+    source: 'local' as const,
+  });
+export const serverVersion = () => api.appVersion?.() ?? Promise.resolve({ version: '' });
+
 export const getBookmarks = api.getBookmarks.bind(api);
 export const saveBookmarks = api.saveBookmarks.bind(api);
 export const getSettings = api.getSettings.bind(api);

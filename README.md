@@ -1,18 +1,10 @@
 # 番茄小说桌面版
 
-非官方的番茄小说客户端，前端 Vite，后端 Go。
+Go + React + TypeScript + 系统 WebView（Windows 用 WebView2，macOS 用 WebKit）。
 
 <img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
 
 > ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
-
-## 下载
-
-从 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 下载 `fanqie-desktop-<版本>-<系统>-<架构>`，双击就是一个原生窗口（Windows 用系统自带 WebView2，不打包 Chromium，单文件 16 MB）。
-
-`fanqie-server-*` 是同一个程序的无窗口版本，适合丢在服务器上或自己开浏览器用。macOS 第一次运行先 `chmod +x`。没签名，首次被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」执行 `xattr -cr <文件>`。
-
-数据默认在系统配置目录（Windows `%APPDATA%\fanqie-go\data`），加 `-data-dir ./data` 就是绿色版。
 
 ## 功能
 
@@ -32,6 +24,16 @@ npm install && npm run dev            # Vite 跑在 5173
 ```
 
 其他命令：`npm run typecheck`、`npm run build:web`。
+
+## 数据存储与应用说明
+
+**数据存放**：书架、阅读进度、书签、阅读设置都是本地 JSON，默认在系统配置目录——Windows `%APPDATA%\fanqie-go\data`、macOS `~/Library/Application Support/fanqie-go/data`、Linux `~/.config/fanqie-go/data`；离线下载的正文放在同目录的 `chapters/` 里。启动时加 `-data-dir ./data` 就是绿色版，整个目录可以随身带。
+
+**账号**：扫码登录后令牌只写在本机 `data/account.json`，点「退出登录」即删除；不上传任何服务器，除了番茄自己的接口。
+
+**运行方式**：`fanqie-desktop-*` 是带窗口的桌面版，双击就开；`fanqie-server-*` 是无窗口版本，加 `-open` 会用默认浏览器打开同一个界面，适合扔在服务器或 NAS 上。
+
+**平台与签名**：只有 Windows x64 经过本机验证；macOS、Linux 的桌面版由 CI 交叉编译产出，没有真机验证。所有产物都没签名——Windows 首次运行在 SmartScreen 点「仍要运行」，macOS 在「隐私与安全性」里放行，提示「已损坏」就执行 `xattr -cr <文件>`，Linux 先 `chmod +x`。
 
 ## 致谢
 

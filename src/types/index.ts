@@ -77,6 +77,18 @@ export type ReadingMode = 'scroll' | 'page';
 
 /** 阅读器设置 */
 /** 书签：记到某章某一段（原始行号），只存本地 */
+/** 检查更新的结果 */
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  /** 发布页地址 */
+  url: string;
+  notes?: string;
+  /** 数据来自哪：version.json / github-api */
+  source?: string;
+}
+
 export interface Bookmark {
   chapterId: string;
   chapterTitle: string;

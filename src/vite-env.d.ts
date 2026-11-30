@@ -52,6 +52,11 @@ interface NativeAPI {
   offlineCancel?(bookId: string): Promise<import('./types').OfflineItem>;
   offlineRemove?(bookId: string): Promise<void>;
 
+  /** 查更新：网关去公开仓问最新版本（旧服务端没有时保持可选） */
+  checkUpdate?(): Promise<import('./types').UpdateInfo>;
+  /** 服务端自身版本号 */
+  appVersion?(): Promise<{ version: string; repo?: string; page?: string }>;
+
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
   getAppearance(): Promise<import('./types').Appearance>;

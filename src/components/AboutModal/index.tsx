@@ -1,6 +1,11 @@
-import { Modal } from 'antd';
-import { GithubOutlined, MessageOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Modal, Spin } from 'antd';
+import {
+  CloudDownloadOutlined, GithubOutlined, MessageOutlined, ReloadOutlined,
+} from '@ant-design/icons';
 import logo from '@/assets/logo.png';
+import * as api from '@/services/api';
+import type { UpdateInfo } from '@/types';
 
 // 本 fork 自己的仓库：按钮、issue、完整声明都指这里
 const REPO = 'https://github.com/Linmord/fanqie-desktop';
@@ -16,18 +21,92 @@ interface Props {
   onClose: () => void;
 }
 
+// 一次会话里查到的结果留着，反复开关弹窗不必每次都打网络
+let cachedUpdate: UpdateInfo | null = null;
+let cachedAt = 0;
+const CACHE_MS = 10 * 60 * 1000;
+
 // 外链统一 target=_blank，由 installExternalLinks 交给系统浏览器打开
 export default function AboutModal({ open, onClose }: Props) {
+  const [checking, setChecking] = useState(false);
+  const [info, setInfo] = useState<UpdateInfo | null>(cachedUpdate);
+  const [error, setError] = useState('');
+
+  const check = useCallback(async (force = false) => {
+    if (!force && cachedUpdate && Date.now() - cachedAt < CACHE_MS) {
+      setInfo(cachedUpdate);
+      return;
+    }
+    setChecking(true);
+    setError('');
+    try {
+      const res = await api.checkUpdate();
+      cachedUpdate = res;
+      cachedAt = Date.now();
+      setInfo(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  // 打开弹窗就静默查一次，有更新直接显示出来
+  useEffect(() => {
+    if (!open) return;
+    if (Date.now() - cachedAt < CACHE_MS && cachedUpdate) {
+      setInfo(cachedUpdate);
+      return;
+    }
+    check();
+  }, [open, check]);
+
+  const versionLine = info?.hasUpdate ? (
+    <span className="about-version-badge">有新版本 v{info.latest}</span>
+  ) : null;
+
   return (
     <Modal open={open} onCancel={onClose} footer={null} width={420} centered>
       <div className="about-modal">
         <img className="about-logo" src={logo} alt="" />
         <h2 className="about-title">番茄小说桌面版</h2>
-        <p className="about-version">v{__APP_VERSION__} · 开源 · MIT 协议</p>
+        <p className="about-version">
+          v{__APP_VERSION__} · 开源 · MIT 协议{versionLine}
+        </p>
 
         <p className="about-desc">
           开源的第三方番茄小说客户端。这一版把后端从 Rust 重写成了 Go 网关，浏览器里也能直接读。
         </p>
+
+        <div className="about-update">
+          {checking ? (
+            <span className="about-update-text">
+              <Spin size="small" /> <span>正在检查更新…</span>
+            </span>
+          ) : error ? (
+            <span className="about-update-text error">
+              <span>检查更新失败：{error}</span>
+            </span>
+          ) : info?.hasUpdate ? (
+            <span className="about-update-text">
+              <span>发现新版本 v{info.latest}，当前 v{info.current}</span>
+              <a className="about-update-btn" href={info.url} target="_blank" rel="noreferrer">
+                <CloudDownloadOutlined /> 去下载
+              </a>
+            </span>
+          ) : info ? (
+            <span className="about-update-text ok">
+              <span>已是最新版本（v{info.current}）</span>
+            </span>
+          ) : (
+            <span className="about-update-text">
+              <span>想知道有没有新版本？</span>
+            </span>
+          )}
+          <button className="about-update-refresh" onClick={() => check(true)} disabled={checking} title="重新检查更新">
+            <ReloadOutlined spin={checking} />
+          </button>
+        </div>
 
         <div className="about-actions">
           <a className="about-btn primary" href={REPO} target="_blank" rel="noreferrer">
@@ -42,6 +121,8 @@ export default function AboutModal({ open, onClose }: Props) {
           <a href={REPO} target="_blank" rel="noreferrer">前端仓库</a>
           <i aria-hidden="true" />
           <a href={GATEWAY_REPO} target="_blank" rel="noreferrer">Go 网关</a>
+          <i aria-hidden="true" />
+          <a href={info?.url || `${REPO}/releases`} target="_blank" rel="noreferrer">版本发布</a>
         </p>
 
         <section className="about-section">

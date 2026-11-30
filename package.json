@@ -1,6 +1,6 @@
 {
   "name": "fanqie-desktop",
-  "version": "1.2.0",
+  "version": "1.2.3",
   "description": "番茄小说客户端（前端 + Go 网关）",
   "type": "module",
   "scripts": {

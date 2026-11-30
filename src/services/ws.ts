@@ -4,7 +4,7 @@
  * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
  * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
  */
-import type {
+import type { UpdateInfo,
   Appearance,
   AudioNarration,
   AudioTimepoint,
@@ -259,6 +259,10 @@ export const ws: NativeAPI = {
   offlineDownload: (bookId, title = '') => call<OfflineItem>('offlineDownload', { bookId, title }),
   offlineCancel: (bookId) => call<OfflineItem>('offlineCancel', { bookId }),
   offlineRemove: (bookId) => call<void>('offlineRemove', { bookId }),
+
+  // 版本与更新：网关去公开仓比对版本号，前端只负责显示
+  checkUpdate: () => call<UpdateInfo>('checkUpdate'),
+  appVersion: () => call<{ version: string; repo?: string; page?: string }>('appVersion'),
 
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),

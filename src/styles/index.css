@@ -2360,3 +2360,118 @@ html.moyu-window body {
   border-radius: 10px;
 }
 
+
+/* ---------- 检查更新（开源与关于弹窗） ---------- */
+.about-version-badge {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+}
+
+.about-update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--hover-bg);
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.about-update-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.about-update-text.error {
+  color: var(--danger, #d4380d);
+}
+
+.about-update-text.ok {
+  color: var(--text-secondary);
+}
+
+.about-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.about-update-btn:hover {
+  background: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+.about-update-refresh {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.about-update-refresh:hover {
+  background: var(--border);
+  color: var(--text-primary);
+}
+
+/* ---------- 书架「离线」选项卡 ---------- */
+.shelf-sync.as-text {
+  background: transparent;
+  border: none;
+  cursor: default;
+  color: var(--text-secondary);
+}
+
+.offline-card {
+  position: relative;
+}
+
+.offline-cover {
+  display: flex;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: linear-gradient(160deg, var(--hover-bg), var(--border));
+  color: var(--text-secondary);
+  font-family: var(--font-serif);
+  font-size: 30px;
+}
+
+.offline-track {
+  width: 100%;
+  height: 4px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.offline-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.3s;
+}

@@ -6,7 +6,7 @@ import { useAccount } from '@/stores/account';
 import * as api from '@/services/api';
 import type { BookshelfItem, OfflineItem } from '@/types';
 
-type Tab = 'shelf' | 'history';
+type Tab = 'shelf' | 'history' | 'offline';
 
 // 历史数据缓存在本地，刷新页面先出旧数据再后台更新，不再白屏等几秒
 const HIST_CACHE_KEY = 'fanqie.history.v1';
@@ -58,7 +58,8 @@ export default function Bookshelf() {
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   // 选项卡放在 URL 里，刷新和分享都能停在同一个位置
-  const tab: Tab = params.get('tab') === 'history' ? 'history' : 'shelf';
+  const rawTab = params.get('tab');
+  const tab: Tab = rawTab === 'history' ? 'history' : rawTab === 'offline' ? 'offline' : 'shelf';
   const setTab = (next: Tab) =>
     setParams(next === 'shelf' ? {} : { tab: next }, { replace: true });
 
@@ -73,6 +74,9 @@ export default function Bookshelf() {
   const shelfFreshAt = useRef(0);
   // 哪些书已经下到本地，卡片右上角挂个角标
   const [offlineMap, setOfflineMap] = useState<Record<string, OfflineItem>>({});
+  // 离线选项卡里的原始列表（要按下载时间排序、要能删）
+  const [offlineItems, setOfflineItems] = useState<OfflineItem[]>([]);
+  const [offlineLoaded, setOfflineLoaded] = useState(false);
 
   useEffect(() => {
     load();
@@ -93,6 +97,8 @@ export default function Bookshelf() {
             map[it.bookId] = it;
           });
           setOfflineMap(map);
+          setOfflineItems(list);
+          setOfflineLoaded(true);
           const busy = list.some((it) => it.state === 'downloading');
           if (alive && busy) timer = window.setTimeout(tick, 3000);
         })
@@ -271,8 +277,91 @@ export default function Bookshelf() {
       >
         历史{hist.length > 0 && <span className="tab-count">{hist.length}</span>}
       </button>
+      <button
+        className={`category-tab${tab === 'offline' ? ' active' : ''}`}
+        onClick={() => setTab('offline')}
+      >
+        离线{offlineItems.length > 0 && <span className="tab-count">{offlineItems.length}</span>}
+      </button>
     </div>
   );
+
+  // ---------- 离线 ----------
+  // 下到本地的书：正文已经在章节缓存里，断网也能打开
+  if (tab === 'offline') {
+    const done = offlineItems.filter((it) => it.state === 'done').length;
+    const removeOne = async (bookId: string) => {
+      try {
+        await api.offlineRemove(bookId);
+        const list = await api.offlineList();
+        setOfflineItems(list);
+        const map: Record<string, OfflineItem> = {};
+        list.forEach((it) => {
+          map[it.bookId] = it;
+        });
+        setOfflineMap(map);
+      } catch (e) {
+        setHistErr(errText(e));
+      }
+    };
+    return (
+      <div>
+        <div className="shelf-header">
+          <h1 className="page-title">离线书籍</h1>
+          <span className="shelf-sync as-text">
+            {offlineItems.length === 0 ? '还没有下载的书' : `${done} 本已下载完成，共 ${offlineItems.length} 本`}
+          </span>
+        </div>
+        {tabs}
+        {!api.canOffline ? (
+          <div className="empty-state">
+            <p>当前客户端不支持离线下载</p>
+            <p>用桌面版或新版网关打开才能把整本书存到本地</p>
+          </div>
+        ) : offlineItems.length === 0 ? (
+          <div className="empty-state">
+            <p>{offlineLoaded ? '还没有离线书籍' : '正在读取本地缓存…'}</p>
+            <p>在书籍详情页点「离线下载」，整本正文会存到本地，断网也能读</p>
+          </div>
+        ) : (
+          <div className="book-grid">
+            {offlineItems.map((it) => (
+              <div
+                key={it.bookId}
+                className="book-card bookshelf-card offline-card"
+                onClick={() => nav(`/book/${it.bookId}`)}
+              >
+                <button
+                  className="bookshelf-remove"
+                  title="删除本地缓存"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeOne(it.bookId);
+                  }}
+                >
+                  ×
+                </button>
+                <div className="offline-cover">
+                  <span>{it.title.slice(0, 1) || '书'}</span>
+                </div>
+                <div className="book-title" title={it.title}>{it.title}</div>
+                <div className="book-author">
+                  {it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
+                  {it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
+                </div>
+                <div className="offline-track">
+                  <div className="offline-fill" style={{ width: `${it.percent}%` }} />
+                </div>
+                <div className="bookshelf-progress">
+                  {it.done} / {it.total} 章 · {it.percent}%
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // ---------- 历史 ----------
   if (tab === 'history') {

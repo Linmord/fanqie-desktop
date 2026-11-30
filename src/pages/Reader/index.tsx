@@ -3,9 +3,10 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useReader, prefetchChapter } from '@/stores/reader';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
-import { ConfigProvider, Popover, Slider } from 'antd';
+import { ConfigProvider, Popover, Slider, message } from 'antd';
 import {
-  CustomerServiceOutlined, FullscreenExitOutlined, FullscreenOutlined, UnorderedListOutlined,
+  CustomerServiceOutlined, FullscreenExitOutlined, FullscreenOutlined, InfoCircleOutlined,
+  StarFilled, StarOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import type { Bookmark, Chapter } from '@/types';
 import * as api from '@/services/api';
@@ -63,6 +64,31 @@ export default function Reader() {
 
   const updateProgress = useBookshelf((s) => s.updateProgress);
   const savePosition = useBookshelf((s) => s.savePosition);
+  const addToShelf = useBookshelf((s) => s.add);
+  const removeFromShelf = useBookshelf((s) => s.remove);
+  // 只看这本书在不在架，别的书变动不触发重渲染
+  const inShelf = useBookshelf((s) => s.items.some((i) => i.book.id === bookId));
+
+  /** 顶栏的收藏按钮：不在架就先取详情再加，在架就移除 */
+  const toggleShelf = useCallback(async () => {
+    if (!bookId) return;
+    try {
+      if (inShelf) {
+        await removeFromShelf(bookId);
+        message.success('已从书架移除');
+        return;
+      }
+      const detail = await api.bookDetail(bookId);
+      if (!detail) {
+        message.error('没取到书籍信息，稍后再试');
+        return;
+      }
+      await addToShelf(detail);
+      message.success('已加入书架');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : String(err));
+    }
+  }, [bookId, inShelf, addToShelf, removeFromShelf]);
 
   // 打开阅读页时记下书架上的章内位置。必须在挂载时取：之后换章会把它清零
   const restoreRef = useRef<{ chapterId: string; para: number } | null | undefined>(undefined);
@@ -485,6 +511,20 @@ export default function Reader() {
               onClick={toggleBookmark}
             >
               <BookmarkIcon filled={marked} />
+            </button>
+            <button
+              className={`reader-tool${inShelf ? ' active' : ''}`}
+              title={inShelf ? '取消收藏（从书架移除）' : '加入书架'}
+              onClick={toggleShelf}
+            >
+              {inShelf ? <StarFilled /> : <StarOutlined />}
+            </button>
+            <button
+              className="reader-tool"
+              title="书籍详情"
+              onClick={() => bookId && nav(`/book/${bookId}`)}
+            >
+              <InfoCircleOutlined />
             </button>
             <button
               className="reader-tool"
