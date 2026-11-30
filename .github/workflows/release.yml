@@ -67,14 +67,26 @@ jobs:
             exit 1
           fi
 
+      # 构建输出先落盘再只回放错误摘要：完整编译日志有几十万字节，
+      # 会把这步的日志截断在开头，看不到真正的报错。
       - name: 打包
         shell: bash
         run: |
+          set +e
+          args=(--bundles ${{ matrix.bundles }})
           if [ -n "${{ matrix.triple }}" ]; then
-            npx tauri build --bundles ${{ matrix.bundles }} --target ${{ matrix.triple }}
-          else
-            npx tauri build --bundles ${{ matrix.bundles }}
+            args+=(--target ${{ matrix.triple }})
           fi
+          npx tauri build "${args[@]}" > build.log 2>&1
+          ec=$?
+          echo "tauri build exit: $ec"
+          if [ $ec -ne 0 ]; then
+            echo "===== KEY ERRORS ====="
+            grep -nE "error(\[E[0-9]+\])?:|cannot find|failed to|panicked at|Error:|undefined reference|linker" build.log | head -60
+            echo "===== LAST 100 LINES ====="
+            tail -n 100 build.log
+          fi
+          exit $ec
 
       # 发布资产用纯 ASCII 文件名，避免 GitHub Release 把中文名改乱
       - name: 整理产物
