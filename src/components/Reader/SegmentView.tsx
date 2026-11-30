@@ -23,11 +23,17 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
   onComment: (p: CommentPara) => void;
   onRetry: (chapterId: string) => void;
   onLogin: () => void;
-  /** 双击某段：从该段开始听书。点到按钮/链接时不触发，避免和段评双触发 */
+  /** 双击某段：从该段开始听书，只在听书时传入。点到按钮/链接时不触发，避免和段评双触发 */
   onStartListen?: (chapterId: string, para: number) => void;
 }) {
   const { chapter, status, content, fontCss, paraIdx, commentStats } = seg;
   const font = fontCss ? scopeFont(fontCss, chapter.id) : null;
+  const listen = onStartListen && ((e: React.MouseEvent, para: number) => {
+    if ((e.target as HTMLElement).closest('button, a')) return;
+    // 双击会顺带选中一个词，换起点时清掉
+    window.getSelection()?.removeAllRanges();
+    onStartListen(chapter.id, para);
+  });
   return (
     <section
       className="reader-seg"
@@ -36,10 +42,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
     >
       <h2
         className={`reader-chapter-title reader-anchor${marked?.has(0) ? ' marked' : ''}`} data-ch={chapter.id} data-para={0}
-        onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest('button, a')) return;
-          onStartListen?.(chapter.id, 0);
-        }}
+        onDoubleClick={listen && ((e) => listen(e, 0))}
       >
         {chapter.title}
       </h2>
@@ -63,10 +66,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
           <p
             key={i}
             className={`reader-para reader-anchor${marked?.has(i) ? ' marked' : ''}`} data-ch={chapter.id} data-para={i}
-            onDoubleClick={(e) => {
-              if ((e.target as HTMLElement).closest('button, a')) return;
-              onStartListen?.(chapter.id, i);
-            }}
+            onDoubleClick={listen && ((e) => listen(e, i))}
           >
             {idx >= 0 ? (
               <>
