@@ -1,6 +1,6 @@
 # 番茄小说桌面版
 
-非官方的番茄小说客户端。
+非官方的番茄小说客户端，前端 Vite，后端 Go。
 
 <img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
 
