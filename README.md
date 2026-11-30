@@ -8,15 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 按系统取一个文件：
-
-| 系统 | 文件 |
-| --- | --- |
-| Windows x64 / arm64 | `fanqie-server-<版本>-windows-amd64.exe` / `-arm64.exe` |
-| macOS 芯片 / Intel | `-darwin-arm64` / `-darwin-amd64` |
-| Linux x64 / arm64 | `-linux-amd64` / `-arm64` |
-
-双击（macOS / Linux 先 `chmod +x`）会起本地服务并自动打开浏览器。没签名，首次被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」执行 `xattr -cr <文件>`。
+从 [Releases](https://github.com/Linmord/fanqie-desktop/releases) 下载对应系统的文件，双击运行（macOS / Linux 先 `chmod +x`）。没签名，首次被 SmartScreen 或「无法验证开发者」拦一下，放行即可；macOS 提示「已损坏」执行 `xattr -cr <文件>`。
 
 数据默认在系统配置目录（Windows `%APPDATA%\fanqie-go\data`），加 `-data-dir ./data` 就是绿色版。
 
@@ -39,10 +31,10 @@ npm install && npm run dev            # Vite 跑在 5173
 
 其他命令：`npm run typecheck`、`npm run build:web`。
 
-## 说明
+## 致谢
 
-前端（本仓库）开源；后端 Go 服务只发布二进制，源码不公开。界面通过 WebSocket 调本地服务。
-
-感谢上游 [MoYiC6/fanqie-desktop](https://github.com/MoYiC6/fanqie-desktop)、[Jees996/fanqie-novel-downloader](https://github.com/Jees996/fanqie-novel-downloader)、[naiyQAQ/fanqie-assistant](https://github.com/naiyQAQ/fanqie-assistant)。
+[MoYiC6/fanqie-desktop](https://github.com/MoYiC6/fanqie-desktop) ·
+[Jees996/fanqie-novel-downloader](https://github.com/Jees996/fanqie-novel-downloader) ·
+[naiyQAQ/fanqie-assistant](https://github.com/naiyQAQ/fanqie-assistant)
 
 [MIT](./LICENSE)
