@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import BookCard from '@/components/BookCard';
+import { useNavigate } from 'react-router-dom';
 import * as api from '@/services/api';
 import type { Book, RankBoardMeta } from '@/types';
 
@@ -48,6 +48,7 @@ function RefreshIcon() {
 }
 
 export default function Home() {
+  const nav = useNavigate();
   const [boards, setBoards] = useState<RankBoardMeta[]>([]);
   const [active, setActive] = useState('recommend');
   // 每个榜自己的第几批：切榜不动别人的批次，切回来还是原来那批
@@ -135,55 +136,93 @@ export default function Home() {
   }, [active]);
 
   const refreshing = !!loadingSet[key];
+  const desc = data?.desc || board?.desc || '';
 
   return (
-    <div>
-      <h1 className="page-title">发现好书</h1>
+    <div className="rank-page">
+      <header className="rank-hero">
+        <div className="rank-hero-text">
+          <h1 className="rank-title">发现好书</h1>
+          <p className="rank-sub">{desc || '\u00a0'}</p>
+        </div>
+        <button
+          className={`rank-refresh${refreshing ? ' loading' : ''}`}
+          onClick={refresh}
+          disabled={refreshing || boards.length === 0}
+          title="重新拉一次这个榜，每次都是新的一批"
+        >
+          <RefreshIcon />
+          {refreshing ? '换着…' : '换一批'}
+        </button>
+      </header>
 
       {boards.length === 0 ? (
         <div className="loading">加载中...</div>
       ) : (
         <>
-          <div className="category-tabs board-tabs">
+          <nav className="rank-tabs">
             {tabs.map((b) => (
               <button
                 key={b.id}
-                className={`category-tab${active === b.id ? ' active' : ''}`}
+                className={`rank-tab${active === b.id ? ' active' : ''}`}
                 onClick={() => setActive(b.id)}
               >
                 {b.name}
               </button>
             ))}
-            <button
-              className={`board-refresh${refreshing ? ' loading' : ''}`}
-              onClick={refresh}
-              disabled={refreshing}
-              title="重新拉一次这个榜，每次都是新的一批"
-            >
-              <RefreshIcon />
-              {refreshing ? '换着…' : '换一批'}
-            </button>
-          </div>
+          </nav>
 
           {error && !data ? (
             <div className="empty-state"><p>{error}</p></div>
           ) : !data ? (
-            <div className="loading">加载中...</div>
+            <div className="rank-grid">
+              {Array.from({ length: 12 }).map((_, i) => (
+                <div className="rank-item skeleton-item" key={i}>
+                  <div className="skeleton-cover" />
+                  <div className="skeleton-line" />
+                  <div className="skeleton-line short" />
+                </div>
+              ))}
+            </div>
           ) : data.books.length === 0 ? (
             <div className="empty-state"><p>这个榜单暂时没有数据，请稍后再试</p></div>
           ) : (
-            <>
-              {data.desc && <p className="board-desc">{data.desc}</p>}
-              {/* key 跟着批次走，换一批时整块重挂一次，触发淡入动画 */}
-              <div className="book-grid board-fade" key={fadeKey}>
-                {data.books.map((b, i) => (
-                  <div key={b.id} className="rank-card">
-                    <span className={`rank-badge${i < 3 ? ' top' : ''}`}>{i + 1}</span>
-                    <BookCard book={b} extra={readCountText(b.readCount)} />
-                  </div>
-                ))}
-              </div>
-            </>
+            // key 跟着批次走，换一批时整块重挂一次，触发淡入动画
+            <div className="rank-grid board-fade" key={fadeKey}>
+              {data.books.map((b, i) => {
+                const meta = readCountText(b.readCount);
+                return (
+                  <article
+                    key={b.id}
+                    className="rank-item"
+                    onClick={() => nav(`/book/${b.id}`)}
+                    title={b.title}
+                  >
+                    <div className="rank-cover">
+                      <img
+                        src={b.cover || undefined}
+                        alt={b.title}
+                        loading="lazy"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).style.visibility = 'hidden';
+                        }}
+                      />
+                      <span className={`rank-no${i < 3 ? ' hot' : ''}`}>{i + 1}</span>
+                    </div>
+                    <h3 className="rank-name">{b.title}</h3>
+                    <p className="rank-meta">
+                      <span className="rank-author">{b.author}</span>
+                      {meta && (
+                        <>
+                          <i className="rank-dot" />
+                          <span>{meta}</span>
+                        </>
+                      )}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
           )}
         </>
       )}
