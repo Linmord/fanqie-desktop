@@ -34,7 +34,7 @@ interface Props {
   onEdge: (dir: 1 | -1) => void;
   onToggleChrome: () => void;
   marked?: Set<number>;
-  /** 双击某段：从该段开始听书，透传给 SegmentView */
+  /** 双击某段：从该段开始听书，只在听书时传入，透传给 SegmentView；传入时单击要等一下排除双击 */
   onStartListen?: (chapterId: string, para: number) => void;
 }
 
@@ -173,14 +173,26 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
 
   useImperativeHandle(ref, () => ({ next: () => flip(1), prev: () => flip(-1), reveal }));
 
-  // 点左右三分之一翻页，点中间切换工具栏；点到按钮或正在选字时不处理
+  // 点左右三分之一翻页，点中间切换工具栏；点到按钮或正在选字时不处理。
+  // 听书时双击段落是换起点：单击先等一下，第二击到来就取消，免得双击先翻一页
+  const clickTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(clickTimer.current), []);
   const onClick = (e: React.MouseEvent) => {
+    const listening = !!props.onStartListen;
+    if (listening) {
+      window.clearTimeout(clickTimer.current);
+      if (e.detail > 1) return;
+    }
     if ((e.target as HTMLElement).closest('button, a') || window.getSelection()?.toString()) return;
     const w = outerRef.current?.clientWidth || window.innerWidth;
     const x = e.clientX - (outerRef.current?.getBoundingClientRect().left || 0);
-    if (x < w / 3) flip(-1);
-    else if (x > (w * 2) / 3) flip(1);
-    else props.onToggleChrome();
+    const act = () => {
+      if (x < w / 3) flip(-1);
+      else if (x > (w * 2) / 3) flip(1);
+      else propsRef.current.onToggleChrome();
+    };
+    if (listening) clickTimer.current = window.setTimeout(act, 250);
+    else act();
   };
 
   // 滚轮和触控板：一次手势只翻一页，惯性滚动停下 250ms 后才接受下一次

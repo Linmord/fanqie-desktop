@@ -546,7 +546,7 @@ export default function Reader() {
             onEdge={(dir) => turnChapter(dir, dir < 0)}
             onToggleChrome={() => setChromeVisible((v) => !v)}
             marked={marks.get(currentId)}
-            onStartListen={startListenFrom}
+            onStartListen={listenFrom ? startListenFrom : undefined}
           />
         ) : (
         <div className="reader-body" ref={bodyRef} onScroll={onScroll}>
@@ -572,7 +572,7 @@ export default function Reader() {
                   onRetry={retry}
                   onLogin={openLogin}
                   marked={marks.get(seg.chapter.id)}
-                  onStartListen={startListenFrom}
+                  onStartListen={listenFrom ? startListenFrom : undefined}
                 />
               ))}
             </div>
