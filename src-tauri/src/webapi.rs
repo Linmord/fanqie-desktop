@@ -114,7 +114,7 @@ pub async fn search(query: &str, _page: i64) -> Value {
 
         let list = state["search"]["searchBookList"].as_array().cloned().unwrap_or_default();
         if !list.is_empty() {
-            let books: Vec<Value> = list.iter().filter_map(normalize_web_book).collect();
+            let books: Vec<Value> = list.iter().filter_map(normalize_book).collect();
             let total = if truthy(&state["search"]["total"]) { state["search"]["total"].clone() } else { json!(books.len()) };
             let has_more = books.len() >= 10;
             return Ok(json!({ "books": books, "total": total, "hasMore": has_more }));
@@ -323,7 +323,7 @@ pub async fn get_ranking(rank_id: &str, page: i64) -> Value {
             let (json_text, _) = web_request("/api/author/misc/top_book_list/v1/?limit=200&offset=0").await?;
             let v: Value = serde_json::from_str(&json_text).map_err(|e| e.to_string())?;
             let books: Vec<Value> =
-                v["book_list"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_web_book).collect();
+                v["book_list"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_book).collect();
             let n = books.len();
             return Ok::<Value, String>(json!({ "books": books, "total": n, "hasMore": false }));
         }
@@ -390,7 +390,7 @@ async fn fetch_recommend() -> Value {
             .iter()
             .map(|(key, title)| {
                 let books: Vec<Value> =
-                    home[*key].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_web_book).collect();
+                    home[*key].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().filter_map(normalize_book).collect();
                 (title, books)
             })
             .filter(|(_, books)| !books.is_empty())
