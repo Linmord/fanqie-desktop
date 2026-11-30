@@ -52,9 +52,12 @@ export default function AudioBar({ bookId, bookTitle, bodyRef, start, onFollow, 
   const posRef = useRef({ chapterId: start.chapterId, para: start.para });
   // 换章、换音色时作废还在路上的请求
   const tokenRef = useRef(0);
-  // 最新音色：双击切段的 effect 从 ref 取，避免依赖 toneKey 导致换音色时重复播放
+  // 最新音色和起点：双击切段的 effect 从 ref 取音色，避免依赖 toneKey 导致换音色时重复播放；
+  // 音色加载完从 ref 取起点，加载期间双击换的起点不会丢
   const toneKeyRef = useRef(toneKey);
   toneKeyRef.current = toneKey;
+  const startRef = useRef(start);
+  startRef.current = start;
 
   const chapters = useReader((s) => s.chapters);
   const chapter = chapters.find((c) => c.id === chapterId);
@@ -184,7 +187,7 @@ export default function AudioBar({ bookId, bookTitle, bodyRef, start, onFollow, 
       const saved = loadStr(TONE_KEY);
       const tone = list.find((t) => t.key === saved) || list.find((t) => t.kind === 'tts') || list[0];
       setToneKey(tone.key);
-      playChapter(start.chapterId, start.para, tone.key);
+      playChapter(startRef.current.chapterId, startRef.current.para, tone.key);
     }).catch((e) => {
       if (!alive) return;
       setTones([]);
@@ -194,10 +197,10 @@ export default function AudioBar({ bookId, bookTitle, bodyRef, start, onFollow, 
     return () => { alive = false; };
   }, [bookId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 首次播放由上面的音色加载流程接管；之后 start 变化（双击切段）才从新段落重新播放
-  const firstStartRef = useRef(true);
+  // 双击切段：从新段落重新播放。音色还没就绪（首次加载中、没有音色或加载失败）时不播，
+  // 交给上面的音色加载流程读 startRef；这样 StrictMode 下 effect 多跑一次也不会用空音色发请求
   useEffect(() => {
-    if (firstStartRef.current) { firstStartRef.current = false; return; }
+    if (!toneKeyRef.current) return;
     playChapter(start.chapterId, start.para, toneKeyRef.current);
   }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
 
