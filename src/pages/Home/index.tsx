@@ -139,12 +139,14 @@ export default function Home() {
 
   const refreshing = !!loadingSet[key];
   const desc = data?.desc || board?.desc || '';
+  // 短剧榜里的是剧不是书：卡片点开是播放页，标题也不该叫「发现好书」
+  const isDrama = active === 'drama';
 
   return (
     <div className="rank-page">
       <header className="rank-hero">
         <div className="rank-hero-text">
-          <h1 className="rank-title">发现好书</h1>
+          <h1 className="rank-title">{isDrama ? '刷会儿短剧' : '发现好书'}</h1>
           <p className="rank-sub">{desc || '\u00a0'}</p>
         </div>
         <button
@@ -189,17 +191,23 @@ export default function Home() {
               ))}
             </div>
           ) : data.books.length === 0 ? (
-            <div className="empty-state"><p>这个榜单暂时没有数据，请稍后再试</p></div>
+            <div className="empty-state">
+              <p>{isDrama ? '暂时没拉到短剧，过会儿换个再试' : '这个榜单暂时没有数据，请稍后再试'}</p>
+            </div>
           ) : (
             // key 跟着批次走，换一批时整块重挂一次，触发淡入动画
             <div className="rank-grid board-fade" key={fadeKey}>
               {data.books.map((b, i) => {
-                const meta = readCountText(b.readCount);
+                // 短剧卡片显示集数 + 热度，点开是播放页而不是书详情
+                const meta = b.drama
+                  ? [b.episodeCount ? `${b.episodeCount} 集` : '', readCountText(b.readCount)].filter(Boolean).join(' · ')
+                  : readCountText(b.readCount);
+                const href = b.drama && b.seriesId ? `/drama/${b.seriesId}` : `/book/${b.id}`;
                 return (
                   <article
                     key={b.id}
                     className="rank-item"
-                    onClick={() => nav(`/book/${b.id}`)}
+                    onClick={() => nav(href)}
                     title={b.title}
                   >
                     <div className="rank-cover">

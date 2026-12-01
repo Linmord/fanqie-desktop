@@ -17,6 +17,18 @@ export interface Book {
   comic?: boolean;
   /** 漫画排版能力：all=三种模式都能用，vertical=只能上下滚；缺省按图片比例判 */
   comicLayout?: 'all' | 'vertical';
+  /** 这个是短剧不是书（首页「短剧」tab 里的卡片，点开走 /drama/:seriesId） */
+  drama?: boolean;
+  /** 短剧的剧集 id，播放页与分集接口都按它取 */
+  seriesId?: string;
+  /** 短剧首集的视频 id，留着方便直接起播 */
+  vid?: string;
+  /** 短剧总集数 */
+  episodeCount?: number;
+  /** 短剧评分（App 里显示的 8.2 这种字符串） */
+  score?: string;
+  /** 竖屏短剧 */
+  vertical?: boolean;
 }
 
 /** 章节信息 */
@@ -53,6 +65,46 @@ export interface RankBoardResult {
   books: Book[];
   total: number;
   hasMore: boolean;
+}
+
+/** 短剧的一集 */
+export interface DramaEpisode {
+  /** 第几集，从 1 开始 */
+  index: number;
+  videoId: string;
+  /** 这一集的文案，App 里放的其实是剧情简介，不是「第几集」 */
+  title: string;
+  /** 时长，秒 */
+  duration: number;
+  /** 要解锁才能看（付费集） */
+  needUnlock: boolean;
+  cover: string;
+}
+
+/** 短剧详情 + 播放地址 */
+export interface DramaPlay {
+  seriesId: string;
+  title: string;
+  intro: string;
+  cover: string;
+  status: '连载中' | '已完结';
+  /** 总集数 */
+  episodeCount: number;
+  playCount: number;
+  followCount: number;
+  /** App 里的分集说明，如「共 251 集」 */
+  rightText: string;
+  episodes: DramaEpisode[];
+  /** 当前拿到的这一集，从 1 开始 */
+  index: number;
+  videoId: string;
+  /** 直连 mp4，播放时不用再带 Referer 或 Cookie */
+  playUrl: string;
+  backupUrl: string;
+  /** 播放地址过期时间，秒级时间戳，大约 6 小时 */
+  expireAt: number;
+  width: number;
+  height: number;
 }
 
 /** 书架条目 */

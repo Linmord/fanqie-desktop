@@ -5,6 +5,7 @@ import Search from './pages/Search';
 import Bookshelf from './pages/Bookshelf';
 import BookDetail from './pages/BookDetail';
 import Reader from './pages/Reader';
+import Drama from './pages/Drama';
 import LoginModal from './components/LoginModal';
 
 export default function App() {
@@ -20,6 +21,8 @@ export default function App() {
           {/* 历史已并入书架页，老链接与书签重定向过去 */}
           <Route path="/history" element={<Navigate to="/bookshelf?tab=history" replace />} />
           <Route path="/book/:id" element={<BookDetail />} />
+          {/* 短剧播放页：地址来自首页「短剧」tab 的卡片 */}
+          <Route path="/drama/:seriesId" element={<Drama />} />
         </Route>
       </Routes>
       <LoginModal />

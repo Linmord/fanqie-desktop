@@ -40,6 +40,7 @@ const fallback: NativeAPI = {
   recommend: noopArr,
   rankBoards: noopArr,
   rankBoard: (id) => Promise.resolve({ id, name: '', desc: '', books: [], total: 0, hasMore: false }),
+  dramaPlay: () => Promise.reject(new Error('请在桌面客户端中看短剧')),
   getBookshelf: noopArr,
   addToBookshelf: noopArr as NativeAPI['addToBookshelf'],
   removeFromBookshelf: noopArr as NativeAPI['removeFromBookshelf'],
@@ -153,3 +154,5 @@ export const bossKeyRegistered = api.bossKeyRegistered.bind(api);
 export const isFullScreen = api.isFullScreen.bind(api);
 export const toggleFullScreen = api.toggleFullScreen.bind(api);
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
+
+export const dramaPlay = api.dramaPlay.bind(api);

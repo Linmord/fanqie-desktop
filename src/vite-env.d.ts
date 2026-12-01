@@ -24,6 +24,8 @@ interface NativeAPI {
   rankBoards(): Promise<import('./types').RankBoardMeta[]>;
   /** 某个榜单的书；limit>0 时随机榜会多拉几轮去重 */
   rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
+  /** 短剧：拿分集与直连播放地址；videoId 为空时后端挑第一集能看的 */
+  dramaPlay(seriesId: string, videoId?: string): Promise<import('./types').DramaPlay>;
 
   getBookshelf(): Promise<import('./types').BookshelfItem[]>;
   addToBookshelf(item: import('./types').BookshelfItem): Promise<import('./types').BookshelfItem[]>;
