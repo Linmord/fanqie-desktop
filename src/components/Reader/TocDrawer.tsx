@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Drawer, Input } from 'antd';
-import { CloseOutlined, LockOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, CloseOutlined, LockOutlined } from '@ant-design/icons';
 import type { Bookmark, Chapter } from '@/types';
 
 interface Props {
@@ -15,6 +15,8 @@ interface Props {
   bookmarks: Bookmark[];
   onSelectBookmark: (b: Bookmark) => void;
   onRemoveBookmark: (b: Bookmark) => void;
+  /** 正文已在本地缓存的章节 id，行尾打勾提示（离线也能读的章） */
+  cachedIds?: Set<string>;
 }
 
 const ROW = 40;
@@ -22,6 +24,7 @@ const ROW = 40;
 /** 阅读页左侧目录与书签。几千章的书只渲染视口附近的行 */
 export default function TocDrawer({
   open, onClose, bookTitle, chapters, currentId, onSelect, topInset, bookmarks, onSelectBookmark, onRemoveBookmark,
+  cachedIds,
 }: Props) {
   const [tab, setTab] = useState<'toc' | 'marks'>('toc');
   const [query, setQuery] = useState('');
@@ -134,6 +137,7 @@ export default function TocDrawer({
                 onClick={() => pick(c)}
               >
                 <span className="toc-name">{c.title}</span>
+                {cachedIds?.has(c.id) && <CheckCircleFilled className="toc-cached" title="已缓存，断网也能读" />}
                 {c.isVip && <LockOutlined className="toc-lock" />}
               </button>
             ))}

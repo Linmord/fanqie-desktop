@@ -6,6 +6,7 @@ import {
 import type { AudioTimepoint, AudioTone } from '@/types';
 import { useReader } from '@/stores/reader';
 import * as api from '@/services/api';
+import { humanizeError } from '@/utils/toast';
 
 const TITLE_PARA = 10000;
 const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
@@ -157,7 +158,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       // 加载中点了暂停，play() 会被打断，不算出错；
       // 音源解不了（有的主地址是 MP4 封装的 MP3）交给 onerror 换备用地址，备用也失败才报错
       if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'NotSupportedError')) return;
-      setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : '播放失败');
+      setError(humanizeError(e, '播放失败'));
     }
   };
 
@@ -203,7 +204,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       if (!alive) return;
       setTones([]);
       setLoading(false);
-      setError(e instanceof Error ? e.message : '获取音色失败');
+      setError(humanizeError(e, '获取音色失败'));
     });
     return () => { alive = false; };
   }, [bookId]); // eslint-disable-line react-hooks/exhaustive-deps

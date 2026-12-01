@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { message } from 'antd';
 import type { Book, BookshelfItem } from '@/types';
 import * as api from '@/services/api';
 import { useAccount } from '@/stores/account';
+import { toastError, toastOk } from '@/utils/toast';
 
 interface BookshelfState {
   items: BookshelfItem[];
@@ -19,8 +19,6 @@ interface BookshelfState {
 }
 
 const loggedIn = () => !!useAccount.getState().user;
-
-const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 /** 云端书架为准；同一本书本地读得更新时保留本地进度 */
 function merge(cloud: BookshelfItem[], local: BookshelfItem[]): BookshelfItem[] {
@@ -58,7 +56,7 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
       const items = await api.replaceBookshelf(merge(cloud, await api.getBookshelf()));
       set({ items });
     } catch (err) {
-      message.error(`书架同步失败：${errMsg(err)}`);
+      toastError(err, '书架同步失败');
     } finally {
       set({ syncing: false });
     }
@@ -72,9 +70,9 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
       const pending = local.filter((i) => !cloudIds.has(i.book.id));
       // 倒序加入，保持本地书架的先后顺序
       for (const item of [...pending].reverse()) await api.addToCloudShelf(item.book.id);
-      if (pending.length) message.success(`已把本地 ${pending.length} 本书同步到番茄书架`);
+      if (pending.length) toastOk(`已把本地 ${pending.length} 本书同步到番茄书架`);
     } catch (err) {
-      message.error(`上传本地书架失败：${errMsg(err)}`);
+      toastError(err, '上传本地书架失败');
     }
     await get().sync();
   },
@@ -84,7 +82,7 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
       try {
         await api.addToCloudShelf(book.id);
       } catch (err) {
-        message.error(errMsg(err));
+        toastError(err, '加入番茄书架失败');
         return;
       }
     }
@@ -105,7 +103,7 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
       try {
         await api.removeFromCloudShelf(bookId);
       } catch (err) {
-        message.error(errMsg(err));
+        toastError(err, '从番茄书架移除失败');
         return;
       }
     }

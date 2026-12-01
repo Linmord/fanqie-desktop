@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as api from '@/services/api';
+import InlineLoading from '@/components/InlineLoading';
 import type { Book, RankBoardMeta } from '@/types';
+import { humanizeError } from '@/utils/toast';
 
 // 每个榜的当前批次存在本地，刷新页面时原样恢复，不再重新请求
 const BOARD_CACHE_KEY = 'fanqie.board.v2.';
@@ -111,7 +113,7 @@ export default function Home() {
         setFadeKey((k) => k + 1);
       })
       .catch((e: Error) => {
-        if (!cancelled) setErrors((s) => ({ ...s, [key]: e.message || '加载失败' }));
+        if (!cancelled) setErrors((s) => ({ ...s, [key]: humanizeError(e, '加载失败') }));
       })
       .finally(() => {
         inflight.current.delete(key);
@@ -157,7 +159,9 @@ export default function Home() {
       </header>
 
       {boards.length === 0 ? (
-        <div className="loading">加载中...</div>
+        <div className="loading">
+          <InlineLoading text="正在加载榜单…" />
+        </div>
       ) : (
         <>
           <nav className="rank-tabs">

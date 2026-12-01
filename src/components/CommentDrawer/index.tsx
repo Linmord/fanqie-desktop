@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Button, Drawer, Image, Input, Segmented, Spin, message } from 'antd';
+import { Button, Drawer, Image, Input, Segmented, Spin } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { LikeFilled, LikeOutlined, UserOutlined } from '@ant-design/icons';
 import type { ParaComment } from '@/types';
 import * as api from '@/services/api';
 import { useAccount } from '@/stores/account';
+import { humanizeError, toastError, toastOk } from '@/utils/toast';
 
 interface Props {
   bookId: string;
@@ -86,10 +87,6 @@ function formatTime(ts: number) {
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}-${md}`;
 }
 
-function errMsg(err: unknown) {
-  return String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-}
-
 /** 未登录时弹出登录框，返回是否已登录 */
 function requireLogin() {
   const { user, openLogin } = useAccount.getState();
@@ -116,7 +113,7 @@ function LikeButton({ c }: { c: ParaComment }) {
     } catch (err) {
       setLiked(!next);
       setCount((n) => Math.max(0, n - delta));
-      message.error(errMsg(err));
+      toastError(err, '点赞失败');
     } finally {
       setBusy(false);
     }
@@ -184,7 +181,7 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
       setCursor(page.cursor);
       setHasMore(page.hasMore && page.replies.length > 0);
     } catch (err) {
-      setError(errMsg(err));
+      setError(humanizeError(err, '评论加载失败'));
     } finally {
       setLoading(false);
     }
@@ -258,9 +255,9 @@ function Composer({
         replyTo: c.replyTo || (replyTo?.target.isReply ? replyTo.target.userName : ''),
       }, replyTo);
       setText('');
-      message.success(replyTo ? '回复已发布' : '段评已发布');
+      toastOk(replyTo ? '回复已发布' : '段评已发布');
     } catch (err) {
-      message.error(errMsg(err));
+      toastError(err, '发布失败');
     } finally {
       setSending(false);
     }
@@ -330,7 +327,7 @@ export default function CommentDrawer({ bookId, itemId, para, onClose, onPosted 
       setCursor(page.cursor);
       setHasMore(page.hasMore && page.comments.length > 0);
     } catch (err) {
-      if (my === gen.current) setError(errMsg(err));
+      if (my === gen.current) setError(humanizeError(err, '评论加载失败'));
     } finally {
       if (my === gen.current) setLoading(false);
     }

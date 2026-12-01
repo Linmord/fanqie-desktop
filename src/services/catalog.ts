@@ -49,7 +49,11 @@ export function loadCatalog(id: string): Promise<Catalog> {
   const running = inflight.get(id);
   if (running) return running;
 
-  const p = Promise.all([api.bookDetail(id), api.chapters(id)])
+  // 详情和目录分开兜：断网时详情可能因为「没有离线缓存」先失败，
+  // 但目录还能从本地拼出来——两个一起 Promise.all 会把这种情况也判成失败，
+  // 阅读页就停在「正在打开…」上。现在只要目录拿到就不算失败。
+  const detail = api.bookDetail(id).catch(() => null);
+  const p = Promise.all([detail, api.chapters(id)])
     .then(([book, chapters]) => {
       const entry: Catalog = { book, chapters, at: Date.now() };
       // 详情取失败时不写缓存，免得把「书籍不存在」钉住 10 分钟

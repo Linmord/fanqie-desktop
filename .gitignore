@@ -14,3 +14,7 @@ release/
 *.log
 .vscode/
 .idea/
+
+# 本地探查临时目录
+.*probe/
+

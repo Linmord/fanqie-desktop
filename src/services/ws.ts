@@ -154,7 +154,8 @@ function connect(): Promise<WebSocket> {
     ws.onerror = () => {
       window.clearTimeout(timer);
       connecting = null;
-      reject(new Error(`连不上本地服务 ${resolveBase()}，检查 fanqie-server 是否在运行、令牌是否正确`));
+      // 不把本地地址甩到界面上：用户只需要知道该去启动服务
+      reject(new Error('连不上本地服务，检查 fanqie-server 是否在运行'));
     };
     ws.onclose = () => {
       window.clearTimeout(timer);
@@ -256,7 +257,9 @@ export const ws: NativeAPI = {
   // 离线下载：正文由网关批量拉取落盘，这里只要状态
   offlineList: () => call<OfflineItem[]>('offlineList'),
   offlineStatus: (bookId) => call<OfflineItem | null>('offlineStatus', { bookId }),
-  offlineDownload: (bookId, title = '') => call<OfflineItem>('offlineDownload', { bookId, title }),
+  offlineDownload: (bookId, title = '', opts) =>
+    call<OfflineItem>('offlineDownload', { bookId, title, ...(opts || {}) }),
+  chapterCached: (bookId) => call<string[]>('chapterCached', { bookId }),
   offlineCancel: (bookId) => call<OfflineItem>('offlineCancel', { bookId }),
   offlineRemove: (bookId) => call<void>('offlineRemove', { bookId }),
 

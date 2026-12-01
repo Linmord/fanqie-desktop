@@ -6,6 +6,7 @@ export default function BookCard({ book, extra }: { book: Book; extra?: string }
 
   return (
     <div className="book-card" onClick={() => nav(`/book/${book.id}`)}>
+      {book.comic && <span className="comic-badge">漫</span>}
       <img
         className="book-cover"
         src={book.cover || undefined}

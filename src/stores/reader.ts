@@ -1,8 +1,9 @@
 import { create } from 'zustand';
-import type { Chapter, ReaderSettings } from '@/types';
+import type { Chapter, ComicImage, ReaderSettings } from '@/types';
 import * as api from '@/services/api';
 import { loadChapters as catalogChapters } from '@/services/catalog';
 import { DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
+import { humanizeError } from '@/utils/toast';
 
 /** 章节流里的一章：正文按章加载，加载失败的章节停在流里显示占位卡 */
 export interface Segment {
@@ -13,12 +14,15 @@ export interface Segment {
   paraIdx: number[];
   commentStats: Record<string, number>;
   error?: string;
+  /** 漫画章：逐张图；有值时正文按图片渲染，不显示段落 */
+  images: ComicImage[];
 }
 
 interface ChapterData {
   content: string;
   fontCss: string;
   paraIdx: number[];
+  images: ComicImage[];
 }
 
 /** 当前章前后各保留几章，更远的从 DOM 卸载 */
@@ -28,17 +32,20 @@ const CACHE_SIZE = 10;
 
 const cache = new Map<string, Promise<ChapterData>>();
 
-function fetchChapter(id: string): Promise<ChapterData> {
+function fetchChapter(id: string, force = false): Promise<ChapterData> {
   const hit = cache.get(id);
-  if (hit) {
+  if (hit && !force) {
     // 刷新 LRU 顺序
     cache.delete(id);
     cache.set(id, hit);
     return hit;
   }
+  if (hit) cache.delete(id);
   const p = api.chapterContent(id).then((r) => {
-    if (!r.content) throw new Error('未能获取正文，可能需要登录或网络异常');
-    return { content: r.content, fontCss: r.fontCss || '', paraIdx: r.paraIdx || [] };
+    // 漫画章只有图片没有正文，不能按正文判空
+    const images = r.images || [];
+    if (!r.content && images.length === 0) throw new Error('未能获取正文，可能需要登录或网络异常');
+    return { content: r.content || '', fontCss: r.fontCss || '', paraIdx: r.paraIdx || [], images };
   });
   // 失败的请求不留在缓存里，重试时重新发
   p.catch(() => cache.delete(id));
@@ -53,7 +60,7 @@ export function prefetchChapter(id: string): void {
 }
 
 const loadingSeg = (chapter: Chapter): Segment => ({
-  chapter, status: 'loading', content: '', fontCss: '', paraIdx: [], commentStats: {},
+  chapter, status: 'loading', content: '', fontCss: '', paraIdx: [], commentStats: {}, images: [],
 });
 
 interface ReaderState {
@@ -63,6 +70,9 @@ interface ReaderState {
   segments: Segment[];
   /** 视口顶部所在的章 */
   currentId: string;
+  /** 目录/详情取失败时的原因。以前这里只往控制台丢一个未捕获的拒绝，
+   *  界面上就是「正在打开…」无限转圈——断网、书不存在、服务端报错都长一个样。 */
+  loadError: string;
   settings: ReaderSettings;
 
   loadChapters: (bookId: string) => Promise<void>;
@@ -101,7 +111,7 @@ export const useReader = create<ReaderState>((set, get) => {
           if (next) fetchChapter(next.id).catch(() => {});
         }
       },
-      (err: Error) => patchSeg(chapter.id, { status: 'error', error: err.message }),
+      (err: Error) => patchSeg(chapter.id, { status: 'error', error: humanizeError(err, '本章加载失败') }),
     );
   };
 
@@ -110,17 +120,24 @@ export const useReader = create<ReaderState>((set, get) => {
     chapters: [],
     segments: [],
     currentId: '',
+    loadError: '',
     settings: DEFAULT_SETTINGS,
 
     loadChapters: async (bookId) => {
       // 已经有同一本书的目录就不清空重拉：从正文退回目录页再点进来，
       // 目录（几百章）会白屏一两秒，缓存里有的直接用
       if (get().bookId === bookId && get().chapters.length) return;
-      set({ bookId, chapters: [], segments: [], currentId: '' });
-      const chapters = await catalogChapters(bookId);
-      // 等目录的这段时间里可能已经切到别的书了，别把旧数据盖上去
-      if (get().bookId !== bookId) return;
-      set({ chapters });
+      set({ bookId, chapters: [], segments: [], currentId: '', loadError: '' });
+      try {
+        const chapters = await catalogChapters(bookId);
+        // 等目录的这段时间里可能已经切到别的书了，别把旧数据盖上去
+        if (get().bookId !== bookId) return;
+        set({ chapters });
+      } catch (err) {
+        // 不往控制台丢未捕获的拒绝：阅读页要靠这个字段画错误卡，不然永远是转圈
+        if (get().bookId !== bookId) return;
+        set({ loadError: humanizeError(err, '目录加载失败') });
+      }
     },
 
     openAt: (chapter) => {
@@ -148,11 +165,29 @@ export const useReader = create<ReaderState>((set, get) => {
       load(prev);
     },
 
+    /**
+     * 重新拉一章。
+     *
+     * 以前只在 status === 'error' 时生效，可真正麻烦的是另一种情况：
+     * 请求成功了、但正文和图片都是空的（上游那一刻没给图），这份「成功」的
+     * 空结果被缓存下来，之后每次进来都直接复用它——用户看到的就是
+     * 「本章没有图片」或者一片空白，怎么重进都没用。
+     * 现在空结果也算要重试。
+     */
     retry: (chapterId) => {
       const seg = get().segments.find((g) => g.chapter.id === chapterId);
-      if (!seg || seg.status !== 'error') return;
+      if (!seg) return;
+      const empty = !seg.content && (seg.images?.length || 0) === 0;
+      if (seg.status !== 'error' && !(seg.status === 'ready' && empty)) return;
       patchSeg(chapterId, { status: 'loading', error: undefined });
-      load(seg.chapter);
+      fetchChapter(chapterId, true).then(
+        (d) => {
+          patchSeg(chapterId, { status: 'ready', ...d });
+        },
+        (err: Error) => {
+          patchSeg(chapterId, { status: 'error', error: humanizeError(err, '本章加载失败') });
+        },
+      );
     },
 
     // 换章时顺带卸载离当前章太远的章节
@@ -171,7 +206,7 @@ export const useReader = create<ReaderState>((set, get) => {
       if (seg) patchSeg(chapterId, { commentStats: { ...seg.commentStats, [paraIndex]: (seg.commentStats[paraIndex] || 0) + 1 } });
     },
 
-    reset: () => set({ segments: [], currentId: '' }),
+    reset: () => set({ segments: [], currentId: '', loadError: '' }),
 
     loadSettings: async () => {
       const settings = normalizeSettings(await api.getSettings());

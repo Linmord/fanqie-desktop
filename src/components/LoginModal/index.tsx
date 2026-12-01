@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Spin } from 'antd';
 import * as api from '@/services/api';
+import { humanizeError } from '@/utils/toast';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
 
@@ -45,7 +46,7 @@ export default function LoginModal() {
           return;
         }
         if (res.status === 'error') {
-          setError(res.message || '登录失败');
+          setError(humanizeError(res.message, '登录失败'));
           setPhase('error');
           return;
         }
@@ -54,7 +55,7 @@ export default function LoginModal() {
       }
     } catch (err) {
       if (my !== gen.current) return;
-      setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err));
+      setError(humanizeError(err, '登录失败'));
       setPhase('error');
     }
   }, [setUser, closeLogin]);

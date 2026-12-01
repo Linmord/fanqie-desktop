@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import BookCard from '@/components/BookCard';
+import InlineLoading from '@/components/InlineLoading';
 import * as api from '@/services/api';
 import type { Book } from '@/types';
 
@@ -67,7 +68,9 @@ export default function Search() {
       </div>
 
       {loading ? (
-        <div className="loading">搜索中...</div>
+        <div className="loading">
+          <InlineLoading text="正在搜索…" />
+        </div>
       ) : books.length > 0 ? (
         <div className="book-grid">
           {books.map((book) => (

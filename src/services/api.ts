@@ -12,6 +12,9 @@ const noopSettings = () => Promise.resolve({
   readingMode: 'scroll' as const,
   paraSpacing: 0.6,
   indent: true,
+  comicMode: 'vertical' as const,
+  comicWidth: 0,
+  autoReadMs: 3000,
 });
 
 const fallback: NativeAPI = {
@@ -120,10 +123,13 @@ export const updateCloudProgress = api.updateCloudProgress.bind(api);
 export const canOffline = typeof api.offlineList === 'function';
 export const offlineList = () => api.offlineList?.() ?? Promise.resolve([]);
 export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? Promise.resolve(null);
-export const offlineDownload = (bookId: string, title?: string) =>
+export const offlineDownload = (bookId: string, title?: string, opts?: { from?: string; to?: string; cover?: string }) =>
   api.offlineDownload
-    ? api.offlineDownload(bookId, title)
+    ? api.offlineDownload(bookId, title, opts)
     : Promise.reject(new Error('当前客户端不支持离线下载'));
+/** 这本书哪些章已经在本地了，目录抽屉用它在行尾打勾 */
+export const chapterCached = (bookId: string): Promise<string[]> =>
+  api.chapterCached ? api.chapterCached(bookId) : Promise.resolve([]);
 export const offlineCancel = (bookId: string) =>
   api.offlineCancel ? api.offlineCancel(bookId) : Promise.reject(new Error('当前客户端不支持离线下载'));
 export const offlineRemove = (bookId: string) => api.offlineRemove?.(bookId) ?? Promise.resolve();

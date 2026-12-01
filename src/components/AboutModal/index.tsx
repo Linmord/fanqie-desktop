@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Modal, Spin } from 'antd';
+import { Modal } from 'antd';
 import {
   CloudDownloadOutlined, GithubOutlined, MessageOutlined, ReloadOutlined,
 } from '@ant-design/icons';
+import InlineLoading from '@/components/InlineLoading';
 import logo from '@/assets/logo.png';
 import * as api from '@/services/api';
+import { humanizeError } from '@/utils/toast';
 import type { UpdateInfo } from '@/types';
 
 // 本 fork 自己的仓库：按钮、issue、完整声明都指这里
@@ -14,7 +16,16 @@ const GATEWAY_REPO = 'https://github.com/Linmord/fanqie-go';
 const references = [
   { name: 'Jees996/fanqie-novel-downloader', url: 'https://github.com/Jees996/fanqie-novel-downloader', note: 'App 接口签名与正文解密' },
   { name: 'naiyQAQ/fanqie-assistant', url: 'https://github.com/naiyQAQ/fanqie-assistant', note: '上游参考的加解密实现' },
+  { name: 'MoYiC6/fanqie-desktop', url: 'https://github.com/MoYiC6/fanqie-desktop', note: '上游项目，漫画支持的起点' },
 ];
+
+// 上游作者：这一版的漫画阅读是从他那份 Tauri 分支的改动里接过来的，
+// 排版、离线和设置项是在他的基础上继续做的，所以在这里点名。
+const upstreamThanks = {
+  name: '辰ing',
+  repo: 'https://github.com/MoYiC6/fanqie-desktop',
+  note: '漫画书支持（解析、渲染、离线与设置项）在他那份分支的基础上继续完成',
+};
 
 interface Props {
   open: boolean;
@@ -45,7 +56,7 @@ export default function AboutModal({ open, onClose }: Props) {
       cachedAt = Date.now();
       setInfo(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(humanizeError(err, '检查更新失败'));
     } finally {
       setChecking(false);
     }
@@ -75,13 +86,14 @@ export default function AboutModal({ open, onClose }: Props) {
         </p>
 
         <p className="about-desc">
-          开源的第三方番茄小说客户端。这一版把后端从 Rust 重写成了 Go 网关，浏览器里也能直接读。
+          开源的第三方番茄小说客户端。后端是 Go 网关，浏览器里也能直接读；
+          这一版补上了漫画书：竖向长图、日漫与普通三种翻页，离线会连图一起下到本地。
         </p>
 
         <div className="about-update">
           {checking ? (
             <span className="about-update-text">
-              <Spin size="small" /> <span>正在检查更新…</span>
+              <InlineLoading inline text="正在检查更新…" />
             </span>
           ) : error ? (
             <span className="about-update-text error">
@@ -104,7 +116,7 @@ export default function AboutModal({ open, onClose }: Props) {
             </span>
           )}
           <button className="about-update-refresh" onClick={() => check(true)} disabled={checking} title="重新检查更新">
-            <ReloadOutlined spin={checking} />
+            {checking ? <InlineLoading inline text="" /> : <ReloadOutlined />}
           </button>
         </div>
 
@@ -134,6 +146,16 @@ export default function AboutModal({ open, onClose }: Props) {
                 <span>{r.note}</span>
               </li>
             ))}
+          </ul>
+        </section>
+
+        <section className="about-section">
+          <h3>特别感谢</h3>
+          <ul className="about-refs">
+            <li>
+              <a href={upstreamThanks.repo} target="_blank" rel="noreferrer">{upstreamThanks.name}</a>
+              <span>{upstreamThanks.note}</span>
+            </li>
           </ul>
         </section>
 

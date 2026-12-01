@@ -13,6 +13,10 @@ export interface Book {
   readCount?: number;
   /** APP 榜单里带的书架收藏数 */
   shelfCount?: number;
+  /** 是不是漫画书（后端按 comic_book_type / img_number / 每章字数判的） */
+  comic?: boolean;
+  /** 漫画排版能力：all=三种模式都能用，vertical=只能上下滚；缺省按图片比例判 */
+  comicLayout?: 'all' | 'vertical';
 }
 
 /** 章节信息 */
@@ -75,6 +79,9 @@ export type ReaderFontId = 'serif' | 'sans' | 'kai';
 /** 阅读模式 */
 export type ReadingMode = 'scroll' | 'page';
 
+/** 漫画翻页方式：上下滚 / 日漫（左滑下一页）/ 普通（右滑下一页） */
+export type ComicMode = 'vertical' | 'manga' | 'normal';
+
 /** 阅读器设置 */
 /** 书签：记到某章某一段（原始行号），只存本地 */
 /** 检查更新的结果 */
@@ -109,6 +116,12 @@ export interface ReaderSettings {
   paraSpacing: number;
   /** 段首空两字 */
   indent: boolean;
+  /** 漫画翻页方式，和文字阅读的 readingMode 分开存 */
+  comicMode: ComicMode;
+  /** 漫画画面宽度，0 表示铺满窗口 */
+  comicWidth: number;
+  /** 自动阅读每步停留毫秒数 */
+  autoReadMs: number;
 }
 
 /** 番茄账号 */
@@ -126,11 +139,31 @@ export interface QrcodeStatus {
   message?: string;
 }
 
+/** 漫画的一格图 */
+export interface ComicImage {
+  md5: string;
+  url: string;
+  originUrl?: string;
+  width: number;
+  height: number;
+  /** 已经下到本地，改用 /offline-img/<md5> 读，断网也能看 */
+  local?: boolean;
+  /** 走网关的统一取图地址（后端负责回源 + 解密），番茄自有漫画必须用这个 */
+  gateway?: string;
+  /** 这一页是密文（番茄自有漫画），直连 CDN 只会拿到乱码，必须走网关 */
+  encrypted?: boolean;
+  /** 后端判断这页能不能取回来；false 说明还缺章级密钥，要重新打开本话 */
+  ready?: boolean;
+}
+
 /** 章节正文；paraIdx 与 content 按行一一对应，是段评用的段落序号 */
 export interface ChapterContent {
   content: string;
   fontCss: string;
   paraIdx?: number[];
+  /** 漫画章只有图没有正文 */
+  images?: ComicImage[];
+  comic?: boolean;
 }
 
 /** 听书音色：AI 朗读的 key 是音色 id，真人主播的 key 是 abook:有声书 id */
@@ -210,6 +243,17 @@ export interface OfflineItem {
   missing: number;
   startedAt: number;
   updatedAt: number;
+  /** 漫画书，卡片上挂「漫」角标 */
+  comic?: boolean;
+  /** 漫画图总数 / 已下到本地的张数 */
+  images?: number;
+  imagesDone?: number;
+  /** 整本书的章节数（download 的 total 是本次范围内的章数） */
+  chapters?: number;
+  /** 本地已有正文的章数，用来显示「已缓存 12 / 540 章」 */
+  cached?: number;
+  /** 封面地址，离线页拿它显示真封面 */
+  cover?: string;
 }
 
 /** 摸鱼窗口的位置大小和外观；opacity 是底色不透明度 0~0.6，color 是文字颜色 */

@@ -4,6 +4,8 @@ import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
 import * as api from '@/services/api';
+import InlineLoading from '@/components/InlineLoading';
+import { humanizeError } from '@/utils/toast';
 import type { BookshelfItem, OfflineItem } from '@/types';
 
 type Tab = 'shelf' | 'history' | 'offline';
@@ -14,7 +16,8 @@ const HIST_CACHE_LIMIT = 600;
 // 估算一次全量同步的耗时，用来推动进度条
 const ESTIMATED_SYNC_MS = 3500;
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+// 统一走 humanizeError：不把接口地址和 tcp 细节甩给用户
+const errText = (e: unknown) => humanizeError(e, '操作失败');
 
 function readHistCache(): { items: BookshelfItem[]; at: number } {
   try {
@@ -66,7 +69,7 @@ export default function Bookshelf() {
   const [hist, setHist] = useState<BookshelfItem[]>([]);
   const [histLoading, setHistLoading] = useState(false);
   const [histErr, setHistErr] = useState('');
-  const [histReady, setHistReady] = useState(false);
+  const [, setHistReady] = useState(false);
   // 已拉到 / 总量，同步时先把进度摆出来，别让人对着空白干等
   const [histProgress, setHistProgress] = useState<[number, number]>([0, 0]);
   // 刚同步过的 60 秒内来回切选项卡不再重拉（历史 507 本要好几秒）
@@ -77,6 +80,9 @@ export default function Bookshelf() {
   // 离线选项卡里的原始列表（要按下载时间排序、要能删）
   const [offlineItems, setOfflineItems] = useState<OfflineItem[]>([]);
   const [offlineLoaded, setOfflineLoaded] = useState(false);
+  // 断网时离线卡片的封面还是远程地址，加载失败就换成书名首字，
+  // 否则整页离线段全是白框，看着像没下完
+  const [coverErr, setCoverErr] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     load();
@@ -178,6 +184,21 @@ export default function Bookshelf() {
     }
   }, [tab, user, sync, syncHistory]);
 
+  // 离线卡片的进度文案：本地已有多少章 / 全书多少章，漫画再加一句图进度
+  const offlineProgressText = (it: OfflineItem) => {
+    const chapters = it.chapters || it.total;
+    const cached = it.cached ?? it.done;
+    const base = `已缓存 ${cached} / ${chapters} 章`;
+    if (it.comic && (it.images || 0) > 0) {
+      return `${base} · 图 ${it.imagesDone || 0}/${it.images}`;
+    }
+    return base;
+  };
+
+  // 漫画角标：封面左上角一个「漫」字，书架/历史/离线三处都用
+  const comicBadge = (comic?: boolean) =>
+    comic ? <span className="comic-badge">漫</span> : null;
+
   // 卡片右上角的离线角标：下载中显示百分比，下完显示「离线」
   const offlineBadge = (bookId: string) => {
     const it = offlineMap[bookId];
@@ -201,8 +222,8 @@ export default function Bookshelf() {
           }}
           disabled={syncing}
         >
-          <SyncOutlined spin={syncing} />
-          {syncing ? '同步中…' : '已与番茄账号同步'}
+          {syncing ? <InlineLoading inline text="同步中…" /> : <SyncOutlined />}
+          {!syncing && '已与番茄账号同步'}
         </button>
       ) : (
         <button className="shelf-sync" onClick={openLogin}>
@@ -212,43 +233,32 @@ export default function Bookshelf() {
     </div>
   );
 
+  // 同步中不再摆下方那条大长条：进度直接进右上角按钮里（和检查更新同一套转圈），
+  // 只有确实有数字时才在按钮里补一句「71 / 509」。
+  const histProgressText = (() => {
+    if (!histLoading) return '';
+    const [done, total] = histProgress;
+    return total > 0 ? `${done} / ${total}` : '';
+  })();
+
   const historyHeader = (
     <div className="shelf-header">
       <h1 className="page-title">历史阅读</h1>
       {user && (
         <button className="shelf-sync" onClick={() => syncHistory(true)} disabled={histLoading}>
-          <ReloadOutlined spin={histLoading} />
-          {histLoading ? '同步中…' : '重新同步'}
+          {histLoading ? (
+            <InlineLoading inline text="同步中…" extra={histProgressText || undefined} />
+          ) : (
+            <>
+              <ReloadOutlined />
+              重新同步
+            </>
+          )}
         </button>
       )}
     </div>
   );
 
-  // 同步横幅：有缓存时压在列表上方，没有缓存时就是整页的加载态
-  const histBanner = (() => {
-    if (!user || !histLoading) return null;
-    const [done, total] = histProgress;
-    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-    return (
-      <div className="sync-banner">
-        <div className="sync-banner-text">
-          <span className="sync-dot" />
-          正在同步阅读历史
-          {total > 0 && (
-            <span className="sync-count">
-              {done} / {total}
-            </span>
-          )}
-        </div>
-        <div className="sync-track">
-          <div className="sync-fill" style={{ width: total > 0 ? `${pct}%` : '35%' }} />
-        </div>
-        <p className="sync-hint">
-          {histReady ? '下面是上次同步的结果，可以边看边等' : '第一次同步要拉几百本书，大约几秒钟'}
-        </p>
-      </div>
-    );
-  })();
 
   // 没有缓存的首次加载：摆几个骨架卡片，比只写「加载中…」更像在干活
   const histSkeleton = (
@@ -292,6 +302,11 @@ export default function Bookshelf() {
     const done = offlineItems.filter((it) => it.state === 'done').length;
     const removeOne = async (bookId: string) => {
       try {
+        // 下载中点删除也要真停下来：先取消再删，不然后台还在往盘里写
+        const target = offlineItems.find((it) => it.bookId === bookId);
+        if (target?.state === 'downloading') {
+          await api.offlineCancel(bookId).catch(() => undefined);
+        }
         await api.offlineRemove(bookId);
         const list = await api.offlineList();
         setOfflineItems(list);
@@ -342,7 +357,19 @@ export default function Bookshelf() {
                   ×
                 </button>
                 <div className="offline-cover">
-                  <span>{it.title.slice(0, 1) || '书'}</span>
+                  {it.cover && !coverErr[it.bookId] ? (
+                    <img
+                      className="offline-cover-img"
+                      src={it.cover}
+                      alt=""
+                      loading="lazy"
+                      draggable={false}
+                      onError={() => setCoverErr((m) => ({ ...m, [it.bookId]: true }))}
+                    />
+                  ) : (
+                    <span>{it.title.slice(0, 1) || '书'}</span>
+                  )}
+                  {comicBadge(it.comic)}
                 </div>
                 <div className="book-title" title={it.title}>{it.title}</div>
                 <div className="book-author">
@@ -353,7 +380,7 @@ export default function Bookshelf() {
                   <div className="offline-fill" style={{ width: `${it.percent}%` }} />
                 </div>
                 <div className="bookshelf-progress">
-                  {it.done} / {it.total} 章 · {it.percent}%
+                  {offlineProgressText(it)}
                 </div>
               </div>
             ))}
@@ -379,18 +406,13 @@ export default function Bookshelf() {
             </button>
           </div>
         ) : hist.length === 0 && histLoading ? (
-          <>
-            {histBanner}
-            {histSkeleton}
-          </>
+          histSkeleton
         ) : hist.length === 0 ? (
           <div className="empty-state">
             <p>还没有阅读记录</p>
             <p>在番茄小说或本客户端里打开过的书都会出现在这里，包括没加入书架、只点开过封面的</p>
           </div>
         ) : (
-          <>
-          {histBanner}
           <div className="book-grid">
             {hist.map((item) => (
               <div
@@ -402,6 +424,7 @@ export default function Bookshelf() {
                 }}
               >
                 {offlineBadge(item.book.id)}
+                {comicBadge(item.book.comic)}
                 <img
                   className="book-cover"
                   src={item.book.cover || undefined}
@@ -419,7 +442,6 @@ export default function Bookshelf() {
               </div>
             ))}
           </div>
-          </>
         )}
       </div>
     );
@@ -469,6 +491,7 @@ export default function Bookshelf() {
                 ×
               </button>
               {offlineBadge(item.book.id)}
+              {comicBadge(item.book.comic)}
               <img
                 className="book-cover"
                 src={item.book.cover || undefined}

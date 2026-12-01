@@ -48,7 +48,13 @@ interface NativeAPI {
   /** 离线下载：整本书正文落盘，断网也能读（旧服务端没有时保持可选） */
   offlineList?(): Promise<import('./types').OfflineItem[]>;
   offlineStatus?(bookId: string): Promise<import('./types').OfflineItem | null>;
-  offlineDownload?(bookId: string, title?: string): Promise<import('./types').OfflineItem>;
+  offlineDownload?(
+    bookId: string,
+    title?: string,
+    opts?: { from?: string; to?: string; cover?: string },
+  ): Promise<import('./types').OfflineItem>;
+  /** 这本书哪些章正文已在本地（目录抽屉打勾用） */
+  chapterCached?(bookId: string): Promise<string[]>;
   offlineCancel?(bookId: string): Promise<import('./types').OfflineItem>;
   offlineRemove?(bookId: string): Promise<void>;
 
