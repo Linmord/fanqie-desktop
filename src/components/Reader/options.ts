@@ -1,4 +1,4 @@
-import type { ComicMode, ReaderFontId, ReaderSettings, ReaderThemeId, ReadingMode } from '@/types';
+import type { ComicMode, ComicViewMode, ReaderFontId, ReaderSettings, ReaderThemeId, ReadingMode } from '@/types';
 
 export const FONT_SIZE = { min: 14, max: 28 };
 
@@ -30,7 +30,7 @@ export const PAGE_WIDTHS = [
   { value: 900, label: '宽' },
 ];
 
-/** 漫画翻页方式。manga 是日漫（向左滑看下一张），normal 是常规（向右滑看下一张） */
+/** 漫画翻页方式。manga 是日漫（从右往左读，手指往右拨翻下一张），normal 是常规（手指往左拨翻下一张） */
 export const COMIC_MODES: { value: ComicMode; label: string }[] = [
   { value: 'vertical', label: '上下' },
   { value: 'manga', label: '日漫' },
@@ -46,6 +46,32 @@ export const COMIC_WIDTHS = [
 
 /** 自动阅读速度：滑杆给的是「每步停留多久」，毫秒 */
 export const AUTO_READ = { min: 800, max: 8000, step: 200, fallback: 3000 };
+
+/**
+ * 漫画左右模式往两侧各预备几张。
+ *
+ * 实测一本漫画一话十来张（微信连三界 9–13 张、晚上才是女孩子 10–20 张），
+ * 所以 10 张大致就是「往后一话」的量，也就是设置项能调到的上限。
+ * 再往上纯属浪费内存和连接：一张漫画页平均 200KB，一话十来张就几兆。
+ * 最小是 1：屏上左右各留一张是翻页动画的前提，再少就没法把"下一页"
+ * 滑进来了（只能硬切）。所以「最少」= 左右各一张，滑块到最小也就这个程度。
+ * 默认给 1：多数人翻一页看一页，不需要提前备一整话；
+ * 真觉得手感跟不上，自己在设置里往上拉。
+ */
+export const COMIC_PRELOAD = { min: 1, max: 10, step: 1, fallback: 1 };
+
+/**
+ * 左右排版一屏看几张。
+ *
+ * 「自然」是原来那套：每格宽度 = 图片实际宽度，三张紧挨着排，翻一页走一页。
+ * 双页 / 三页是固定视野：一屏正好摆下 N 张（按窗口宽度等分），翻一页跳过整屏，
+ * 下一屏是 CD-EF 那种翻法。好处是不管图片原始尺寸多奇怪，版面始终是齐的。
+ */
+export const COMIC_VIEWS: { value: ComicViewMode; label: string; pages: number }[] = [
+  { value: 'natural', label: '自然', pages: 1 },
+  { value: 'double', label: '双页', pages: 2 },
+  { value: 'triple', label: '三页', pages: 3 },
+];
 
 export const FONTS: { value: ReaderFontId; label: string; css: string }[] = [
   { value: 'serif', label: '宋体', css: 'var(--font-serif)' },
@@ -73,6 +99,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   comicMode: 'vertical',
   comicWidth: 0,
   autoReadMs: AUTO_READ.fallback,
+  comicPreload: COMIC_PRELOAD.fallback,
+  comicView: 'natural',
 };
 
 /** 老存档没有漫画字段，读回来要补默认值，否则滑杆和模式按钮全是空 */
@@ -101,5 +129,7 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     comicMode: pick(COMIC_MODES, raw?.comicMode, d.comicMode),
     comicWidth: pick(COMIC_WIDTHS, raw?.comicWidth, d.comicWidth),
     autoReadMs: clampNum(raw?.autoReadMs, AUTO_READ.min, AUTO_READ.max, d.autoReadMs),
+    comicPreload: clampNum(raw?.comicPreload, COMIC_PRELOAD.min, COMIC_PRELOAD.max, d.comicPreload),
+    comicView: pick(COMIC_VIEWS, raw?.comicView, d.comicView),
   };
 }

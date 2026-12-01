@@ -16,16 +16,8 @@ const GATEWAY_REPO = 'https://github.com/Linmord/fanqie-go';
 const references = [
   { name: 'Jees996/fanqie-novel-downloader', url: 'https://github.com/Jees996/fanqie-novel-downloader', note: 'App 接口签名与正文解密' },
   { name: 'naiyQAQ/fanqie-assistant', url: 'https://github.com/naiyQAQ/fanqie-assistant', note: '上游参考的加解密实现' },
-  { name: 'MoYiC6/fanqie-desktop', url: 'https://github.com/MoYiC6/fanqie-desktop', note: '上游项目，漫画支持的起点' },
+  { name: 'MoYiC6/fanqie-desktop', url: 'https://github.com/MoYiC6/fanqie-desktop', note: 'Tauri 上游项目' },
 ];
-
-// 上游作者：这一版的漫画阅读是从他那份 Tauri 分支的改动里接过来的，
-// 排版、离线和设置项是在他的基础上继续做的，所以在这里点名。
-const upstreamThanks = {
-  name: '辰ing',
-  repo: 'https://github.com/MoYiC6/fanqie-desktop',
-  note: '漫画书支持（解析、渲染、离线与设置项）在他那份分支的基础上继续完成',
-};
 
 interface Props {
   open: boolean;
@@ -146,16 +138,6 @@ export default function AboutModal({ open, onClose }: Props) {
                 <span>{r.note}</span>
               </li>
             ))}
-          </ul>
-        </section>
-
-        <section className="about-section">
-          <h3>特别感谢</h3>
-          <ul className="about-refs">
-            <li>
-              <a href={upstreamThanks.repo} target="_blank" rel="noreferrer">{upstreamThanks.name}</a>
-              <span>{upstreamThanks.note}</span>
-            </li>
           </ul>
         </section>
 

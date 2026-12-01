@@ -1,10 +1,11 @@
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
 import { useReader } from '@/stores/reader';
 import {
-  AUTO_READ, COMIC_MODES, COMIC_WIDTHS, FONT_SIZE, FONTS, INDENTS, LINE_HEIGHTS,
-  PARA_SPACINGS, PAGE_WIDTHS, READING_MODES, THEMES,
+  COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, FONT_SIZE, FONTS, INDENTS,
+  LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READING_MODES, THEMES,
 } from './options';
 import AutoSpeedSlider from './AutoSpeedSlider';
+import { Slider } from 'antd';
 
 function Seg<T extends string | number>({ options, value, onChange, disabled }: {
   options: { value: T; label: string }[];
@@ -23,7 +24,7 @@ function Seg<T extends string | number>({ options, value, onChange, disabled }: 
   );
 }
 
-/** 漫画只有四样要调：翻页方式、画面宽度、自动速度、主题。字号行距这些对图片没意义 */
+/** 漫画只有这几样要调：翻页方式、画面宽度、自动速度、预载、主题。字号行距这些对图片没意义 */
 function ComicSettings({ canPage }: { canPage: boolean }) {
   const { settings, updateSettings } = useReader();
   return (
@@ -37,13 +38,46 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
           disabled={!canPage}
         />
       </div>
+      {/* 左右排版一屏一图、宽度由画面的高决定，调这里没有效果，索性禁掉（长条漫仍可调） */}
       <div className="rs-row">
         <span className="rs-label">宽度</span>
-        <Seg options={COMIC_WIDTHS} value={settings.comicWidth} onChange={(comicWidth) => updateSettings({ comicWidth })} />
+        <Seg
+          options={COMIC_WIDTHS}
+          value={settings.comicWidth}
+          onChange={(comicWidth) => updateSettings({ comicWidth })}
+          disabled={canPage && settings.comicMode !== 'vertical'}
+        />
       </div>
       <div className="rs-row">
         <span className="rs-label">自动速度</span>
         <AutoSpeedSlider value={settings.autoReadMs} onChange={(autoReadMs) => updateSettings({ autoReadMs })} />
+      </div>
+      {/* 视野：自然跟手一张一张走；双页/三页固定一屏看几张，一翻整屏跳过去 */}
+      <div className="rs-row">
+        <span className="rs-label">视野</span>
+        <Seg
+          options={COMIC_VIEWS}
+          value={settings.comicView}
+          onChange={(comicView) => updateSettings({ comicView })}
+          disabled={!canPage || settings.comicMode === 'vertical'}
+        />
+      </div>
+      {/* 左右模式往前预备几张。调大滑得快也不会见白，代价是多占内存和带宽 */}
+      <div className="rs-row">
+        <span className="rs-label">预载</span>
+        <div className="auto-speed">
+          <Slider
+            className="auto-speed-slider"
+            min={COMIC_PRELOAD.min}
+            max={COMIC_PRELOAD.max}
+            step={COMIC_PRELOAD.step}
+            value={settings.comicPreload}
+            disabled={!canPage}
+            tooltip={{ open: false }}
+            onChange={(v) => updateSettings({ comicPreload: v as number })}
+          />
+          <span className="auto-speed-value">{settings.comicPreload} 张</span>
+        </div>
       </div>
       <div className="rs-row">
         <span className="rs-label">主题</span>
@@ -60,10 +94,6 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
           ))}
         </div>
       </div>
-      {!canPage && (
-        <p className="rs-note">这本书是长条漫，客户端只提供上下阅读</p>
-      )}
-      <p className="rs-note">自动速度越靠右越慢，{AUTO_READ.min / 1000}–{AUTO_READ.max / 1000} 秒</p>
     </div>
   );
 }
@@ -116,6 +146,11 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
       <div className="rs-row">
         <span className="rs-label">字体</span>
         <Seg options={FONTS} value={settings.fontFamily} onChange={(fontFamily) => updateSettings({ fontFamily })} />
+      </div>
+      {/* 小说也能自动阅读了，速度这里给一个入口，和浮条上的滑杆是同一个值 */}
+      <div className="rs-row">
+        <span className="rs-label">自动速度</span>
+        <AutoSpeedSlider value={settings.autoReadMs} onChange={(autoReadMs) => updateSettings({ autoReadMs })} />
       </div>
       <div className="rs-row">
         <span className="rs-label">主题</span>

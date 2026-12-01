@@ -82,6 +82,15 @@ export type ReadingMode = 'scroll' | 'page';
 /** 漫画翻页方式：上下滚 / 日漫（左滑下一页）/ 普通（右滑下一页） */
 export type ComicMode = 'vertical' | 'manga' | 'normal';
 
+/**
+ * 左右排版时一屏固定看几张（视野宽度），以及一次翻页走多远。
+ *
+ * natural 自然：跟手一张一张走，每格宽度 = 图片实际宽度；
+ * double 双页：视野固定两页，一翻正好跳过两页；
+ * triple 三页：视野固定三页，一翻正好跳过三页。
+ */
+export type ComicViewMode = 'natural' | 'double' | 'triple';
+
 /** 阅读器设置 */
 /** 书签：记到某章某一段（原始行号），只存本地 */
 /** 检查更新的结果 */
@@ -122,6 +131,10 @@ export interface ReaderSettings {
   comicWidth: number;
   /** 自动阅读每步停留毫秒数 */
   autoReadMs: number;
+  /** 漫画左右模式在轨道上往两侧各预备几张（最少 1，30 张≈往后两话） */
+  comicPreload: number;
+  /** 左右排版的视野：自然 / 双页 / 三页 */
+  comicView: ComicViewMode;
 }
 
 /** 番茄账号 */
@@ -254,12 +267,4 @@ export interface OfflineItem {
   cached?: number;
   /** 封面地址，离线页拿它显示真封面 */
   cover?: string;
-}
-
-/** 摸鱼窗口的位置大小和外观；opacity 是底色不透明度 0~0.6，color 是文字颜色 */
-export interface MoyuPrefs {
-  bounds: { x: number; y: number; width: number; height: number } | null;
-  opacity: number;
-  fontSize: number;
-  color: 'light' | 'dark';
 }

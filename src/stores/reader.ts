@@ -27,6 +27,12 @@ interface ChapterData {
 
 /** 当前章前后各保留几章，更远的从 DOM 卸载 */
 const KEEP = 2;
+/**
+ * 漫画连读条上要铺很远：预载调到最高时一条上横跨好几话，
+ * 按 KEEP=2 裁就会一边接章一边把刚铺好的话裁掉，页面立刻见白。
+ * 所以漫画单独用这个大一点的保留量（够覆盖预载上限 + 前后各一话来缓冲）。
+ */
+const KEEP_COMIC = 6;
 /** 正文缓存的章数：卸载后再滚回来、或预取的下一章，都直接从这里取 */
 const CACHE_SIZE = 10;
 
@@ -196,8 +202,11 @@ export const useReader = create<ReaderState>((set, get) => {
       if (chapterId === currentId) return;
       const i = segments.findIndex((g) => g.chapter.id === chapterId);
       if (i < 0) return;
-      const from = Math.max(0, i - KEEP);
-      const kept = segments.slice(from, i + KEEP + 1);
+      // 漫画一条条上横跨好几话，用大一点的保留量，不然接章接一张裁一张
+      const isComic = segments.some((g) => g.images.length > 0);
+      const keep = isComic ? KEEP_COMIC : KEEP;
+      const from = Math.max(0, i - keep);
+      const kept = segments.slice(from, i + keep + 1);
       set({ currentId: chapterId, ...(kept.length !== segments.length && { segments: kept }) });
     },
 

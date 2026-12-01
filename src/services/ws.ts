@@ -16,7 +16,6 @@ import type { UpdateInfo,
   ChapterContent,
   CommentPage,
   FanqieUser,
-  MoyuPrefs,
   OfflineItem,
   ParaComment,
   QrcodeStatus,
@@ -188,20 +187,6 @@ async function call<T>(method: string, params: Record<string, unknown> = {}): Pr
   });
 }
 
-// ---- 摸鱼窗口：浏览器里没有独立置顶窗口，用弹窗 + BroadcastChannel 传位置 ----
-
-const MOYU_CHANNEL = 'fanqie-moyu';
-
-function moyuChannel(): BroadcastChannel | null {
-  try {
-    return typeof BroadcastChannel === 'function' ? new BroadcastChannel(MOYU_CHANNEL) : null;
-  } catch {
-    return null;
-  }
-}
-
-const channel = moyuChannel();
-
 // ---- NativeAPI ----
 
 export const ws: NativeAPI = {
@@ -282,33 +267,6 @@ export const ws: NativeAPI = {
     const listener = () => cb(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', listener);
     return () => document.removeEventListener('fullscreenchange', listener);
-  },
-
-  // 摸鱼窗口：开一个弹窗，退出时把读到哪儿传回主窗口
-  openMoyu: (bookId, chapterId, para) => {
-    const url = `${location.origin}${location.pathname}#/moyu/${bookId}/${chapterId}?para=${para}`;
-    window.open(url, 'fanqie-moyu', 'popup=yes,width=560,height=720');
-    return Promise.resolve();
-  },
-  closeMoyu: (chapterId, para) => {
-    channel?.postMessage({ chapterId, para });
-    window.close();
-    return Promise.resolve();
-  },
-  // 弹窗位置由浏览器管，页面里拖不动
-  startMoyuDrag: () => Promise.resolve(),
-
-  getMoyuPrefs: () => call<MoyuPrefs>('getMoyuPrefs'),
-  saveMoyuPrefs: (patch) => call<MoyuPrefs>('saveMoyuPrefs', { patch }),
-  onMoyuExit: (cb) => {
-    if (!channel) return () => {};
-    const listener = (ev: MessageEvent) => {
-      const data = ev.data as { chapterId?: string; para?: number } | null;
-      if (!data || typeof data.chapterId !== 'string') return;
-      cb({ chapterId: data.chapterId, para: Number(data.para) || 0 });
-    };
-    channel.addEventListener('message', listener);
-    return () => channel.removeEventListener('message', listener);
   },
 };
 

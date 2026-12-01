@@ -1140,63 +1140,6 @@ body {
   background: var(--border, rgba(128, 128, 128, 0.2));
 }
 
-/* ---------- 同步横幅 ---------- */
-.sync-banner {
-  margin-bottom: 18px;
-  padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-secondary);
-}
-
-.sync-banner-text {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.sync-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: sync-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes sync-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.15); }
-}
-
-.sync-count {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3, var(--text-secondary));
-}
-
-.sync-track {
-  margin-top: 9px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.sync-fill {
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: width 0.18s linear;
-}
-
-.sync-hint {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: var(--text-3, var(--text-secondary));
-}
-
 /* ---------- 骨架卡片 ---------- */
 .skeleton-card {
   cursor: default;
@@ -2057,105 +2000,6 @@ body {
   background: var(--accent-soft);
 }
 
-/* ---------- 摸鱼窗口：背景透明，只浮着正文 ---------- */
-html.moyu-window,
-html.moyu-window body {
-  background: transparent;
-}
-
-.moyu {
-  --moyu-text: #1F1E1D;
-  --moyu-shadow: 0 0 2px rgba(255, 255, 255, 0.9), 0 0 6px rgba(255, 255, 255, 0.6);
-  position: relative;
-  width: 100vw;
-  height: 100vh;
-  border-radius: 8px;
-  overflow: hidden;
-  user-select: none;
-  color: var(--moyu-text);
-}
-
-.moyu.light {
-  --moyu-text: #F5F3EC;
-  --moyu-shadow: 0 0 2px rgba(0, 0, 0, 0.9), 0 0 6px rgba(0, 0, 0, 0.6);
-}
-
-.moyu-body {
-  height: 100%;
-  overflow-y: auto;
-  padding: 8px 12px;
-  text-shadow: var(--moyu-shadow);
-  cursor: default;
-}
-
-.moyu-body::-webkit-scrollbar {
-  display: none;
-}
-
-.moyu-title {
-  margin: 4px 0 2px;
-  font-size: 0.8em;
-  opacity: 0.6;
-}
-
-.moyu-para {
-  margin: 0;
-  text-indent: 2em;
-  text-align: justify;
-}
-
-.moyu-bar {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 4px;
-  border-radius: 8px;
-  background: rgba(31, 30, 29, 0.85);
-  color: #E8E6DC;
-  font-size: 12px;
-  transition: opacity 0.2s;
-}
-
-.moyu-bar button {
-  padding: 2px 6px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.moyu-bar button:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.moyu-bar input[type='range'] {
-  width: 64px;
-  accent-color: #D97757;
-}
-
-.moyu-resize {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-  background: linear-gradient(135deg, transparent 50%, rgba(128, 128, 128, 0.6) 50%);
-  border-bottom-right-radius: 8px;
-  transition: opacity 0.2s;
-}
-
-.moyu-bar.hidden,
-.moyu-resize.hidden {
-  opacity: 0;
-  pointer-events: none;
-}
-
 /* 榜单：书名下方一行来源说明，前三名标号高亮 */
 .board-desc {
   margin: 4px 0 14px;
@@ -2641,36 +2485,6 @@ html.moyu-window body {
 .shelf-sync .anticon {
   margin-right: 5px;
 }
-/* ---------- 同步中的一行提示（复用「检查更新」那个转圈） ---------- */
-.sync-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.sync-tip-extra {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.sync-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  background: var(--hover-bg);
-}
-
-.sync-line-hint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
 /* ---------- 漫画阅读 ---------- */
 /* 上下模式：一整条竖向图片流，滚轮/手指下滑就是往下看 */
 .comic-strip {
@@ -2692,9 +2506,24 @@ html.moyu-window body {
   width: 100%;
 }
 
+/* align-items:center 会让每页按图片自身宽度收缩，外层 maxWidth 就白设了；
+   给页块定死 100%，宽度选项才真的能把图缩窄 */
+.comic-page-block {
+  width: 100%;
+}
+
 .comic-img-wrap {
   width: 100%;
   background: var(--hover-bg);
+}
+
+/* 跨章连读时一话开头的分隔条：一路滑下去得知道换没换话 */
+.comic-chapter-sep {
+  margin: 10px 0 6px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+  letter-spacing: .02em;
 }
 
 .comic-img {
@@ -2747,13 +2576,21 @@ html.moyu-window body {
 .comic-track {
   display: flex;
   height: 100%;
+  /* 宽度由三格内容撑开，不用 300%：一格一屏的话竖版漫画在宽屏上左右各留几百像素，
+     相邻两页中间能空出一整屏。平移量由 ComicView 按每格真实宽度算，见 base */
+  align-items: center;
+  /* 独立合成层：翻页只让这一层平移，不必让整棵子树跟着重画 */
+  /* 只留 will-change 让这条轨道单独成一格合成层。
+     不要再加 transform/backface-visibility 之类的静态 3D 声明：
+     它们会和行内 transform 抢同一个属性、并强制开 3D 渲染上下文，
+     翻页那一刻整层重新栅格化，屏幕上就是白闪一下。 */
   will-change: transform;
 }
 
-/* 每一格就是一屏宽，横向排列成轨道 */
+/* 每一格的宽度 = 图片实际显示宽度，三格紧挨排成一条，中间不留缝
+   （漫画页自带白边，再加间距就成了一条大空白，见 COMIC_GAP） */
 .comic-slide {
-  flex: 0 0 100%;
-  width: 100%;
+  flex: 0 0 auto;
   height: 100%;
   display: flex;
   align-items: center;
@@ -2772,82 +2609,53 @@ html.moyu-window body {
   user-select: none;
 }
 
-/* 底部页码提示：翻页时冒出来，停手一会儿自己淡下去 */
-.comic-hint {
-  position: fixed;
-  left: 50%;
-  /* 压在自动阅读浮条上面，别和底部导航叠在一起 */
-  bottom: 122px;
-  transform: translateX(-50%);
-  padding: 3px 12px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, .62);
-  color: #fff;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .35s;
-  z-index: 30;
+/* 固定视野（双页 / 三页）：一屏正好摆下 N 页，每格宽度由容器等分，
+   一翻整屏跳过去（ABCD → CDEF）。这里不能再让图片按自身宽度撑格子，
+   否则版面会一屏宽一屏窄。 */
+/* 轨道铺「前三屏 + 当前屏 + 后一屏」= 3 屏宽，每屏等分成 N 格。
+   宽度的权威值在 ComicView 里算（cw / N），这里只是让 DOM 排得下那么多格。 */
+/* 轨道不设 width：格子按 --comic-cell-w 精确排开（前后各留两整屏，共 5 屏）。
+   以前这里是 width:300% + flex:1 1 0，让浏览器把 300% 等分给所有格子；
+   格子数从 3 屏改成 5 屏之后，每格就只剩 60%/N，而 JS 仍按 cw/N 算位移，
+   一翻页整条就多滑了将近一倍——表现是 AB 直接跳到 EF。
+   现在唯一的权威值就是 ComicView 量出来的那一格宽度。 */
+.comic-paged-fixed .comic-slide {
+  flex: 0 0 var(--comic-cell-w, 100%);
+  width: var(--comic-cell-w, 100%);
+  min-width: 0;
+  padding: 8px 0 88px;
 }
 
-.comic-hint.show {
-  opacity: 1;
+.comic-paged-fixed .comic-slide .comic-img {
+  max-width: 100%;
+  max-height: calc(100vh - 190px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }
 
-/* 自动阅读浮条 */
-.auto-bar {
-  position: fixed;
-  left: 50%;
-  /* 底部导航条在 20px 处，浮条压在它上面 */
-  bottom: 68px;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: var(--card-bg, rgba(0, 0, 0, .62));
-  border: 1px solid var(--border);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, .18);
-  z-index: 31;
-  transition: opacity .22s ease, transform .22s ease;
-}
-
-/* 和底部导航条一起淡出，别挡着画 */
-.auto-bar.hidden {
-  opacity: 0;
-  transform: translate(-50%, 12px);
-  pointer-events: none;
-}
-
-.auto-bar-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.auto-bar-btn {
+/* 自动阅读开关：并进底部导航条，速度在右上角设置里调 */
+.reader-nav button.reader-auto {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 10px;
-  border: none;
-  border-radius: 999px;
-  background: var(--hover-bg);
-  color: var(--text-primary);
-  font-size: 12px;
-  cursor: pointer;
 }
 
-.auto-bar-btn.running {
+.reader-nav button.reader-auto.running {
   background: var(--accent);
   color: var(--on-accent);
 }
 
-/* 设置面板里被禁用的选项（长条漫不给左右翻） */
-.rs-seg button.disabled {
+/* 设置面板里被禁用的选项（长条漫不给左右翻、左右排版不给调宽度） */
+.rs-seg button:disabled,
+.rs-seg.disabled button {
   opacity: .4;
   cursor: not-allowed;
+}
+
+.rs-seg button:disabled.active,
+.rs-seg.disabled button.active {
+  opacity: .55;
 }
 
 /* 自动速度滑杆：设置面板里占一整行，浮条里只留一小截 */
@@ -2872,21 +2680,6 @@ html.moyu-window body {
   font-size: 12px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
-}
-
-.auto-speed.compact {
-  width: 140px;
-  gap: 6px;
-}
-
-.auto-speed.compact .auto-speed-value {
-  min-width: 38px;
-  font-size: 11px;
-}
-
-/* 浮条里的滑杆压扁一点，别把浮条撑高 */
-.auto-bar .ant-slider {
-  margin: 6px 0;
 }
 
 

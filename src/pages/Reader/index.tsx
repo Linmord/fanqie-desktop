@@ -5,8 +5,8 @@ import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
 import { ConfigProvider, Popover, Slider } from 'antd';
 import {
-  CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined, FullscreenOutlined, InfoCircleOutlined,
-  StarFilled, StarOutlined, UnorderedListOutlined,
+  CaretRightOutlined, CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined,
+  FullscreenOutlined, InfoCircleOutlined, PauseOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
@@ -22,8 +22,7 @@ import { BookmarkIcon } from '@/components/Reader/BookmarkIcon';
 import SearchBar, { focusSearch } from '@/components/Reader/SearchBar';
 import SegmentView, { type CommentPara } from '@/components/Reader/SegmentView';
 import PagedView, { type PagedHandle, type PagedTarget } from '@/components/Reader/PagedView';
-import ComicView, { ComicPageHint, canTurnPages } from '@/components/Reader/ComicView';
-import AutoBar from '@/components/Reader/AutoBar';
+import ComicView, { canTurnPages, type ComicPageItem } from '@/components/Reader/ComicView';
 import { useAutoRead } from '@/components/Reader/useAutoRead';
 import { useTheme, antdConfig } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
@@ -57,15 +56,24 @@ export default function Reader() {
   // 翻页模式的页码，用于右下角进度
   const [pageInfo, setPageInfo] = useState({ page: 0, count: 1 });
   const pagedRef = useRef<PagedHandle>(null);
-  // 漫画：当前第几张图、自动阅读是否在跑
-  const [comicIndex, setComicIndex] = useState(0);
+  // 漫画：当前位置（章 + 章内第几张）、自动阅读是否在跑。
+  // 位置记「章 + 页」而不是连读条上的一个下标：接章、裁章都会让下标整体平移，
+  // 记下标的话平移一发生画面就被甩回最前面，而章 + 页怎么都不会错。
+  // page 为 -1 表示「这一章的最后一页」（往上接章时还没取到页数，先这么记）
+  const [comicPos, setComicPos] = useState<{ ch: string; page: number }>({ ch: '', page: 0 });
+  // 自动阅读开关：漫画和小说共用。小说的两种模式都支持——
+  // 滚动模式滚大半屏、翻页模式走一次翻页动画
   const [autoRun, setAutoRun] = useState(false);
   // 漫画上下模式的滚动容器，自动阅读拿它 scrollBy
   const comicBodyRef = useRef<HTMLDivElement | null>(null);
+  // 自动阅读往前推一步：由 ComicView 按当前排版挂上来
+  // （上下模式=滚到下一张图，左右模式=走一次翻页动画）。返回 false 表示连读条到头
+  const comicAdvanceRef = useRef<(() => boolean) | null>(null);
 
   const {
     chapters, segments, currentId, settings, loadError,
     loadChapters, openAt, retry, setCurrent, addCommentCount, loadSettings,
+    appendNext, prependPrev,
   } = useReader();
   const loggedIn = useAccount((s) => !!s.user);
   const openLogin = useAccount((s) => s.openLogin);
@@ -88,6 +96,74 @@ export default function Reader() {
   const comicPaged = isComic && canTurnPages(comicImages, comicInfo?.layout);
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
+
+  /**
+   * 连读条：把已就绪的几章按顺序拼成一整条。
+   *
+   * 以前只喂「当前章」的图，滑到章末就得整章换掉，于是画面闪回下一话的第一张。
+   * 现在相邻几章在同一条上，翻到章末就是接着滑进下一话，中间不断流。
+   * key 带章 id，接章 / 裁章时 React 才不会把已有的图当成新节点重挂。
+   */
+  const comicPages = useMemo<ComicPageItem[]>(() => {
+    const out: ComicPageItem[] = [];
+    for (const seg of segments) {
+      if (seg.status !== 'ready' || !seg.images.length) continue;
+      seg.images.forEach((im, i) => {
+        out.push({
+          key: seg.chapter.id + ':' + i,
+          chapterId: seg.chapter.id,
+          chapterTitle: seg.chapter.title,
+          page: i,
+          total: seg.images.length,
+          im,
+        });
+      });
+    }
+    return out;
+  }, [segments]);
+
+  /**
+   * 当前位置在连读条上的下标。
+   *
+   * 接章、裁章都会让整条长度变化，同样一张图的下标会整体平移，
+   * 所以定位只用「章 + 章内第几页」算，页码本身不存下标。
+   * 目标章还没进条（正在加载）时停在条上离它最近的一端——绝不能落回 0，
+   * 那一下就是把画面甩回最前面。
+   */
+  const comicIndex = useMemo(() => {
+    if (!comicPages.length) return 0;
+    const target = comicPos.ch || currentId;
+    const first = comicPages.findIndex((p) => p.chapterId === target);
+    if (first >= 0) {
+      if (comicPos.page < 0) {
+        let last = first;
+        while (last + 1 < comicPages.length && comicPages[last + 1].chapterId === target) last++;
+        return last;
+      }
+      const at = comicPages.findIndex((p) => p.chapterId === target && p.page === comicPos.page);
+      return at >= 0 ? at : first;
+    }
+    const order = new Map(chapters.map((c, i) => [c.id, i]));
+    const ti = order.get(target) ?? 0;
+    const hasLater = comicPages.some((p) => (order.get(p.chapterId) ?? 0) > ti);
+    return hasLater ? 0 : comicPages.length - 1;
+  }, [comicPages, comicPos, currentId, chapters]);
+
+  /**
+   * comicIndex 是不是真的指向条上「用户想看的那一页」。
+   *
+   * 点了下一章、那一话还在下载时它没进条，comicIndex 只能退到条的一端；
+   * 上下模式拿到这个信号就不会跟着那个下标乱滚，等目标话进条了再滚过去。
+   */
+  const comicSettled = useMemo(() => {
+    const target = comicPos.ch || currentId;
+    if (!target) return false;
+    return comicPages.some((p) => p.chapterId === target
+      && (comicPos.page < 0 || p.page === comicPos.page));
+  }, [comicPages, comicPos, currentId]);
+
+  /** 眼下这一页属于哪一话、第几张——页码提示和进度都读它 */
+  const comicCurPage = comicPages[comicIndex];
   useEffect(() => {
     if (!bookId) return;
     let alive = true;
@@ -163,17 +239,29 @@ export default function Reader() {
     openAt(chapter);
   }, [openAt]);
 
-  // 从摸鱼窗口回来：从那边读到的章节和段落重新打开章节流
-  useEffect(() => api.onMoyuExit(({ chapterId: ch, para }) => {
-    const target = useReader.getState().chapters.find((c) => c.id === ch);
-    if (target) jump(target, para);
-  }), [jump]);
-
   useEffect(() => {
     if (!bookId) return;
     // 目录要等整本书的网页，正文不依赖它：并行先取当前章
     prefetchChapter(chapterId ?? '');
-    loadChapters(bookId).then(() => {
+    // 地址栏里的章就是我们正在读的章：说明这个地址是下面那个 effect 自己写回去的，
+    // 别再重新拉一遍目录、把章节流整个重置——跨章连读会断在这儿
+    const now = useReader.getState();
+    if (now.bookId === bookId && now.currentId === chapterId) return;
+
+    void (async () => {
+      // 阅读页不在主框架里，直接刷新进来时书架还没人load过——
+      // 这时候 items 是空的，读不到上次读到哪一页。先补一次。
+      if (!useBookshelf.getState().items.length) {
+        try { await useBookshelf.getState().load(); } catch { /* 书架拉不到不影响看书 */ }
+      }
+      // 不在这里清空 restoreRef：StrictMode 下这个 effect 会跑两次，清掉后第二次就丢了位置
+      let r = restoreRef.current;
+      if (!r) {
+        const it = useBookshelf.getState().items.find((i) => i.book.id === bookId);
+        if (it && it.lastReadParaIndex) r = { chapterId: it.lastReadChapterId, para: it.lastReadParaIndex };
+      }
+
+      await loadChapters(bookId);
       const st = useReader.getState();
       if (st.loadError) return; // 目录本身没拿到，错误卡已由 loadError 渲染
       const ch = st.chapters;
@@ -183,10 +271,11 @@ export default function Reader() {
         useReader.setState({ loadError: '这本书没有可读的目录，可能是离线缓存不完整' });
         return;
       }
-      // 不在这里清空 restoreRef：StrictMode 下这个 effect 会跑两次，清掉后第二次就丢了位置
-      const r = restoreRef.current;
-      jump(target, r && r.chapterId === target.id ? r.para : 0);
-    });
+      const para = r && r.chapterId === target.id ? r.para : 0;
+      // 漫画直接用「第几页」当段落号：先把位置钉上，等这一话的图到了自然停在那儿
+      if (para > 0) setComicPos({ ch: target.id, page: para });
+      jump(target, para);
+    })();
   }, [bookId, chapterId, loadChapters, jump]);
 
   // 切换滚动 / 翻页：按当前读到的段落重新打开。必须在渲染时就记下位置——
@@ -264,6 +353,13 @@ export default function Reader() {
     setBookmarks(next);
     api.saveBookmarks(bookId, next);
   };
+
+  // 读到哪一章，地址栏就换成哪一章：刷新 / 重开窗口还能落回这一章
+  // （章内位置另由书架进度兜；这里只管「哪一章」，所以用 replace 不写历史记录）
+  useEffect(() => {
+    if (!bookId || !currentId || chapterId === currentId) return;
+    nav('/reader/' + bookId + '/' + currentId, { replace: true });
+  }, [bookId, currentId, chapterId, nav]);
 
   // 当前章变了就更新书架进度（会同步云端）
   useEffect(() => {
@@ -394,6 +490,14 @@ export default function Reader() {
     }
   };
 
+  /** 漫画读到哪一话第几页也记下来：刷新、重开都要落回这一页 */
+  useEffect(() => {
+    if (!isComic || !comicCurPage) return;
+    posRef.current = { ch: comicCurPage.chapterId, para: comicCurPage.page };
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => savePosRef.current(), 600);
+  }, [isComic, comicCurPage]);
+
   /** 翻页模式下记下当前页开头的段落，翻停后再写盘 */
   const onPagedPosition = useCallback((ch: string, para: number) => {
     posRef.current = { ch, para };
@@ -404,15 +508,28 @@ export default function Reader() {
 
   /** 跳到前后章的章首：已经在流里就直接滚过去，否则重置章节流 */
   const goChapter = (delta: number) => {
-    if (paged) return turnChapter(delta);
     const { chapters: list, currentId: cur, segments: segs } = useReader.getState();
     const target = list[list.findIndex((c) => c.id === cur) + delta];
-    // 漫画没有 .reader-body（bodyRef 为空），以前这里直接 return，
-    // 于是上一章 / 下一章按钮在漫画里完全按不动。
+    // 漫画必须排在 paged 前面判：readingMode 是小说那边「滚动 / 翻页」的设置，
+    // 漫画根本没有 .reader-seg，可 paged 照样是 true。以前这一行在前面，
+    // 于是漫画点前后章会走进小说的 turnChapter——它只改 currentId、不动 comicPos，
+    // 「当前页不属于当前章就 setCurrent」又立刻把 currentId 掰回来，地址栏就来回跳。
     if (isComic) {
-      if (target) jump(target);
+      if (!target) return;
+      const ready = segs.some((g) => g.chapter.id === target.id && g.status === 'ready');
+      // 已经在章节流里（哪怕还在下载）：原地等它就绪，别去动整条
+      const inFlow = segs.some((g) => g.chapter.id === target.id);
+      // 等目标章进条期间，连读条报上来的下标一律不采信，
+      // 否则它报的是「条上最靠边的那张」，会把位置改回旧章
+      if (!ready) markPending(target.id);
+      // comicPos 挪到目标章开头，让连读条自己接过去
+      setComicPos({ ch: target.id, page: 0 });
+      // 只有这一章根本不在流里才重置；openAt 会清成只剩一个 loading 段，
+      // 那一瞬间整条没有图，画面会白一下，所以能不用就不用
+      if (!inFlow) jump(target);
       return;
     }
+    if (paged) return turnChapter(delta);
     const body = bodyRef.current;
     if (!body || !target) return;
     const el = segs.some((g) => g.chapter.id === target.id && g.status === 'ready')
@@ -521,24 +638,96 @@ export default function Reader() {
     setCommentPara(p);
   }, []);
 
-  /** 左右模式推一页；翻到头就切章 */
-  const comicNext = useCallback(() => {
-    setComicIndex((i) => {
-      if (i + 1 < comicImages.length) return i + 1;
-      // 到头了：切下一章，回到第一张
-      const { chapters: list, currentId: cur } = useReader.getState();
-      const target = list[list.findIndex((c) => c.id === cur) + 1];
-      if (target) jump(target);
-      return 0;
-    });
-  }, [comicImages.length, jump]);
+  /**
+   * 连读条到头了：把下一话接上，并且直接把位置钉到它的第一张。
+   *
+   * 老做法是 jump(下一章)——那是整章重开：先清空所有已加载的章，
+   * 画面闪回下一话的第一张再重新加载，看起来就像"跳回开头"。
+   * 现在只是往条尾追加一章，位置照旧往前走一格。
+   */
+  const comicAppend = useCallback(() => {
+    const { segments: segs, chapters: list } = useReader.getState();
+    const last = segs[segs.length - 1];
+    const next = last ? list[list.findIndex((c) => c.id === last.chapter.id) + 1] : undefined;
+    // 目录里真没有下一话了：停在这儿，别让定时器空转
+    if (!next) { setAutoRun(false); return false; }
+    // 新章还没进条，先挂等待：这段时间里的 onIndex 都是旧条上的下标
+    markPending(next.id);
+    setComicPos({ ch: next.id, page: 0 });
+    appendNext();
+    return true;
+  }, [appendNext]);
+
+  /** 往上翻到条首了：把上一话接到条头，位置落到它的最后一页 */
+  const comicPrepend = useCallback(() => {
+    const { segments: segs, chapters: list } = useReader.getState();
+    const first = segs[0];
+    const prev = first ? list[list.findIndex((c) => c.id === first.chapter.id) - 1] : undefined;
+    if (!prev) return false;
+    // 页数这会儿还不知道（章还没取回来），记 -1 表示"最后一页"
+    markPending(prev.id);
+    setComicPos({ ch: prev.id, page: -1 });
+    prependPrev();
+    return true;
+  }, [prependPrev]);
 
   useAutoRead({
     enabled: autoRun && isComic,
     mode: comicMode,
     dwellMs: settings.autoReadMs,
     bodyRef: comicBodyRef,
-    onNextPage: comicNext,
+    // 这里不能传 currentId：跨章连读时章节会一路往前走，一换章 stepped 就被清掉，
+    // 定时器会误判"还没撑开"从而原地多停一拍。连读条本身是连续的，不需要重置。
+    resetKey: bookId,
+    // 交给排版组件自己推：上下模式对齐到下一张图，左右模式走完整翻页动画。
+    // 老做法是外面直接改页码，画面"啪"地换过去，很生硬
+    onStep: () => comicAdvanceRef.current?.() ?? false,
+    onNextPage: comicAppend,
+    onNextChapter: comicAppend,
+  });
+
+  // 小说自动阅读
+  // 翻页模式：每拍翻一页（走 PagedView 的 flip，和点按一样有翻页动画）；
+  // 滚动模式：交给钩子滚大半屏。
+  // 两种模式都在这里判「是不是已经到全书最后一页」，到了就把开关关掉，
+  // 不然定时器会一直空转——用户看着没动静，设置里却还写着在自动阅读
+  const pageInfoRef = useRef(pageInfo);
+  pageInfoRef.current = pageInfo;
+  const autoNovelNextChapter = useCallback(() => {
+    const { chapters: list, currentId: cur } = useReader.getState();
+    const idx = list.findIndex((c) => c.id === cur);
+    if (idx < 0 || idx + 1 >= list.length) {
+      setAutoRun(false);
+      return;
+    }
+    goChapter(1);
+  }, [goChapter]);
+  const autoNovelNextPage = useCallback(() => {
+    const { chapters: list, currentId: cur } = useReader.getState();
+    const idx = list.findIndex((c) => c.id === cur);
+    const atLastChapter = idx >= 0 && idx + 1 >= list.length;
+    const { page, count } = pageInfoRef.current;
+    // 最后一章最后一页：PagedView 的 flip 到头只会空转，这里先收手
+    if (atLastChapter && page + 1 >= count) {
+      setAutoRun(false);
+      return;
+    }
+    pagedRef.current?.next();
+  }, []);
+
+  // 漫画那边已经占用了 comicBodyRef，这里必须用正文的 bodyRef，否则滚不动
+  useAutoRead({
+    enabled: autoRun && !isComic && segments.length > 0,
+    mode: 'vertical',
+    dwellMs: settings.autoReadMs,
+    bodyRef,
+    // 章换了要重置「已经推过一步」的判断，不然新章一上来就判到底连跳
+    resetKey: currentId,
+    // 不传 onStep：小说没有排版组件那种「下一张图在哪」的信息，
+    // 滚动交给钩子自己 scrollBy，翻页交给 onNextPage
+    onNextPage: paged ? autoNovelNextPage : undefined,
+    onNextChapter: autoNovelNextChapter,
+    onEnd: () => setAutoRun(false),
   });
 
   // 手动操作就暂停自动阅读：滚轮、拖动、方向键都算
@@ -555,8 +744,72 @@ export default function Reader() {
     };
   }, [autoRun]);
 
-  // 换章回到第一张
-  useEffect(() => { setComicIndex(0); }, [currentId]);
+  /** 连读条的最新引用：onIndex 要保持稳定（ComicView 有 memo，换引用整条重画） */
+  const comicPagesRef = useRef(comicPages);
+  comicPagesRef.current = comicPages;
+
+  /**
+   * 正在等某一话进条：
+   *
+   * 点了下一章、或者自动阅读要接下一话时，目标章还没下载完，连读条上根本没有它，
+   * 这时 ComicView 报上来的下标只能是「当前条上最靠边的那张」，一旦收下就把
+   * comicPos 改回旧章，紧接着「当前页不属于当前章就 setCurrent」又掰回去，
+   * 两个 effect 对着推，地址栏就一直抖。等目标章真的进条了再收。
+   */
+  const pendingChRef = useRef<{ ch: string; at: number } | null>(null);
+  /** 等某一话进条，最多等 6 秒——拉不到就放行，不然页面会卡在那儿不能翻 */
+  const markPending = (ch: string) => { pendingChRef.current = { ch, at: Date.now() }; };
+
+  /** 滑到条上第 i 张：记下它属于哪一话的第几页，位置就不会被接章 / 裁章带偏 */
+  const comicOnIndex = useCallback((i: number) => {
+    const pend = pendingChRef.current;
+    if (pend) {
+      if (Date.now() - pend.at < 6000) return;
+      pendingChRef.current = null;
+    }
+    const p = comicPagesRef.current[i];
+    if (!p) return;
+    setComicPos((cur) => (
+      cur.ch === p.chapterId && cur.page === p.page ? cur : { ch: p.chapterId, page: p.page }
+    ));
+  }, []);
+
+  // 目标章进条了就解除等待：此后 onIndex 报什么都照收
+  useEffect(() => {
+    const pend = pendingChRef.current;
+    if (!pend) return;
+    if (comicPages.some((p) => p.chapterId === pend.ch)) pendingChRef.current = null;
+  }, [comicPages]);
+
+  // 从目录 / 上一章 / 下一章跳进来：位置落回这一话的第一张。
+  // （以前是「任何一次换章都 setComicIndex(0)」，跨章连读时章一往前滚就被拽回第一张）
+  useEffect(() => {
+    if (!isComic || !currentId) return;
+    setComicPos((p) => (p.ch === currentId ? p : { ch: currentId, page: 0 }));
+  }, [currentId, isComic]);
+
+  // 读到哪一话就把章节流跟过去：右下角章号、阅读进度、听书都读 currentId
+  useEffect(() => {
+    if (!isComic || !comicCurPage) return;
+    if (comicCurPage.chapterId !== currentId) setCurrent(comicCurPage.chapterId);
+  }, [isComic, comicCurPage, currentId, setCurrent]);
+
+  // 提前把下一话接上，让连读条永远比当前位置多出几页。
+  // 有了这几页，翻到章末那一刻下一页已经在条上，动画能一路滑进下一话，
+  // 不会先停一下、等新章到了再"啪"地跳过去。
+  //
+  // 提前量 = 预载张数 + 2：轨道要往后铺「预载」张，接章必须比这个更早，
+  // 否则最后几张滑到轨道边上时下一话还没到，那里就是空白。
+  useEffect(() => {
+    if (!isComic || !comicPages.length) return;
+    if (comicIndex >= comicPages.length - (settings.comicPreload + 2)) appendNext();
+  }, [isComic, comicIndex, comicPages.length, appendNext, settings.comicPreload]);
+
+  // 往上翻同样提前接：接完下标会整体后移，位置靠「章 + 页」算，画面不会动
+  useEffect(() => {
+    if (!isComic || !comicPages.length) return;
+    if (comicIndex <= settings.comicPreload + 1) prependPrev();
+  }, [isComic, comicIndex, comicPages.length, prependPrev, settings.comicPreload]);
 
   // 漫画没有 .reader-body，chromeVisible 原本靠它的 onScroll 驱动，于是一直亮着。
   // 这里补一套空闲计时：动一下冒出来，停手两秒多自己收回去。
@@ -599,8 +852,8 @@ export default function Reader() {
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];
   const curReady = segments.some((g) => g.chapter.id === currentId && g.status === 'ready');
-
-
+  // 自动阅读要有内容可走：漫画得有页、小说得有正文。没内容时把开关灰掉
+  const autoDisabled = isComic ? comicPages.length === 0 : segments.length === 0;
 
   return (
     <ConfigProvider theme={antdConfig(readerDark)} getPopupContainer={() => containerRef.current || document.body}>
@@ -657,19 +910,6 @@ export default function Reader() {
             >
               <InfoCircleOutlined />
             </button>
-            <button
-              className="reader-tool"
-              title="摸鱼：透明小窗只显示正文，⌥+Q 一键隐藏"
-              onClick={() => {
-                const pos = posRef.current;
-                if (!bookId || !pos) return;
-                // 先把章内位置写盘，摸鱼窗口从同一段接着读
-                savePosRef.current();
-                api.openMoyu(bookId, pos.ch, pos.para);
-              }}
-            >
-              摸鱼
-            </button>
             {!isComic && (
               <button
                 className={`reader-tool${listenFrom ? ' active' : ''}`}
@@ -699,7 +939,10 @@ export default function Reader() {
           </div>
         </div>
 
-        {isComic && !curReady ? (
+        {/* 判「有没有东西可看」要用连读条，不是当前章：
+            接下一话时当前章还在加载，可条上上一话的图还在，
+            这时候整块换成 loading 会把画面白一下，连读就断在那儿了 */}
+        {isComic && !comicPages.length ? (
           <div className="comic-loading">
             {curSeg?.status === 'error' ? (
               <>
@@ -714,18 +957,23 @@ export default function Reader() {
           </div>
         ) : isComic ? (
           <ComicView
-            images={comicImages}
+            pages={comicPages}
             mode={comicMode}
+            view={settings.comicView}
             width={comicWidth}
             index={comicIndex}
-            onIndex={setComicIndex}
-            onEdge={(dir) => {
-              const { chapters: list, currentId: cur } = useReader.getState();
-              const target = list[list.findIndex((c) => c.id === cur) + dir];
-              if (target) jump(target);
+            settled={comicSettled}
+            onIndex={comicOnIndex}
+            /* 到条头条尾：接上一话 / 下一话，位置由 comicPos 钉住，
+               不再 jump 整章重开——那样就会闪回下一话第一张 */
+            onMore={(dir) => {
+              if (dir > 0) comicAppend();
+              else comicPrepend();
             }}
             bodyRef={comicBodyRef}
+            advanceRef={comicAdvanceRef}
             onRetry={() => retry(currentId)}
+            preload={settings.comicPreload}
           />
         ) : paged && segments.length > 0 ? (
           <PagedView
@@ -794,29 +1042,28 @@ export default function Reader() {
         </div>
         )}
 
-        {isComic && comicImages.length > 0 && (
-          <ComicPageHint index={comicIndex} total={comicImages.length} />
-        )}
-
         {curIdx >= 0 && curReady && (
           <div className="reader-progress">
             第 {curIdx + 1}/{chapters.length} 章 · 本章 {isComic
-              ? `${Math.min(comicIndex + 1, comicImages.length)}/${comicImages.length} 页`
+              ? `${(comicCurPage?.page ?? 0) + 1}/${comicCurPage?.total ?? 0} 页`
               : paged
                 ? `${pageInfo.page + 1}/${pageInfo.count} 页`
                 : `${Math.round(progress * 100)}%`}
           </div>
         )}
 
-        {isComic && comicImages.length > 0 && (
-          <AutoBar
-            running={autoRun}
-            hidden={!showChrome && !autoRun}
-            onToggle={() => setAutoRun((v) => !v)}
-          />
-        )}
-
         <div className={`reader-nav${showChrome ? '' : ' hidden'}`}>
+          {/* 自动阅读的开关：速度在设置面板里调，这里只留一个播放/暂停，
+              不再单独占一条浮条压着画面 */}
+          <button
+            className={`reader-auto${autoRun ? ' running' : ''}`}
+            onClick={() => setAutoRun((v) => !v)}
+            title={autoRun ? '暂停自动阅读' : '自动阅读'}
+            disabled={autoDisabled}
+          >
+            {autoRun ? <PauseOutlined /> : <CaretRightOutlined />}
+            <span>自动</span>
+          </button>
           <button onClick={() => setTocOpen(true)}>目录</button>
           <button onClick={() => goChapter(-1)} disabled={curIdx <= 0}>上一章</button>
           <Slider

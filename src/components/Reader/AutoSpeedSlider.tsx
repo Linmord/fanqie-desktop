@@ -3,15 +3,14 @@ import { AUTO_READ } from './options';
 
 /**
  * 自动阅读速度：滑杆给的是「每步停留多久」，往右越慢。
- * 设置面板和底部浮条共用这一个组件，compact 时省掉标签只留滑杆和秒数。
+ * 只在设置面板里出现（漫画和小说各一行），底部导航只放播放/暂停按钮。
  */
-export default function AutoSpeedSlider({ value, onChange, compact }: {
+export default function AutoSpeedSlider({ value, onChange }: {
   value: number;
   onChange: (ms: number) => void;
-  compact?: boolean;
 }) {
   return (
-    <div className={`auto-speed${compact ? ' compact' : ''}`}>
+    <div className="auto-speed">
       <Slider
         className="auto-speed-slider"
         min={AUTO_READ.min}
