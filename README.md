@@ -2,9 +2,13 @@
 
 Go + React + TypeScript + Webview_go
 
-<img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
+<p align="center">
+  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
+</p>
 
-<img src="./docs/screenshots/comic.jpg" width="760" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+<p align="center">
+  <img src="./docs/screenshots/comic.jpg" width="760" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+</p>
 
 > ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
 
