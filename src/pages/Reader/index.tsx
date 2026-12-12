@@ -12,6 +12,7 @@ import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
 import CommentDrawer from '@/components/CommentDrawer';
 import InlineLoading from '@/components/InlineLoading';
+import ProgressBar from '@/components/ProgressBar';
 import SettingsPanel from '@/components/Reader/SettingsPanel';
 import TocDrawer from '@/components/Reader/TocDrawer';
 import OfflineCachePanel from '@/components/Reader/OfflineCachePanel';
@@ -959,7 +960,10 @@ export default function Reader() {
                 </button>
               </>
             ) : (
-              <InlineLoading text="正在加载本话…" />
+              <>
+                <InlineLoading text="正在加载本话…" />
+                <ProgressBar />
+              </>
             )}
           </div>
         ) : isComic ? (
@@ -1019,6 +1023,7 @@ export default function Reader() {
             ) : (
               <div className="loading">
                 <InlineLoading text="正在打开…" />
+                <ProgressBar />
               </div>
             )
           ) : (

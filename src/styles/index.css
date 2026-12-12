@@ -2968,3 +2968,60 @@ body {
   opacity: 0.38;
   cursor: not-allowed;
 }
+
+/* 全站细进度条：确定进度给 width，不确定进度来回滑 */
+.progress-track {
+  position: relative;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.progress-fill.indeterminate {
+  width: 34%;
+  animation: progress-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+
+/* 放在图片/深色背景上的那条略带阴影，免得看不见 */
+.progress-sweep .progress-track {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.progress-sweep .progress-fill {
+  background: #fff;
+}
+
+/* 听书条底部贴一条进度条，加载时显示 */
+.audio-bar {
+  position: relative;
+}
+
+.audio-bar .progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 0;
+}
+
+/* 打开章节 / 加载本话时，加载条下面跟一条不确定进度条 */
+.loading .progress-track,
+.comic-loading .progress-track {
+  margin-top: 10px;
+  width: min(320px, 60vw);
+}
+

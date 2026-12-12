@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons';
 import type { AudioTimepoint, AudioTone } from '@/types';
 import { useReader } from '@/stores/reader';
+import ProgressBar from '@/components/ProgressBar';
 import * as api from '@/services/api';
 import { humanizeError } from '@/utils/toast';
 
@@ -306,7 +307,10 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       <div className="audio-info">
         <div className="audio-title">{chapter?.title || ''}</div>
         <div className={`audio-sub${error ? ' error' : ''}`}>
-          {error || `${clock(time.cur)} / ${clock(time.total)}`}
+          {error
+            || (loading
+              ? (isNaN(time.total) ? '正在准备音频…' : '缓冲中…')
+              : `${clock(time.cur)} / ${clock(time.total)}`)}
         </div>
       </div>
       {!!tones?.length && (
@@ -338,6 +342,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       <button className="audio-btn" title="关闭听书" onClick={onClose}>
         <CloseOutlined />
       </button>
+      {loading && !error && <ProgressBar />}
     </div>
   );
 }
