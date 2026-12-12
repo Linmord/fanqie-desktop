@@ -34,7 +34,6 @@ interface Props {
   onPageChange: (page: number, count: number) => void;
   /** 翻过本章第一页或最后一页 */
   onEdge: (dir: 1 | -1) => void;
-  onToggleChrome: () => void;
   marked?: Set<number>;
   /** 双击某段：从该段开始听书，透传给 SegmentView */
   onStartListen?: (chapterId: string, para: number) => void;
@@ -189,7 +188,6 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
     const x = e.clientX - (outerRef.current?.getBoundingClientRect().left || 0);
     if (x < w / 3) flip(-1);
     else if (x > (w * 2) / 3) flip(1);
-    else props.onToggleChrome();
   };
 
   // 滚轮和触控板：一次手势只翻一页，惯性滚动停下 250ms 后才接受下一次

@@ -24,7 +24,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
   onComment: (p: CommentPara) => void;
   onRetry: (chapterId: string) => void;
   onLogin: () => void;
-  /** 双击某段：从该段开始听书。点到按钮/链接时不触发，避免和段评双触发 */
+  /** Ctrl/⌘ + 双击某段：从该段开始听书。点到按钮/链接时不触发，避免和段评双触发 */
   onStartListen?: (chapterId: string, para: number) => void;
 }) {
   const { chapter, status, content, fontCss, paraIdx, commentStats, images } = seg;
@@ -38,6 +38,8 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
       <h2
         className={`reader-chapter-title reader-anchor${marked?.has(0) ? ' marked' : ''}`} data-ch={chapter.id} data-para={0}
         onDoubleClick={(e) => {
+          // 普通双击留给「唤出工具栏」，Ctrl/⌘ + 双击才从这段开始听书
+          if (!e.ctrlKey && !e.metaKey) return;
           if ((e.target as HTMLElement).closest('button, a')) return;
           onStartListen?.(chapter.id, 0);
         }}
@@ -74,6 +76,8 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
             key={i}
             className={`reader-para reader-anchor${marked?.has(i) ? ' marked' : ''}`} data-ch={chapter.id} data-para={i}
             onDoubleClick={(e) => {
+              // 普通双击留给「唤出工具栏」，Ctrl/⌘ + 双击才从这段开始听书
+              if (!e.ctrlKey && !e.metaKey) return;
               if ((e.target as HTMLElement).closest('button, a')) return;
               onStartListen?.(chapter.id, i);
             }}

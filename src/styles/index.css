@@ -466,15 +466,55 @@ body {
   left: 50%;
   z-index: 2;
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
+  align-items: stretch;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   transform: translateX(-50%);
+  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+
+/* 功能键和页数选择各自一块浮条 */
+.reader-nav-block {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+
+.reader-nav-pager {
+  position: relative;
+  gap: 8px;
+  padding: 4px 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.reader-nav-page {
+  min-width: 62px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.reader-nav-page.loading {
+  color: var(--accent);
+}
+
+/* 加载条贴在这块浮条的底边，像听书条那样 */
+.reader-nav-progress.progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 0;
 }
 
 .reader-nav.hidden {
@@ -485,6 +525,7 @@ body {
 
 .reader-nav button {
   padding: 6px 18px;
+  white-space: nowrap;
   background: transparent;
   border: none;
   color: var(--text-secondary);
@@ -631,7 +672,7 @@ body {
 
 /* 全书进度条：拖动时浮出章节名，松手跳过去 */
 .reader-slider.ant-slider {
-  width: 220px;
+  width: min(220px, 32vw);
   margin: 0 10px;
 }
 
@@ -2676,29 +2717,10 @@ body {
   font-size: 13px;
 }
 
-/* 漫画逐张加载的浮条：顶部居中，显示已下完的页数，不挡操作 */
-.comic-prep {
-  position: fixed;
-  top: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 45;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 220px;
-  padding: 8px 14px 10px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
-  color: var(--text-secondary);
-  font-size: 12px;
-  letter-spacing: .02em;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
-  pointer-events: none;
-}
-
-.comic-prep .progress-track {
-  width: 100%;
+/* 按住拖动滚动时的光标与选区抑制 */
+.drag-scroll {
+  cursor: grabbing !important;
+  user-select: none;
 }
 
 .comic-retry {

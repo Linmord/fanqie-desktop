@@ -26,6 +26,7 @@ import SegmentView, { type CommentPara } from '@/components/Reader/SegmentView';
 import PagedView, { type PagedHandle, type PagedTarget } from '@/components/Reader/PagedView';
 import ComicView, { canTurnPages, comicSrc, type ComicPageItem } from '@/components/Reader/ComicView';
 import { useAutoRead } from '@/components/Reader/useAutoRead';
+import { useDragScroll } from '@/components/Reader/useDragScroll';
 import { useTheme, antdConfig } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -49,6 +50,8 @@ export default function Reader() {
   const [cachedIds, setCachedIds] = useState<Set<string>>(new Set());
   // 沉浸模式：往下读时收起工具栏，往上滚或鼠标移到上下边缘时出现
   const [chromeVisible, setChromeVisible] = useState(true);
+  // 鼠标停在顶栏/底栏上时暂停自动收起，免得点按钮点一半栏没了
+  const [chromeHover, setChromeHover] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [progress, setProgress] = useState(0);
   // 拖动进度条时预览的章节序号
@@ -512,9 +515,8 @@ export default function Reader() {
     const st = body.scrollTop;
     const delta = st - lastTopRef.current;
     lastTopRef.current = st;
-    // 章首、往回滚、滚到流的尽头时显示
-    if (st < 24 || delta < -4 || st >= body.scrollHeight - body.clientHeight - 2) setChromeVisible(true);
-    else if (delta > 4) setChromeVisible(false);
+    // 一开始滚动就收起工具栏；要看进度条和目录，双击页面唤出
+    if (Math.abs(delta) > 2) setChromeVisible(false);
     track();
     grow();
 
@@ -858,29 +860,24 @@ export default function Reader() {
     if (comicIndex <= settings.comicPreload + 1) prependPrev();
   }, [isComic, comicIndex, comicPages.length, prependPrev, settings.comicPreload]);
 
-  // 漫画没有 .reader-body，chromeVisible 原本靠它的 onScroll 驱动，于是一直亮着。
-  // 这里补一套空闲计时：动一下冒出来，停手两秒多自己收回去。
+  // 漫画滚动时收起工具栏；只有双击页面才唤出（鼠标移来移去不再弹）
   useEffect(() => {
     if (!isComic) return;
-    let timer = 0;
-    const bump = () => {
-      setChromeVisible(true);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setChromeVisible(false), 2400);
-    };
-    bump();
-    window.addEventListener('mousemove', bump);
-    window.addEventListener('pointerdown', bump);
-    window.addEventListener('wheel', bump, { passive: true });
-    window.addEventListener('touchmove', bump, { passive: true });
+    const hide = () => setChromeVisible(false);
+    window.addEventListener('wheel', hide, { passive: true });
+    window.addEventListener('touchmove', hide, { passive: true });
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('mousemove', bump);
-      window.removeEventListener('pointerdown', bump);
-      window.removeEventListener('wheel', bump);
-      window.removeEventListener('touchmove', bump);
+      window.removeEventListener('wheel', hide);
+      window.removeEventListener('touchmove', hide);
     };
   }, [isComic]);
+
+  // 工具栏露出后 2.6 秒自动收起；鼠标停在栏上时不计时
+  useEffect(() => {
+    if (!chromeVisible || chromeHover) return;
+    const t = window.setTimeout(() => setChromeVisible(false), 2600);
+    return () => window.clearTimeout(t);
+  }, [chromeVisible, chromeHover]);
 
   // 目录里给已缓存的章打勾，换书或缓存变化时重拉
   const refreshCached = useCallback(() => {
@@ -902,6 +899,36 @@ export default function Reader() {
   // 自动阅读要有内容可走：漫画得有页、小说得有正文。没内容时把开关灰掉
   const autoDisabled = isComic ? comicPages.length === 0 : segments.length === 0;
 
+  // 鼠标按住拖动：上下模式漫画和小说滚动模式都适用
+  useDragScroll(bodyRef, !isComic && !paged, segments.length);
+  useDragScroll(comicBodyRef, isComic && comicMode === 'vertical', comicPages.length);
+
+  // 底部导航：漫画按「页」滑（整条连读），小说按「章」滑
+  const navSliderMax = isComic ? Math.max(0, comicPages.length - 1) : Math.max(0, chapters.length - 1);
+  const navSliderValue = isComic ? Math.min(comicIndex, navSliderMax) : Math.max(0, curIdx);
+  const navSliderTip = (v: number) => (isComic
+    ? `第 ${v + 1} / ${comicPages.length} 页`
+    : chapters[v]?.title || '');
+  const navSliderPick = (v: number) => {
+    if (isComic) {
+      const p = comicPages[v];
+      if (p) setComicPos({ ch: p.chapterId, page: p.page });
+      return;
+    }
+    if (chapters[v] && v !== curIdx) jump(chapters[v]);
+  };
+  const comicLoading = isComic && !!comicPrep && comicPrep.done < comicPrep.total;
+  const navLoading = isComic ? comicLoading : !curReady;
+  const navPageLabel = navLoading
+    ? (comicLoading
+      ? `正在加载本话 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
+      : '正在加载本章…')
+    : isComic
+      ? (comicPages.length ? `第 ${comicIndex + 1} / ${comicPages.length} 页` : '暂无页面')
+      : paged
+        ? `第 ${pageInfo.page + 1} / ${pageInfo.count} 页`
+        : `${Math.round(progress * 100)}%`;
+
   return (
     <ConfigProvider theme={antdConfig(readerDark)} getPopupContainer={() => containerRef.current || document.body}>
       <div
@@ -912,13 +939,18 @@ export default function Reader() {
           ['--para-spacing' as string]: `${settings.paraSpacing}em`,
           ['--para-indent' as string]: settings.indent ? '2em' : '0',
         }}
-        onMouseMove={(e) => {
-          if (e.clientY < 72 || e.clientY > window.innerHeight - 72) setChromeVisible(true);
+        onDoubleClick={(e) => {
+          // 只有双击正文空白处才唤出/收起工具栏；按钮、浮层、选择器不算
+          if (e.ctrlKey || e.metaKey) return; // 留给「Ctrl + 双击从这段听书」
+          const t = e.target as HTMLElement;
+          if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
+          setChromeVisible((v) => !v);
         }}
       >
         <div
           className={`reader-header${showChrome ? '' : ' hidden'}`}
-         
+          onMouseEnter={() => setChromeHover(true)}
+          onMouseLeave={() => setChromeHover(false)}
           style={isMac && !fullScreen ? { paddingLeft: 88 } : undefined}
         >
           <button className="reader-tool" onClick={() => nav(-1)}>← 返回</button>
@@ -1043,7 +1075,6 @@ export default function Reader() {
               setChromeVisible(false);
             }}
             onEdge={(dir) => turnChapter(dir, dir < 0)}
-            onToggleChrome={() => setChromeVisible((v) => !v)}
             marked={marks.get(currentId)}
             onStartListen={startListenFrom}
           />
@@ -1103,42 +1134,51 @@ export default function Reader() {
           </div>
         )}
 
-        {/* 漫画逐张加载的浮条：显示真实页数进度，全部下完才收起来 */}
-        {isComic && comicPrep && comicPrep.done < comicPrep.total && (
-          <div className="comic-prep">
-            <span>正在加载本话 {comicPrep.done} / {comicPrep.total} 页</span>
-            <ProgressBar value={comicPrep.total ? comicPrep.done / comicPrep.total : undefined} />
+        <div
+          className={`reader-nav${showChrome || navLoading ? '' : ' hidden'}`}
+          onMouseEnter={() => setChromeHover(true)}
+          onMouseLeave={() => setChromeHover(false)}
+        >
+          {/* 功能区和页数选择分成两块独立浮条，互不挤占 */}
+          <div className="reader-nav-block reader-nav-actions">
+            {/* 自动阅读的开关：速度在设置面板里调，这里只留一个播放/暂停 */}
+            <button
+              className={`reader-auto${autoRun ? ' running' : ''}`}
+              onClick={() => setAutoRun((v) => !v)}
+              title={autoRun ? '暂停自动阅读' : '自动阅读'}
+              disabled={autoDisabled}
+            >
+              {autoRun ? <PauseOutlined /> : <CaretRightOutlined />}
+              <span>自动</span>
+            </button>
+            <button onClick={() => setTocOpen(true)}>目录</button>
+            <button onClick={() => goChapter(-1)} disabled={curIdx <= 0}>上一章</button>
+            <button onClick={() => goChapter(1)} disabled={curIdx < 0 || curIdx >= chapters.length - 1}>下一章</button>
           </div>
-        )}
-
-        <div className={`reader-nav${showChrome ? '' : ' hidden'}`}>
-          {/* 自动阅读的开关：速度在设置面板里调，这里只留一个播放/暂停，
-              不再单独占一条浮条压着画面 */}
-          <button
-            className={`reader-auto${autoRun ? ' running' : ''}`}
-            onClick={() => setAutoRun((v) => !v)}
-            title={autoRun ? '暂停自动阅读' : '自动阅读'}
-            disabled={autoDisabled}
-          >
-            {autoRun ? <PauseOutlined /> : <CaretRightOutlined />}
-            <span>自动</span>
-          </button>
-          <button onClick={() => setTocOpen(true)}>目录</button>
-          <button onClick={() => goChapter(-1)} disabled={curIdx <= 0}>上一章</button>
-          <Slider
-            className="reader-slider"
-            min={0}
-            max={Math.max(0, chapters.length - 1)}
-            value={preview ?? Math.max(0, curIdx)}
-            disabled={chapters.length < 2}
-            tooltip={{ formatter: (v) => (v === undefined ? '' : chapters[v]?.title || '') }}
-            onChange={setPreview}
-            onChangeComplete={(v) => {
-              setPreview(null);
-              if (chapters[v] && v !== curIdx) jump(chapters[v]);
-            }}
-          />
-          <button onClick={() => goChapter(1)} disabled={curIdx < 0 || curIdx >= chapters.length - 1}>下一章</button>
+          <div className="reader-nav-block reader-nav-pager">
+            <Slider
+              className="reader-slider"
+              min={0}
+              max={navSliderMax}
+              value={preview ?? navSliderValue}
+              disabled={navSliderMax < 1}
+              tooltip={{ formatter: (v) => (v === undefined ? '' : navSliderTip(v)) }}
+              onChange={setPreview}
+              onChangeComplete={(v) => {
+                setPreview(null);
+                navSliderPick(v);
+              }}
+            />
+            <span className={`reader-nav-page${navLoading ? ' loading' : ''}`}>{navPageLabel}</span>
+            {navLoading && (
+              <ProgressBar
+                className="reader-nav-progress"
+                value={isComic && comicPrep && comicPrep.total
+                  ? comicPrep.done / comicPrep.total
+                  : undefined}
+              />
+            )}
+          </div>
         </div>
 
         {searchOpen && (
