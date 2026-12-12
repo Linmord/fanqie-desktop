@@ -46,6 +46,8 @@ const fallback: NativeAPI = {
   removeFromBookshelf: noopArr as NativeAPI['removeFromBookshelf'],
   updateBookshelfItem: noopArr as NativeAPI['updateBookshelfItem'],
   replaceBookshelf: (items) => Promise.resolve(items),
+  getShelfGroups: () => Promise.resolve({ groups: [], books: {} }),
+  saveShelfGroups: (groups) => Promise.resolve(groups),
   getQrcode: () => Promise.reject(new Error('请在桌面客户端中登录')),
   checkQrcode: () => Promise.resolve({ status: 'new' as const }),
   getUser: noopNull,
@@ -105,6 +107,8 @@ export const removeFromBookshelf = api.removeFromBookshelf.bind(api);
 export const updateBookshelfItem = api.updateBookshelfItem.bind(api);
 
 export const replaceBookshelf = api.replaceBookshelf.bind(api);
+export const getShelfGroups = api.getShelfGroups.bind(api);
+export const saveShelfGroups = api.saveShelfGroups.bind(api);
 
 export const getQrcode = api.getQrcode.bind(api);
 export const checkQrcode = api.checkQrcode.bind(api);

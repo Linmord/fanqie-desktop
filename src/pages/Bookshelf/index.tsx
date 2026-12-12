@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
+import { Dropdown, type MenuProps } from 'antd';
 import { useBookshelf } from '@/stores/bookshelf';
+import { useShelfGroups } from '@/stores/shelfGroups';
 import { useAccount } from '@/stores/account';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
 import type { BookshelfItem, OfflineItem } from '@/types';
+import GroupBar, { UNGROUPED, useNamePrompt } from './GroupBar';
 
 type Tab = 'shelf' | 'history' | 'offline';
 
@@ -87,6 +90,43 @@ export default function Bookshelf() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // ---- 书架分组 ----
+  const shelfGroups = useShelfGroups();
+  const [askName, nameModal] = useNamePrompt();
+  useEffect(() => {
+    useShelfGroups.getState().load().catch(() => undefined);
+  }, []);
+  // 选中的分组也放在 URL 里；分组被删了就回到「全部」
+  const groupParam = params.get('group') ?? '';
+  const group = groupParam === UNGROUPED || shelfGroups.groups.some((g) => g.id === groupParam) ? groupParam : '';
+  const setGroup = (next: string) => setParams(next ? { group: next } : {}, { replace: true });
+  const shown = group ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group) : items;
+
+  // 书籍卡片的右键菜单：移到分组、移出书架
+  const cardMenu = (bookId: string): MenuProps => {
+    const current = shelfGroups.books[bookId] || '';
+    return {
+      items: [
+        {
+          key: 'move',
+          label: '移到分组',
+          children: [
+            ...shelfGroups.groups.map((g) => ({ key: `g:${g.id}`, label: g.name, disabled: current === g.id })),
+            { key: 'g:', label: '未分组', disabled: !current },
+            { type: 'divider' as const },
+            { key: 'new', label: '新建分组…' },
+          ],
+        },
+        { key: 'remove', label: '移出书架', danger: true },
+      ],
+      onClick: ({ key }) => {
+        if (key.startsWith('g:')) shelfGroups.move(bookId, key.slice(2));
+        else if (key === 'new') askName('新建分组', '', async (name) => shelfGroups.move(bookId, await shelfGroups.create(name)));
+        else remove(bookId);
+      },
+    };
+  };
 
   // 有书在下载时每 3 秒刷一次状态，全下完就停
   useEffect(() => {
@@ -462,55 +502,63 @@ export default function Bookshelf() {
     <div>
       {shelfHeader}
       {tabs}
+      {!loading && items.length > 0 && <GroupBar items={items} active={group} onSelect={setGroup} ask={askName} />}
+      {nameModal}
       {items.length === 0 ? (
         <div className="empty-state">
           <p>书架空空如也</p>
           <p>去发现或搜索页面添加喜欢的书籍吧</p>
         </div>
+      ) : shown.length === 0 ? (
+        <div className="empty-state">
+          <p>{group === UNGROUPED ? '书都已经分好组了' : '这个分组还没有书'}</p>
+          <p>在「全部」里右键一本书，选「移到分组」</p>
+        </div>
       ) : (
         <div className="book-grid">
-          {items.map((item) => (
-            <div
-              key={item.book.id}
-              className="book-card bookshelf-card"
-              onClick={() => {
-                if (item.lastReadChapterId) {
-                  nav(`/reader/${item.book.id}/${item.lastReadChapterId}`);
-                } else {
-                  nav(`/book/${item.book.id}`);
-                }
-              }}
-            >
-              <button
-                className="bookshelf-remove"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  remove(item.book.id);
+          {shown.map((item) => (
+            <Dropdown key={item.book.id} trigger={['contextMenu']} menu={cardMenu(item.book.id)}>
+              <div
+                className="book-card bookshelf-card"
+                onClick={() => {
+                  if (item.lastReadChapterId) {
+                    nav(`/reader/${item.book.id}/${item.lastReadChapterId}`);
+                  } else {
+                    nav(`/book/${item.book.id}`);
+                  }
                 }}
               >
-                ×
-              </button>
-              {offlineBadge(item.book.id)}
-              {comicBadge(item.book.comic)}
-              <img
-                className="book-cover"
-                src={item.book.cover || undefined}
-                alt={item.book.title}
-                onError={(e) => {
-                  (e.target as HTMLImageElement).style.display = 'none';
-                }}
-              />
-              <div className="book-title" title={item.book.title}>{item.book.title}</div>
-              <div className="book-author">{item.book.author}</div>
-              {item.lastReadChapterTitle && (
-                <div className="bookshelf-progress">
-                  读到：{item.lastReadChapterTitle}
-                </div>
-              )}
-              {!item.lastReadChapterTitle && item.progress > 0 && (
-                <div className="bookshelf-progress">已读 {Math.round(item.progress * 100)}%</div>
-              )}
-            </div>
+                <button
+                  className="bookshelf-remove"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    remove(item.book.id);
+                  }}
+                >
+                  ×
+                </button>
+                {offlineBadge(item.book.id)}
+                {comicBadge(item.book.comic)}
+                <img
+                  className="book-cover"
+                  src={item.book.cover || undefined}
+                  alt={item.book.title}
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).style.display = 'none';
+                  }}
+                />
+                <div className="book-title" title={item.book.title}>{item.book.title}</div>
+                <div className="book-author">{item.book.author}</div>
+                {item.lastReadChapterTitle && (
+                  <div className="bookshelf-progress">
+                    读到：{item.lastReadChapterTitle}
+                  </div>
+                )}
+                {!item.lastReadChapterTitle && item.progress > 0 && (
+                  <div className="bookshelf-progress">已读 {Math.round(item.progress * 100)}%</div>
+                )}
+              </div>
+            </Dropdown>
           ))}
         </div>
       )}

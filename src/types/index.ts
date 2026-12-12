@@ -144,6 +144,12 @@ export type ComicMode = 'vertical' | 'manga' | 'normal';
 export type ComicViewMode = 'natural' | 'double' | 'triple';
 
 /** 阅读器设置 */
+/** 书架分组：只存本地，books 记每本书所在的分组，不在里面的算未分组 */
+export interface ShelfGroups {
+  groups: { id: string; name: string }[];
+  books: Record<string, string>;
+}
+
 /** 书签：记到某章某一段（原始行号），只存本地 */
 /** 检查更新的结果 */
 export interface UpdateInfo {

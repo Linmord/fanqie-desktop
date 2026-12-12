@@ -25,6 +25,7 @@ import type { UpdateInfo,
   ReaderSettings,
   ReplyPage,
   SearchResult,
+  ShelfGroups,
 } from '@/types';
 
 interface Boot {
@@ -226,6 +227,8 @@ export const ws: NativeAPI = {
   removeFromBookshelf: (bookId) => call<BookshelfItem[]>('removeFromBookshelf', { bookId }),
   updateBookshelfItem: (bookId, data) => call<BookshelfItem[]>('updateBookshelfItem', { bookId, data }),
   replaceBookshelf: (items) => call<BookshelfItem[]>('replaceBookshelf', { items }),
+  getShelfGroups: () => call<ShelfGroups>('getShelfGroups'),
+  saveShelfGroups: (groups) => call<ShelfGroups>('saveShelfGroups', { groups }),
 
   getBookmarks: (bookId) => call<Bookmark[]>('getBookmarks', { bookId }),
   saveBookmarks: (bookId, list) => call<Bookmark[]>('saveBookmarks', { bookId, list }),
