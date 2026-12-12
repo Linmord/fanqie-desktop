@@ -79,6 +79,22 @@ export const FONTS: { value: ReaderFontId; label: string; css: string }[] = [
   { value: 'kai', label: '楷体', css: "Georgia, 'Kaiti SC', 'STKaiti', 'KaiTi', serif" },
 ];
 
+/** 导入的字体在设置里记作 custom:<id> */
+export const CUSTOM_FONT_PREFIX = 'custom:';
+
+export const customFontId = (font: ReaderFontId) =>
+  font.startsWith(CUSTOM_FONT_PREFIX) ? font.slice(CUSTOM_FONT_PREFIX.length) : '';
+
+/** 导入字体注册到 document.fonts 时用的名字 */
+export const customFontFace = (id: string) => `fq-font-${id}`;
+
+/** 正文的 font-family。导入的字体还没加载好（或文件已删）时先用宋体，加载好后再换上，排版只变一次 */
+export function fontStackOf(font: ReaderFontId, ready: Record<string, true>): string {
+  const id = customFontId(font);
+  if (id) return ready[id] ? `"${customFontFace(id)}", ${FONTS[0].css}` : FONTS[0].css;
+  return FONTS.find((f) => f.value === font)?.css || FONTS[0].css;
+}
+
 /** swatch 只用于面板里的色块，正文颜色在 index.css 按 data-reader-theme 定义 */
 export const THEMES: { value: ReaderThemeId; label: string; swatch: string }[] = [
   { value: 'auto', label: '跟随应用', swatch: 'linear-gradient(135deg, #FAF9F5 50%, #262624 50%)' },
@@ -126,7 +142,10 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     lineHeight: pick(LINE_HEIGHTS, raw?.lineHeight, d.lineHeight),
     pageWidth: pick(PAGE_WIDTHS, raw?.pageWidth, d.pageWidth),
     theme: pick(THEMES, raw?.theme, d.theme),
-    fontFamily: pick(FONTS, raw?.fontFamily, d.fontFamily),
+    fontFamily:
+      typeof raw?.fontFamily === 'string' && raw.fontFamily.startsWith(CUSTOM_FONT_PREFIX)
+        ? (raw.fontFamily as ReaderFontId)
+        : pick(FONTS, raw?.fontFamily, d.fontFamily),
     readingMode: pick(READING_MODES, raw?.readingMode, d.readingMode),
     paraSpacing: pick(PARA_SPACINGS, raw?.paraSpacing, d.paraSpacing),
     indent: typeof raw?.indent === 'boolean' ? raw.indent : d.indent,

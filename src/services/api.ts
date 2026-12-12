@@ -61,6 +61,10 @@ const fallback: NativeAPI = {
   saveBookmarks: (_id, list) => Promise.resolve(list),
   getSettings: noopSettings,
   saveSettings: noopSettings as NativeAPI['saveSettings'],
+  fontList: noopArr,
+  fontImport: () => Promise.reject(new Error('请在桌面客户端中导入字体')),
+  fontData: () => Promise.reject(new Error('请在桌面客户端中使用导入的字体')),
+  fontRemove: noopArr,
   getAppearance: () => Promise.resolve('system' as const),
   setAppearance: (mode) => Promise.resolve(mode),
   bossKeyRegistered: () => Promise.resolve(true),
@@ -152,6 +156,10 @@ export const getBookmarks = api.getBookmarks.bind(api);
 export const saveBookmarks = api.saveBookmarks.bind(api);
 export const getSettings = api.getSettings.bind(api);
 export const saveSettings = api.saveSettings.bind(api);
+export const fontList = api.fontList.bind(api);
+export const fontImport = api.fontImport.bind(api);
+export const fontData = api.fontData.bind(api);
+export const fontRemove = api.fontRemove.bind(api);
 export const getAppearance = api.getAppearance.bind(api);
 export const setAppearance = api.setAppearance.bind(api);
 export const bossKeyRegistered = api.bossKeyRegistered.bind(api);

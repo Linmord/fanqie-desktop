@@ -125,8 +125,14 @@ export type Appearance = 'system' | 'light' | 'dark';
 /** 阅读器主题：auto 跟随应用明暗，其余为固定主题，颜色定义在 index.css */
 export type ReaderThemeId = 'auto' | 'ivory' | 'paper' | 'sepia' | 'green' | 'mist' | 'night' | 'ink';
 
-/** 阅读器正文字体 */
-export type ReaderFontId = 'serif' | 'sans' | 'kai';
+/** 阅读器正文字体：内置三种，或导入的字体 custom:<id> */
+export type ReaderFontId = 'serif' | 'sans' | 'kai' | `custom:${string}`;
+
+/** 用户导入的字体 */
+export interface CustomFont {
+  id: string;
+  name: string;
+}
 
 /** 阅读模式 */
 export type ReadingMode = 'scroll' | 'page';

@@ -69,6 +69,12 @@ interface NativeAPI {
 
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
+  fontList(): Promise<import('./types').CustomFont[]>;
+  /** 导入字体：网关没有系统选择框，前端选好文件后把名字和 base64 字节传上来 */
+  fontImport(name: string, dataBase64: string): Promise<import('./types').CustomFont>;
+  /** 字体文件的原始字节（base64 编码，由前端解回 ArrayBuffer） */
+  fontData(id: string): Promise<{ data: string }>;
+  fontRemove(id: string): Promise<import('./types').CustomFont[]>;
   getAppearance(): Promise<import('./types').Appearance>;
   setAppearance(mode: import('./types').Appearance): Promise<import('./types').Appearance>;
   /** 老板键 ⌥+Q 是否注册成功（被其他 App 占用时为 false） */

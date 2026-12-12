@@ -2025,6 +2025,68 @@ body {
   font-weight: 500;
 }
 
+/* 导入的字体：一排小标签，末尾是「导入字体」 */
+.rs-fonts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rs-font {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border-radius: 6px;
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.rs-font.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rs-font button,
+.rs-font-add {
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rs-font-name {
+  max-width: 140px;
+  padding: 0 4px 0 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rs-font-del {
+  padding: 0 8px 0 2px;
+  font-size: 10px !important;
+  opacity: 0.5;
+}
+
+.rs-font-del:hover {
+  opacity: 1;
+}
+
+.rs-font-add {
+  padding: 0 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+
+.rs-font-add:hover {
+  color: var(--text-primary);
+}
+
 .rs-themes {
   flex: 1;
   display: grid;

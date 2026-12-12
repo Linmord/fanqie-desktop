@@ -16,7 +16,8 @@ import SettingsPanel from '@/components/Reader/SettingsPanel';
 import TocDrawer from '@/components/Reader/TocDrawer';
 import OfflineCachePanel from '@/components/Reader/OfflineCachePanel';
 import AudioBar from '@/components/Reader/AudioBar';
-import { FONTS } from '@/components/Reader/options';
+import { fontStackOf } from '@/components/Reader/options';
+import { useFonts } from '@/stores/fonts';
 import { splitParagraphs } from '@/components/Reader/text';
 import { BookmarkIcon } from '@/components/Reader/BookmarkIcon';
 import SearchBar, { focusSearch } from '@/components/Reader/SearchBar';
@@ -35,6 +36,7 @@ export default function Reader() {
   const nav = useNavigate();
   const bodyRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const fontsReady = useFonts((s) => s.ready);
   const appDark = useTheme((s) => s.dark);
   const [commentPara, setCommentPara] = useState<CommentPara | null>(null);
   // 段评抽屉关闭动画期间还要用到章节 id，单独留一份
@@ -225,6 +227,11 @@ export default function Reader() {
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
+
+  // 选的是导入字体时读进来注册，好了之后 fontStack 才换上它
+  useEffect(() => {
+    useFonts.getState().ensure(settings.fontFamily);
+  }, [settings.fontFamily]);
 
   useEffect(() => {
     api.isFullScreen().then(setFullScreen);
@@ -457,7 +464,7 @@ export default function Reader() {
     lastTopRef.current = body.scrollTop;
     track();
     grow();
-  }, [segments, settings.fontSize, settings.lineHeight, settings.pageWidth, settings.fontFamily, settings.paraSpacing, settings.indent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [segments, settings.fontSize, settings.lineHeight, settings.pageWidth, settings.fontFamily, fontsReady, settings.paraSpacing, settings.indent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = () => {
     const body = bodyRef.current;
@@ -845,7 +852,7 @@ export default function Reader() {
     refreshCached();
   }, [bookId, refreshCached, chapters.length]);
 
-  const fontStack = FONTS.find((f) => f.value === settings.fontFamily)?.css || FONTS[0].css;
+  const fontStack = fontStackOf(settings.fontFamily, fontsReady);
   // 阅读主题只作用于阅读页；antd 浮层（Aa 面板、抽屉）挂在容器内，才能拿到同一套颜色变量
   const readerDark = settings.theme === 'night' || settings.theme === 'ink' || (settings.theme === 'auto' && appDark);
   const showChrome = chromeVisible || settingsOpen || tocOpen || cacheOpen || preview !== null;

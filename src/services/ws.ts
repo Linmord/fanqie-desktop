@@ -15,6 +15,7 @@ import type { UpdateInfo,
   Chapter,
   ChapterContent,
   CommentPage,
+  CustomFont,
   DramaPlay,
   FanqieUser,
   OfflineItem,
@@ -259,6 +260,10 @@ export const ws: NativeAPI = {
 
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),
+  fontList: () => call<CustomFont[]>('fontList'),
+  fontImport: (name, dataBase64) => call<CustomFont>('fontImport', { name, data: dataBase64 }),
+  fontData: (id) => call<{ data: string }>('fontData', { id }),
+  fontRemove: (id) => call<CustomFont[]>('fontRemove', { id }),
   getAppearance: () => call<Appearance>('getAppearance'),
   setAppearance: (mode) => call<Appearance>('setAppearance', { mode }),
   // 网页里没有全局快捷键，界面会据此把老板键显示成不可用

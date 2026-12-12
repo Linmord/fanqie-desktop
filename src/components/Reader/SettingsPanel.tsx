@@ -1,7 +1,11 @@
-import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
+import { useEffect } from 'react';
+import { message } from 'antd';
+import { CloseOutlined, MinusOutlined, PlusOutlined } from '@ant-design/icons';
 import { useReader } from '@/stores/reader';
+import { useFonts } from '@/stores/fonts';
+import type { ReaderFontId } from '@/types';
 import {
-  COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, FONT_SIZE, FONTS, INDENTS,
+  COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, CUSTOM_FONT_PREFIX, FONT_SIZE, FONTS, INDENTS,
   LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READING_MODES, THEMES,
 } from './options';
 import AutoSpeedSlider from './AutoSpeedSlider';
@@ -102,6 +106,35 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
 export default function SettingsPanel({ comic, canPage = true }: { comic?: boolean; canPage?: boolean }) {
   const { settings, updateSettings } = useReader();
   const { fontSize } = settings;
+  const fonts = useFonts();
+
+  useEffect(() => {
+    useFonts.getState().load().catch(() => {});
+  }, []);
+
+  const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+  // 先把字体读进来，确认能用再切过去，坏文件不会让正文闪一下又退回宋体
+  const pickFont = async (id: string) => {
+    const value: ReaderFontId = `${CUSTOM_FONT_PREFIX}${id}`;
+    await fonts.ensure(value);
+    if (useFonts.getState().ready[id]) updateSettings({ fontFamily: value });
+    else message.error('这个字体文件无法使用，换一个试试');
+  };
+
+  const importFont = async () => {
+    try {
+      const font = await fonts.importFont();
+      if (font) await pickFont(font.id);
+    } catch (e) {
+      message.error(errText(e));
+    }
+  };
+
+  const removeFont = async (id: string) => {
+    if (settings.fontFamily === `${CUSTOM_FONT_PREFIX}${id}`) updateSettings({ fontFamily: 'serif' });
+    await fonts.remove(id).catch((e) => message.error(errText(e)));
+  };
 
   if (comic) return <ComicSettings canPage={canPage} />;
 
@@ -146,6 +179,24 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
       <div className="rs-row">
         <span className="rs-label">字体</span>
         <Seg options={FONTS} value={settings.fontFamily} onChange={(fontFamily) => updateSettings({ fontFamily })} />
+      </div>
+      <div className="rs-row">
+        <span className="rs-label" />
+        <div className="rs-fonts">
+          {fonts.list.map((f) => (
+            <span key={f.id} className={`rs-font${settings.fontFamily === `${CUSTOM_FONT_PREFIX}${f.id}` ? ' active' : ''}`}>
+              <button className="rs-font-name" title={f.name} onClick={() => pickFont(f.id)}>
+                {f.name}
+              </button>
+              <button className="rs-font-del" title="删除这个字体" onClick={() => removeFont(f.id)}>
+                <CloseOutlined />
+              </button>
+            </span>
+          ))}
+          <button className="rs-font-add" onClick={importFont}>
+            <PlusOutlined /> 导入字体
+          </button>
+        </div>
       </div>
       {/* 小说也能自动阅读了，速度这里给一个入口，和浮条上的滑杆是同一个值 */}
       <div className="rs-row">
