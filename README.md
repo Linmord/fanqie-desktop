@@ -7,7 +7,11 @@ Go + React + TypeScript + Webview_go
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/comic.jpg" width="760" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+  <img src="./docs/screenshots/comic.jpg" width="880" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/drama.jpg" width="880" alt="短剧播放页：选集、简介与本地转码播放">
 </p>
 
 > ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
