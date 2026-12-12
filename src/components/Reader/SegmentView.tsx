@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { CommentOutlined } from '@ant-design/icons';
 import type { Segment } from '@/stores/reader';
 import { splitParagraphs } from './text';
+import { isShortContent } from './text';
 
 export type CommentPara = { chapterId: string; index: number; text: string; count: number };
 
@@ -26,7 +27,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
   /** 双击某段：从该段开始听书。点到按钮/链接时不触发，避免和段评双触发 */
   onStartListen?: (chapterId: string, para: number) => void;
 }) {
-  const { chapter, status, content, fontCss, paraIdx, commentStats } = seg;
+  const { chapter, status, content, fontCss, paraIdx, commentStats, images } = seg;
   const font = fontCss ? scopeFont(fontCss, chapter.id) : null;
   return (
     <section
@@ -46,6 +47,15 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
       {/* 放在标题后面，标题才是 first-child，不多出上边距 */}
       {font && <style dangerouslySetInnerHTML={{ __html: font.css }} />}
       {status === 'loading' && <div className="reader-seg-status">加载中…</div>}
+      {/* 疑似截断的半章：正文明显偏少，给用户一个手动重拉入口 */}
+      {status === 'ready' && !images.length && isShortContent(content) && (
+        <div className="reader-seg-status error">
+          <p>本章内容似乎不完整（疑似被截断）</p>
+          <div className="reader-seg-actions">
+            <button onClick={() => onRetry(chapter.id)}>重新加载</button>
+          </div>
+        </div>
+      )}
       {status === 'error' && (
         <div className="reader-seg-status error">
           <p>{seg.error || '本章加载失败'}</p>

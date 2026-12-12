@@ -4,6 +4,7 @@ import * as api from '@/services/api';
 import { loadChapters as catalogChapters } from '@/services/catalog';
 import { DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
 import { humanizeError } from '@/utils/toast';
+import { isShortContent } from '@/components/Reader/text';
 
 /** 章节流里的一章：正文按章加载，加载失败的章节停在流里显示占位卡 */
 export interface Segment {
@@ -183,11 +184,14 @@ export const useReader = create<ReaderState>((set, get) => {
     retry: (chapterId) => {
       const seg = get().segments.find((g) => g.chapter.id === chapterId);
       if (!seg) return;
+      // ready 但正文明显偏少 = 疑似服务端/网络截断的半章，同样允许重拉
       const empty = !seg.content && (seg.images?.length || 0) === 0;
-      if (seg.status !== 'error' && !(seg.status === 'ready' && empty)) return;
+      const short = seg.status === 'ready' && !empty && isShortContent(seg.content);
+      if (seg.status !== 'error' && !(seg.status === 'ready' && (empty || short))) return;
       patchSeg(chapterId, { status: 'loading', error: undefined });
       fetchChapter(chapterId, true).then(
         (d) => {
+          // 重拉后仍然偏少，保留 ready 但标记为疑似截断，供 UI 提示可再重试
           patchSeg(chapterId, { status: 'ready', ...d });
         },
         (err: Error) => {
