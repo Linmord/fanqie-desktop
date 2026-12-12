@@ -34,6 +34,23 @@ export default function AboutModal({ open, onClose }: Props) {
   const [checking, setChecking] = useState(false);
   const [info, setInfo] = useState<UpdateInfo | null>(cachedUpdate);
   const [error, setError] = useState('');
+  // 版本号以后端为准：网关二进制在构建时注入 tag 版本，前端不用跟着改
+  const [appVersion, setAppVersion] = useState(__APP_VERSION__);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .serverVersion()
+      .then((v) => {
+        if (!alive) return;
+        const ver = (v as { version?: string } | undefined)?.version;
+        if (ver && ver !== 'dev') setAppVersion(ver);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const check = useCallback(async (force = false) => {
     if (!force && cachedUpdate && Date.now() - cachedAt < CACHE_MS) {
@@ -74,7 +91,7 @@ export default function AboutModal({ open, onClose }: Props) {
         <img className="about-logo" src={logo} alt="" />
         <h2 className="about-title">番茄小说桌面版</h2>
         <p className="about-version">
-          v{__APP_VERSION__} · 开源 · MIT 协议{versionLine}
+          v{appVersion} · 开源 · MIT 协议{versionLine}
         </p>
 
         <p className="about-desc">
