@@ -124,12 +124,15 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
     setTime({ cur: 0, total: NaN });
     try {
       // 真人主播的音频和段落时间一次拿到；AI 朗读分两个接口，时间轴拿不到也能播
-      const { url, backupUrl, points } = tone.startsWith('abook:')
+      const info = tone.startsWith('abook:')
         ? await api.audioNarration(bookId, chId, tone.slice(6))
         : await Promise.all([
           api.audioPlayInfo(chId, Number(tone)),
           api.audioTimepoints(bookId, chId, Number(tone)).catch(() => [] as AudioTimepoint[]),
-        ]).then(([info, pts]) => ({ ...info, points: pts }));
+        ]).then(([i, pts]) => ({ ...i, points: pts }));
+      // 音频 CDN 会拒绝浏览器的 TLS 指纹（实测 Chromium 也连不上），统一走后端代理 /audio/…
+      const url = (info as { proxyUrl?: string }).proxyUrl || info.url;
+      const { backupUrl, points } = info;
       if (token !== tokenRef.current) return;
       pointsRef.current = points;
       const from = para > 0 ? points.find((p) => p.para !== TITLE_PARA && p.para >= para) : undefined;

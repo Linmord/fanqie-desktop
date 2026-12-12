@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+﻿/// <reference types="vite/client" />
 
 /** 后端能力，由 fanqie-server 的 WebSocket 实现（src/services/ws.ts） */
 interface NativeAPI {
@@ -14,7 +14,7 @@ interface NativeAPI {
   commentDigg(bookId: string, id: string, like: boolean, isReply: boolean, serviceId: number): Promise<void>;
   commentEmojis(): Promise<Record<string, string>>;
   audioTones(bookId: string): Promise<import('./types').AudioTone[]>;
-  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string }>;
+  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
   categories(): Promise<{ id: string; name: string; children: { id: string; name: string }[] }[]>;
