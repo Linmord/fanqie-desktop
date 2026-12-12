@@ -27,6 +27,9 @@ const clock = (s: number) => {
   return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 };
 
+/** 后端 /audio-progress 的返回：某一章某一音色准备到哪一步了 */
+type PrepProgress = { stage: string; percent: number };
+
 /** 阅读页的听书条：番茄服务端合成的 AI 朗读，按时间轴高亮正在读的段落，读完自动接下一章 */
 export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, onRevealEl, onClose }: {
   bookId: string;
@@ -50,6 +53,9 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState({ cur: 0, total: NaN });
   const [error, setError] = useState('');
+  // 后端准备音频的实时进度（下载 / 解密）。null 表示还没开始或已播上
+  const [prep, setPrep] = useState<PrepProgress | null>(null);
+  const pollRef = useRef(0);
 
   const pointsRef = useRef<AudioTimepoint[]>([]);
   // 当前高亮的段落，以及正在读的章和段
@@ -67,6 +73,34 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
   const clearHighlight = () => {
     hlRef.current?.classList.remove('reader-listening');
     hlRef.current = null;
+  };
+
+  /** 停掉进度轮询 */
+  const stopPoll = () => {
+    if (pollRef.current) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = 0;
+    }
+  };
+
+  /**
+   * 轮询后端准备进度：下载按字节、解密按样本给真实百分比。
+   * 只在「还没播上」这段时间有用，play/error 一发生就停。
+   */
+  const pollProgress = (token: number, chId: string, toneId: string) => {
+    stopPoll();
+    setPrep({ stage: 'download', percent: 0 });
+    pollRef.current = window.setInterval(async () => {
+      if (token !== tokenRef.current) { stopPoll(); return; }
+      try {
+        const r = await fetch('/audio-progress?item=' + encodeURIComponent(chId) + '&tone=' + encodeURIComponent(toneId));
+        if (!r.ok) return;
+        const p = (await r.json()) as PrepProgress;
+        if (token !== tokenRef.current) { stopPoll(); return; }
+        setPrep(p);
+        if (p.stage === 'error' || p.percent >= 100) stopPoll();
+      } catch { /* 进度拿不到不影响播放本身 */ }
+    }, 350);
   };
 
   /** 滚动模式的滚动容器；翻页模式没有它，正文按栏排在一页里 */
@@ -122,6 +156,8 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
     setChapterId(chId);
     setLoading(true);
     setError('');
+    setPrep(null);
+    stopPoll();
     setTime({ cur: 0, total: NaN });
     try {
       // 真人主播的音频和段落时间一次拿到；AI 朗读分两个接口，时间轴拿不到也能播
@@ -135,6 +171,8 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       const url = (info as { proxyUrl?: string }).proxyUrl || info.url;
       const { backupUrl, points } = info;
       if (token !== tokenRef.current) return;
+      // 真人主播（abook）走的是另一条链路，没有网关准备进度可看
+      if (!tone.startsWith('abook:')) pollProgress(token, chId, tone);
       pointsRef.current = points;
       const from = para > 0 ? points.find((p) => p.para !== TITLE_PARA && p.para >= para) : undefined;
       let backup = backupUrl;
@@ -145,6 +183,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
           backup = '';
           audio.play().catch(() => {});
         } else {
+          stopPoll();
           setLoading(false);
           setError('音频加载失败');
         }
@@ -158,6 +197,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       await audio.play();
     } catch (e) {
       if (token !== tokenRef.current) return;
+      stopPoll();
       setLoading(false);
       // 加载中点了暂停，play() 会被打断，不算出错；
       // 音源解不了（有的主地址是 MP4 封装的 MP3）交给 onerror 换备用地址，备用也失败才报错
@@ -228,7 +268,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       const p = pointsRef.current.find((t) => ms >= t.start && ms < t.end);
       if (p) handlers.current.highlight(posRef.current.chapterId, p.para);
     };
-    const onPlay = () => { setPlaying(true); setLoading(false); };
+    const onPlay = () => { stopPoll(); setPrep(null); setPlaying(true); setLoading(false); };
     const onPause = () => setPlaying(false);
     const onWait = () => setLoading(true);
     const onEnded = () => {
@@ -249,6 +289,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
 
     return () => {
       tokenRef.current++;
+      stopPoll();
       audio.pause();
       audio.removeAttribute('src');
       audio.removeEventListener('timeupdate', onTime);
@@ -293,6 +334,17 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
 
+  // 准备阶段文案：下载/解密给真实百分比，ffmpeg 兜底转码给不出数就用省略号
+  const prepLabel = (() => {
+    if (!prep) return '正在准备音频…';
+    const pct = prep.percent >= 0 ? ` ${prep.percent}%` : '…';
+    if (prep.stage === 'decrypt') return `正在解密音频${pct}`;
+    if (prep.stage === 'transcode') return '正在转码音频…';
+    if (prep.stage === 'done') return '马上开始…';
+    return `正在下载音频${pct}`;
+  })();
+  const prepValue = loading && isNaN(time.total) && prep && prep.percent >= 0 ? prep.percent / 100 : undefined;
+
   return (
     <div className="audio-bar">
       <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
@@ -309,7 +361,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
         <div className={`audio-sub${error ? ' error' : ''}`}>
           {error
             || (loading
-              ? (isNaN(time.total) ? '正在准备音频…' : '缓冲中…')
+              ? (isNaN(time.total) ? prepLabel : '缓冲中…')
               : `${clock(time.cur)} / ${clock(time.total)}`)}
         </div>
       </div>
@@ -342,7 +394,7 @@ export default function AudioBar({ bookId, bookTitle, rootRef, start, onFollow, 
       <button className="audio-btn" title="关闭听书" onClick={onClose}>
         <CloseOutlined />
       </button>
-      {loading && !error && <ProgressBar />}
+      {loading && !error && <ProgressBar value={prepValue} />}
     </div>
   );
 }

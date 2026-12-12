@@ -24,7 +24,7 @@ import { BookmarkIcon } from '@/components/Reader/BookmarkIcon';
 import SearchBar, { focusSearch } from '@/components/Reader/SearchBar';
 import SegmentView, { type CommentPara } from '@/components/Reader/SegmentView';
 import PagedView, { type PagedHandle, type PagedTarget } from '@/components/Reader/PagedView';
-import ComicView, { canTurnPages, type ComicPageItem } from '@/components/Reader/ComicView';
+import ComicView, { canTurnPages, comicSrc, type ComicPageItem } from '@/components/Reader/ComicView';
 import { useAutoRead } from '@/components/Reader/useAutoRead';
 import { useTheme, antdConfig } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
@@ -99,6 +99,45 @@ export default function Reader() {
   const comicPaged = isComic && canTurnPages(comicImages, comicInfo?.layout);
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
+
+  // 本话图片的真实加载进度：把这一话的图排队全拉一遍（并发 4），拉完一张算一张。
+  // 以前提示条只在「章节元数据还没到」时出现，图才开始下就没了；现在一直挂到最后一页。
+  const [comicPrep, setComicPrep] = useState<{ done: number; total: number } | null>(null);
+  const comicPrepRef = useRef<HTMLImageElement[]>([]);
+  useEffect(() => {
+    if (!isComic || !comicImages.length) {
+      setComicPrep(null);
+      return;
+    }
+    const srcs = comicImages.map(comicSrc);
+    let alive = true;
+    let next = 0;
+    let active = 0;
+    let done = 0;
+    comicPrepRef.current = [];
+    setComicPrep({ done: 0, total: srcs.length });
+    const finish = () => {
+      done++;
+      if (alive) setComicPrep({ done, total: srcs.length });
+    };
+    const pump = () => {
+      while (alive && active < 4 && next < srcs.length) {
+        const src = srcs[next++];
+        active++;
+        const im = new Image();
+        // 失败也算「不再等」，否则提示条永远退不掉
+        im.onload = im.onerror = () => { active--; finish(); pump(); };
+        im.src = src;
+        // 引用不能松手：图还没下完就被 GC 收走，请求会取消
+        comicPrepRef.current.push(im);
+      }
+    };
+    pump();
+    return () => {
+      alive = false;
+      comicPrepRef.current = [];
+    };
+  }, [comicImages, isComic]);
 
   /**
    * 连读条：把已就绪的几章按顺序拼成一整条。
@@ -1061,6 +1100,14 @@ export default function Reader() {
               : paged
                 ? `${pageInfo.page + 1}/${pageInfo.count} 页`
                 : `${Math.round(progress * 100)}%`}
+          </div>
+        )}
+
+        {/* 漫画逐张加载的浮条：显示真实页数进度，全部下完才收起来 */}
+        {isComic && comicPrep && comicPrep.done < comicPrep.total && (
+          <div className="comic-prep">
+            <span>正在加载本话 {comicPrep.done} / {comicPrep.total} 页</span>
+            <ProgressBar value={comicPrep.total ? comicPrep.done / comicPrep.total : undefined} />
           </div>
         )}
 
