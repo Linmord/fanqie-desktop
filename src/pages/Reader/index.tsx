@@ -847,7 +847,7 @@ export default function Reader() {
 
   const fontStack = FONTS.find((f) => f.value === settings.fontFamily)?.css || FONTS[0].css;
   // 阅读主题只作用于阅读页；antd 浮层（Aa 面板、抽屉）挂在容器内，才能拿到同一套颜色变量
-  const readerDark = settings.theme === 'night' || (settings.theme === 'auto' && appDark);
+  const readerDark = settings.theme === 'night' || settings.theme === 'ink' || (settings.theme === 'auto' && appDark);
   const showChrome = chromeVisible || settingsOpen || tocOpen || cacheOpen || preview !== null;
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];

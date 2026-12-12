@@ -84,7 +84,11 @@ export const THEMES: { value: ReaderThemeId; label: string; swatch: string }[] =
   { value: 'auto', label: '跟随应用', swatch: 'linear-gradient(135deg, #FAF9F5 50%, #262624 50%)' },
   { value: 'ivory', label: '象牙', swatch: '#FAF9F5' },
   { value: 'paper', label: '纸张', swatch: '#F0EEE6' },
+  { value: 'sepia', label: '羊皮纸', swatch: '#F4ECD8' },
+  { value: 'green', label: '护眼绿', swatch: '#CCE8CF' },
+  { value: 'mist', label: '雾蓝', swatch: '#DCE4EC' },
   { value: 'night', label: '夜间', swatch: '#262624' },
+  { value: 'ink', label: '墨黑', swatch: '#000000' },
 ];
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
