@@ -7,6 +7,8 @@ import { humanizeError } from '@/utils/toast';
 
 // 每个榜的当前批次存在本地，刷新页面时原样恢复，不再重新请求
 const BOARD_CACHE_KEY = 'fanqie.board.v2.';
+// 上次看的榜：从书详情返回首页时不要把用户甩回「推荐榜」
+const HOME_TAB_KEY = 'fanqie.home.tab';
 
 // App 榜单里带 read_count（「xx 人在读」的原始数），转成和 App 一样的口语写法
 function readCountText(n?: number): string {
@@ -52,7 +54,9 @@ function RefreshIcon() {
 export default function Home() {
   const nav = useNavigate();
   const [boards, setBoards] = useState<RankBoardMeta[]>([]);
-  const [active, setActive] = useState('recommend');
+  const [active, setActive] = useState(() => {
+    try { return localStorage.getItem(HOME_TAB_KEY) || 'recommend'; } catch { return 'recommend'; }
+  });
   // 每个榜自己的第几批：切榜不动别人的批次，切回来还是原来那批
   const [rounds, setRounds] = useState<Record<string, number>>({});
   // key = 榜名@批次，同一批只拉一次
@@ -69,6 +73,10 @@ export default function Home() {
   const key = `${active}@${round}`;
   const data = store[key];
   const error = errors[key] || '';
+
+  useEffect(() => {
+    try { localStorage.setItem(HOME_TAB_KEY, active); } catch { /* 存不了就退回默认榜 */ }
+  }, [active]);
 
   // 榜单目录 + 各榜上一次的批次，一次性从本地恢复
   useEffect(() => {

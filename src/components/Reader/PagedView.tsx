@@ -61,11 +61,14 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   const propsRef = useRef(props);
   propsRef.current = props;
 
-  // 页宽沿用 Aa 面板的“宽度”（减去原来的左右内边距）；放得下两页就并排
+  // 页宽沿用 Aa 面板的“宽度”（减去原来的左右内边距）；放得下两页就并排。
+  // 判断用「两页至少各 460px」而不是用户设定的整页宽：默认 720 时要求窗口 1470+，
+  // 常见的 1200~1400 窗口就永远单页了。低于 460 排两栏字太窄，才退回单页。
+  const MIN_SPREAD_W = 460;
   const pageW0 = settings.pageWidth - 64;
   const avail = size.w - 96;
-  const spread = avail >= pageW0 * 2 + GAP ? 2 : 1;
-  const pageW = Math.max(240, Math.min(pageW0, avail));
+  const spread = avail >= MIN_SPREAD_W * 2 + GAP ? 2 : 1;
+  const pageW = Math.max(240, Math.min(pageW0, spread === 2 ? (avail - GAP) / 2 : avail));
   const viewW = spread * pageW + (spread - 1) * GAP;
   const step = viewW + GAP;
   const viewH = Math.max(200, size.h - V_MARGIN * 2);

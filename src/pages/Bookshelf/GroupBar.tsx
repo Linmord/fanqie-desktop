@@ -3,6 +3,7 @@ import { Dropdown, Input, Modal } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useShelfGroups } from '@/stores/shelfGroups';
 import type { BookshelfItem } from '@/types';
+import { KIND_LABELS, KIND_ORDER, type ShelfKind } from './kinds';
 
 /** 「未分组」这一栏在 URL 里的值；空串是「全部」 */
 export const UNGROUPED = '_none';
@@ -46,16 +47,20 @@ interface Props {
   /** 当前选中的分组：'' 全部，UNGROUPED 未分组，其余为分组 id */
   active: string;
   onSelect: (group: string) => void;
+  /** 按类型筛选（小说 / 漫画 / 短剧），空串是全部 */
+  kind: '' | ShelfKind;
+  kindCounts: Record<ShelfKind, number>;
+  onKind: (kind: '' | ShelfKind) => void;
   ask: ReturnType<typeof useNamePrompt>[0];
 }
 
 /** 书架上方的分组栏：点选筛选，右键分组可重命名、删除 */
-export default function GroupBar({ items, active, onSelect, ask }: Props) {
+export default function GroupBar({ items, active, onSelect, kind, kindCounts, onKind, ask }: Props) {
   const { groups, books, create, rename, remove } = useShelfGroups();
   const count = (id: string) => items.filter((i) => (books[i.book.id] || UNGROUPED) === id).length;
 
-  const chip = (key: string, label: string, n: number) => (
-    <button className={`category-tab${active === key ? ' active' : ''}`} onClick={() => onSelect(key)}>
+  const chip = (key: string, label: string, n: number, on: boolean, onClick: () => void) => (
+    <button className={`category-tab${on ? ' active' : ''}`} onClick={onClick}>
       {label}
       {n > 0 && <span className="tab-count">{n}</span>}
     </button>
@@ -63,7 +68,14 @@ export default function GroupBar({ items, active, onSelect, ask }: Props) {
 
   return (
     <div className="category-tabs shelf-groups">
-      {chip('', '全部', items.length)}
+      {chip('', '全部', items.length, !active && !kind, () => onKind(''))}
+      {KIND_ORDER.map((k) => chip(
+        k,
+        KIND_LABELS[k],
+        kindCounts[k],
+        kind === k,
+        () => onKind(kind === k ? '' : k),
+      ))}
       {groups.map((g) => (
         <Dropdown
           key={g.id}
@@ -82,10 +94,10 @@ export default function GroupBar({ items, active, onSelect, ask }: Props) {
             },
           }}
         >
-          {chip(g.id, g.name, count(g.id))}
+          {chip(g.id, g.name, count(g.id), active === g.id, () => onSelect(g.id))}
         </Dropdown>
       ))}
-      {groups.length > 0 && chip(UNGROUPED, '未分组', count(UNGROUPED))}
+      {groups.length > 0 && chip(UNGROUPED, '未分组', count(UNGROUPED), active === UNGROUPED, () => onSelect(UNGROUPED))}
       <button
         className="category-tab group-add"
         onClick={() => ask('新建分组', '', async (name) => onSelect(await create(name)))}

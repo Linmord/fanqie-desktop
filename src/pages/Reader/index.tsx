@@ -103,8 +103,8 @@ export default function Reader() {
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
 
-  // 本话图片的真实加载进度：把这一话的图排队全拉一遍（并发 4），拉完一张算一张。
-  // 以前提示条只在「章节元数据还没到」时出现，图才开始下就没了；现在一直挂到最后一页。
+  // 本话图片的真实加载进度：只预拉首屏这一批（并发 4），拉完一张算一张。
+  // 整话全预载会把「预载」设置架空、也白白吃带宽，后面的页仍按原有懒加载/预载走。
   const [comicPrep, setComicPrep] = useState<{ done: number; total: number } | null>(null);
   const comicPrepRef = useRef<HTMLImageElement[]>([]);
   useEffect(() => {
@@ -112,7 +112,8 @@ export default function Reader() {
       setComicPrep(null);
       return;
     }
-    const srcs = comicImages.map(comicSrc);
+    // 首批 6 页足够铺满第一屏；其余交给 ComicView 自己的预载和懒加载
+    const srcs = comicImages.slice(0, 6).map(comicSrc);
     let alive = true;
     let next = 0;
     let active = 0;
@@ -921,7 +922,7 @@ export default function Reader() {
   const navLoading = isComic ? comicLoading : !curReady;
   const navPageLabel = navLoading
     ? (comicLoading
-      ? `正在加载本话 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
+      ? `正在加载首屏 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
       : '正在加载本章…')
     : isComic
       ? (comicPages.length ? `第 ${comicIndex + 1} / ${comicPages.length} 页` : '暂无页面')
@@ -1169,7 +1170,7 @@ export default function Reader() {
                 navSliderPick(v);
               }}
             />
-            <span className={`reader-nav-page${navLoading ? ' loading' : ''}`}>{navPageLabel}</span>
+            <span className={`reader-nav-page${navLoading ? ' busy' : ''}`}>{navPageLabel}</span>
             {navLoading && (
               <ProgressBar
                 className="reader-nav-progress"

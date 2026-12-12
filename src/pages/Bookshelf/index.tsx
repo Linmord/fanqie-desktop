@@ -10,6 +10,8 @@ import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
 import type { BookshelfItem, OfflineItem } from '@/types';
 import GroupBar, { UNGROUPED, useNamePrompt } from './GroupBar';
+import KindBar from './KindBar';
+import { bookKind, countKinds, offlineKind, parseKind } from './kinds';
 
 type Tab = 'shelf' | 'history' | 'offline';
 
@@ -66,8 +68,6 @@ export default function Bookshelf() {
   // 选项卡放在 URL 里，刷新和分享都能停在同一个位置
   const rawTab = params.get('tab');
   const tab: Tab = rawTab === 'history' ? 'history' : rawTab === 'offline' ? 'offline' : 'shelf';
-  const setTab = (next: Tab) =>
-    setParams(next === 'shelf' ? {} : { tab: next }, { replace: true });
 
   const [hist, setHist] = useState<BookshelfItem[]>([]);
   const [histLoading, setHistLoading] = useState(false);
@@ -100,8 +100,29 @@ export default function Bookshelf() {
   // 选中的分组也放在 URL 里；分组被删了就回到「全部」
   const groupParam = params.get('group') ?? '';
   const group = groupParam === UNGROUPED || shelfGroups.groups.some((g) => g.id === groupParam) ? groupParam : '';
-  const setGroup = (next: string) => setParams(next ? { group: next } : {}, { replace: true });
-  const shown = group ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group) : items;
+  const kind = parseKind(params.get('type'));
+  // 选项卡 / 分组 / 分类都写在 URL 里，互相切换时只保留一个筛选条件
+  const applyParams = (nextTab: Tab, nextGroup: string, nextKind: string) => {
+    const obj: Record<string, string> = {};
+    if (nextTab !== 'shelf') obj.tab = nextTab;
+    if (nextGroup) obj.group = nextGroup;
+    if (nextKind) obj.type = nextKind;
+    setParams(obj, { replace: true });
+  };
+  const setTab = (next: Tab) => applyParams(next, group, kind);
+  const setGroup = (next: string) => applyParams(tab, next, '');
+  const setKind = (next: string) => applyParams(tab, '', next);
+  const shown = kind
+    ? items.filter((i) => bookKind(i.book) === kind)
+    : group
+      ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group)
+      : items;
+  const shelfKindCounts = countKinds(items, (i) => bookKind(i.book));
+  const histKindCounts = countKinds(hist, (i) => bookKind(i.book));
+  const offlineKindCounts = countKinds(offlineItems, offlineKind);
+  // 分类筛选后的列表：标题上的总数仍按全量算，只有卡片按分类过滤
+  const histShown = kind ? hist.filter((i) => bookKind(i.book) === kind) : hist;
+  const offlineShown = kind ? offlineItems.filter((i) => offlineKind(i) === kind) : offlineItems;
 
   // 书籍卡片的右键菜单：移到分组、移出书架
   const cardMenu = (bookId: string): MenuProps => {
@@ -368,6 +389,7 @@ export default function Bookshelf() {
           </span>
         </div>
         {tabs}
+        <KindBar counts={offlineKindCounts} total={offlineItems.length} active={kind} onSelect={setKind} />
         {!api.canOffline ? (
           <div className="empty-state">
             <p>当前客户端不支持离线下载</p>
@@ -378,9 +400,13 @@ export default function Bookshelf() {
             <p>{offlineLoaded ? '还没有离线书籍' : '正在读取本地缓存…'}</p>
             <p>在书籍详情页点「离线下载」，整本正文会存到本地，断网也能读</p>
           </div>
+        ) : offlineShown.length === 0 ? (
+          <div className="empty-state">
+            <p>这个分类还没有离线书籍</p>
+          </div>
         ) : (
           <div className="book-grid">
-            {offlineItems.map((it) => (
+            {offlineShown.map((it) => (
               <div
                 key={it.bookId}
                 className="book-card bookshelf-card offline-card"
@@ -436,6 +462,7 @@ export default function Bookshelf() {
       <div>
         {historyHeader}
         {tabs}
+        <KindBar counts={histKindCounts} total={hist.length} active={kind} onSelect={setKind} />
         {histErr && <div className="login-hint error">{histErr}</div>}
         {!user ? (
           <div className="empty-state">
@@ -452,9 +479,13 @@ export default function Bookshelf() {
             <p>还没有阅读记录</p>
             <p>在番茄小说或本客户端里打开过的书都会出现在这里，包括没加入书架、只点开过封面的</p>
           </div>
+        ) : histShown.length === 0 ? (
+          <div className="empty-state">
+            <p>这个分类还没有阅读记录</p>
+          </div>
         ) : (
           <div className="book-grid">
-            {hist.map((item) => (
+            {histShown.map((item) => (
               <div
                 key={item.book.id}
                 className="book-card bookshelf-card"
@@ -502,7 +533,17 @@ export default function Bookshelf() {
     <div>
       {shelfHeader}
       {tabs}
-      {!loading && items.length > 0 && <GroupBar items={items} active={group} onSelect={setGroup} ask={askName} />}
+      {!loading && items.length > 0 && (
+        <GroupBar
+          items={items}
+          active={group}
+          onSelect={setGroup}
+          kind={kind}
+          kindCounts={shelfKindCounts}
+          onKind={setKind}
+          ask={askName}
+        />
+      )}
       {nameModal}
       {items.length === 0 ? (
         <div className="empty-state">
@@ -511,8 +552,8 @@ export default function Bookshelf() {
         </div>
       ) : shown.length === 0 ? (
         <div className="empty-state">
-          <p>{group === UNGROUPED ? '书都已经分好组了' : '这个分组还没有书'}</p>
-          <p>在「全部」里右键一本书，选「移到分组」</p>
+          <p>{kind ? '这个分类还没有书' : group === UNGROUPED ? '书都已经分好组了' : '这个分组还没有书'}</p>
+          {!kind && <p>在「全部」里右键一本书，选「移到分组」</p>}
         </div>
       ) : (
         <div className="book-grid">

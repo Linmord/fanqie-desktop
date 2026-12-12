@@ -503,7 +503,7 @@ body {
   white-space: nowrap;
 }
 
-.reader-nav-page.loading {
+.reader-nav-page.busy {
   color: var(--accent);
 }
 
@@ -2717,9 +2717,8 @@ body {
   font-size: 13px;
 }
 
-/* 按住拖动滚动时的光标与选区抑制 */
+/* 按住拖动滚动时抑制文本选区（光标保持主题默认，不换成抓取手型） */
 .drag-scroll {
-  cursor: grabbing !important;
   user-select: none;
 }
 
