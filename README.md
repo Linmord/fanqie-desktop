@@ -3,7 +3,7 @@
 Go + React + TypeScript + Webview_go
 
 <p align="center">
-  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页">
+  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页：推荐、漫画、短剧、完本、番茄、黑马、热搜、听书、巅峰九个榜，换一批随时刷">
 </p>
 
 <p align="center">
@@ -14,9 +14,10 @@ Go + React + TypeScript + Webview_go
 
 ## 功能
 
-- **发现 / 搜索**：App 侧真实榜单（推荐 / 完本 / 番茄 / 黑马 / 热搜 / 听书 / 巅峰…），换一批随时刷
-- **书架 / 历史**：云书架同步；「历史」能拉到全部阅读记录，包括只点开过封面没读正文的书
-- **阅读器**：连续章节、双页翻页、书签、章内搜索、四种主题、字号行距可调；自动阅读（滚动和翻页两种模式都支持，停留时长可调，手动一碰就暂停）
+- **发现 / 搜索**：App 侧真实榜单（推荐 / 漫画 / 短剧 / 完本 / 番茄 / 黑马 / 热搜 / 听书 / 巅峰），换一批随时刷
+- **短剧**：书城短剧推荐、播放页，本地转码，不依赖外部播放器
+- **书架 / 历史**：云书架同步；「历史」能拉到全部阅读记录，包括只点开过封面没读正文的书；书架支持分组（分组栏筛选、右键书籍移到分组、右键分组重命名或删除）
+- **阅读器**：连续章节、双页翻页、书签、章内搜索、四种主题（跟随应用 / 象牙 / 纸张 / 羊皮纸 / 护眼绿 / 雾蓝 / 夜间 / 墨黑）、字号行距可调，可导入自己的 ttf/otf 字体；自动阅读（滚动和翻页两种模式都支持，停留时长可调，手动一碰就暂停）；正文疑似截断时给提示与「重新加载」
 - **漫画**：图片流阅读，上下滚动 / 日漫 / 普通三种翻页，跨章连读（翻到章末继续滑就接下一话），自动阅读（底部导航开关 + 设置里调速度、预载张数），离线逐图下载；书架、历史、离线里的漫画封面带「漫」字角标
 - **听书**：官方音频 + AI 朗读，0.75–3 倍速，支持媒体键
 - **段评**：段末评论数、楼中楼、点赞发评
@@ -34,7 +35,7 @@ npm install && npm run dev            # Vite 跑在 5173
 
 ## 数据存储与应用说明
 
-**数据存放**：书架、阅读进度、书签、阅读设置都是本地 JSON，默认在系统配置目录——Windows `%APPDATA%\fanqie-go\data`、macOS `~/Library/Application Support/fanqie-go/data`、Linux `~/.config/fanqie-go/data`；离线下载的正文放在同目录的 `chapters/` 里。启动时加 `-data-dir ./data` 就是绿色版，整个目录可以随身带。
+**数据存放**：书架、阅读进度、书签、阅读设置、书架分组（`shelf_groups.json`）都是本地 JSON，默认在系统配置目录——Windows `%APPDATA%\fanqie-go\data`、macOS `~/Library/Application Support/fanqie-go/data`、Linux `~/.config/fanqie-go/data`；离线下载的正文放在同目录的 `chapters/` 里，导入的字体在 `fonts/`（清单 `fonts.json`）。启动时加 `-data-dir ./data` 就是绿色版，整个目录可以随身带。
 
 **账号**：扫码登录后令牌只写在本机 `data/account.json`，点「退出登录」即删除；不上传任何服务器，除了番茄自己的接口。
 
@@ -47,5 +48,7 @@ npm install && npm run dev            # Vite 跑在 5173
 [MoYiC6/fanqie-desktop](https://github.com/MoYiC6/fanqie-desktop) ·
 [Jees996/fanqie-novel-downloader](https://github.com/Jees996/fanqie-novel-downloader) ·
 [naiyQAQ/fanqie-assistant](https://github.com/naiyQAQ/fanqie-assistant)
+
+这一版从上游合入的部分：新版请求签名 x-gorgon / x-helios / x-medusa（[#16](https://github.com/MoYiC6/fanqie-desktop/pull/16)）、单章正文接口与诊断日志（[#15](https://github.com/MoYiC6/fanqie-desktop/pull/15)）、四种阅读主题（[#14](https://github.com/MoYiC6/fanqie-desktop/pull/14)）、书架分组与导入字体（[#9](https://github.com/MoYiC6/fanqie-desktop/pull/9)）。
 
 [MIT](./LICENSE)
