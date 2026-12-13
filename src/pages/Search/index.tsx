@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useMemo, useState, useCallback, useEffect } from 'react';
 import BookCard from '@/components/BookCard';
 import InlineLoading from '@/components/InlineLoading';
 import * as api from '@/services/api';
@@ -53,6 +53,23 @@ export default function Search() {
     writeCache(q, res.books);
   }, [query]);
 
+  // 按类型分组：短剧 / 漫画 / 书籍（听书提示挂在书籍卡片上）
+  const groups = useMemo(() => {
+    const drama: Book[] = [];
+    const comic: Book[] = [];
+    const plain: Book[] = [];
+    for (const b of books) {
+      if (b.drama) drama.push(b);
+      else if (b.comic) comic.push(b);
+      else plain.push(b);
+    }
+    return [
+      { key: 'drama', label: '短剧', items: drama },
+      { key: 'comic', label: '漫画', items: comic },
+      { key: 'book', label: '书籍', items: plain },
+    ].filter((g) => g.items.length > 0);
+  }, [books]);
+
   return (
     <div>
       <h1 className="page-title">搜索</h1>
@@ -71,12 +88,17 @@ export default function Search() {
         <div className="loading">
           <InlineLoading text="正在搜索…" />
         </div>
-      ) : books.length > 0 ? (
-        <div className="book-grid">
-          {books.map((book) => (
-            <BookCard key={book.id} book={book} />
-          ))}
-        </div>
+      ) : groups.length > 0 ? (
+        groups.map((g) => (
+          <section key={g.key} className="search-group">
+            <h2 className="search-group-title">{g.label}</h2>
+            <div className="book-grid">
+              {g.items.map((book) => (
+                <BookCard key={book.id} book={book} />
+              ))}
+            </div>
+          </section>
+        ))
       ) : searched ? (
         <div className="empty-state">
           <p>未找到相关书籍</p>

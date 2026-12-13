@@ -83,6 +83,21 @@ interface NativeAPI {
   toggleFullScreen(): Promise<void>;
   /** 返回取消监听的函数 */
   onFullScreenChange(cb: (fullScreen: boolean) => void): () => void;
+
+  /** 应用相关路径（数据目录、各缓存子目录），设置页展示用 */
+  appPaths?(): Promise<import('./types').AppPaths>;
+  /** 各缓存子目录占用（文件数 + 字节数），设置页展示用 */
+  cacheStats?(): Promise<import('./types').CacheStat[]>;
+  /** 清理某个缓存子目录；kind: chapters/images/offline/audio/drama/fonts */
+  clearCache?(kind: string): Promise<{ removed: number; bytes: number }>;
+  /** 迁移数据目录到新路径（复制缓存树后切换根目录） */
+  setDataDir?(dir: string): Promise<{ moved: number; root: string }>;
+  /** 设置外部组件（ffmpeg）路径 */
+  setFFmpeg?(path: string): Promise<{ ok: boolean }>;
+  /** 读取外部组件路径配置（ffmpeg / ffprobe） */
+  getExternal?(): Promise<Record<string, string>>;
+  /** 某集的弹幕列表（网关侧当前为占位：返回空列表） */
+  dramaDanmaku?(videoId: string): Promise<{ items: unknown[] }>;
 }
 
 /** package.json 里的版本号，由 vite.config.ts 注入 */

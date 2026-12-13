@@ -338,3 +338,25 @@ export interface OfflineItem {
   /** 封面地址，离线页拿它显示真封面 */
   cover?: string;
 }
+
+/** 应用相关路径（数据目录、各缓存子目录） */
+export interface AppPaths {
+  root: string;
+  data: string;
+  chapters: string;
+  images: string;
+  offline: string;
+  audio: string;
+  drama: string;
+  fonts: string;
+  log: string;
+  configFile: string;
+}
+
+/** 一个缓存子目录的占用情况 */
+export interface CacheStat {
+  name: string;
+  dir: string;
+  files: number;
+  bytes: number;
+}

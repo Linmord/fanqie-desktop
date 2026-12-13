@@ -171,3 +171,16 @@ export const toggleFullScreen = api.toggleFullScreen.bind(api);
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
+
+// 设置页：应用路径 / 缓存占用 / 清理 / 数据目录迁移 / 外部组件 / 弹幕（旧服务端没有时保持可选）
+export const appPaths = () => api.appPaths?.() ?? Promise.reject(new Error('当前客户端不支持应用路径'));
+export const cacheStats = () => api.cacheStats?.() ?? Promise.resolve([]);
+export const clearCache = (kind: string) =>
+  api.clearCache ? api.clearCache(kind) : Promise.reject(new Error('当前客户端不支持清理缓存'));
+export const setDataDir = (dir: string) =>
+  api.setDataDir ? api.setDataDir(dir) : Promise.reject(new Error('当前客户端不支持迁移数据目录'));
+export const setFFmpeg = (path: string) =>
+  api.setFFmpeg ? api.setFFmpeg(path) : Promise.reject(new Error('当前客户端不支持设置外部组件'));
+export const getExternal = () => api.getExternal?.() ?? Promise.resolve({});
+export const dramaDanmaku = (videoId: string) =>
+  api.dramaDanmaku ? api.dramaDanmaku(videoId) : Promise.resolve({ items: [] });

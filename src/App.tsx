@@ -6,6 +6,7 @@ import Bookshelf from './pages/Bookshelf';
 import BookDetail from './pages/BookDetail';
 import Reader from './pages/Reader';
 import Drama from './pages/Drama';
+import Settings from './pages/Settings';
 import LoginModal from './components/LoginModal';
 import MiniPlayer from './components/MiniPlayer';
 
@@ -22,6 +23,7 @@ export default function App() {
           {/* 历史已并入书架页，老链接与书签重定向过去 */}
           <Route path="/history" element={<Navigate to="/bookshelf?tab=history" replace />} />
           <Route path="/book/:id" element={<BookDetail />} />
+          <Route path="/settings" element={<Settings />} />
           {/* 短剧播放页：地址来自首页「短剧」tab 的卡片 */}
           <Route path="/drama/:seriesId" element={<Drama />} />
         </Route>

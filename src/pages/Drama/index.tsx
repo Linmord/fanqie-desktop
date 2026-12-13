@@ -5,6 +5,8 @@ import InlineLoading from '@/components/InlineLoading';
 import type { DramaPlay } from '@/types';
 import { humanizeError } from '@/utils/toast';
 
+const WIDE = 860;
+
 // 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
 const PROGRESS_KEY = 'fanqie.drama.';
 
@@ -126,20 +128,24 @@ export default function Drama() {
 
   const sub = data
     ? [data.rightText || (data.episodeCount ? '共 ' + data.episodeCount + ' 集' : ''), data.status, '第 ' + data.index + ' 集']
-        .filter(Boolean)
-        .join(' · ')
+      .filter(Boolean)
+      .join(' · ')
     : '';
+  const narrow = typeof window !== 'undefined' && window.innerWidth < WIDE;
 
   return (
     <div className="drama-page">
       <header className="drama-head">
-        <button className="drama-back" onClick={() => nav(-1)} aria-label="返回">
-          ←
-        </button>
+        <div className="drama-head-left">
+          <button className="drama-back" onClick={() => nav(-1)} aria-label="返回">
+            ←
+          </button>
+        </div>
         <div className="drama-head-text">
           <h1 className="drama-title">{data?.title || '短剧'}</h1>
           <p className="drama-sub">{sub || '\u00a0'}</p>
         </div>
+        <div className="drama-head-right" />
       </header>
 
       {loading ? (
@@ -157,7 +163,7 @@ export default function Drama() {
               key={data.videoId}
               ref={videoRef}
               src={useBackup && data.backupUrl ? data.backupUrl : data.playUrl}
-              controls
+              controls={false}
               autoPlay
               playsInline
               onLoadedMetadata={() => {
@@ -175,6 +181,11 @@ export default function Drama() {
                 }
                 setVideoError('这一集放不出来，可能是转码失败，过会儿再试');
               }}
+            />
+            <DramaControls
+              videoRef={videoRef}
+              data={data}
+              onSwitch={(videoId) => playEpisode(videoId)}
             />
             {(switching || preparing) && (
               <div className="drama-player-mask">

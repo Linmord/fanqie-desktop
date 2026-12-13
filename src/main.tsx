@@ -9,6 +9,9 @@ import { useReader } from './stores/reader';
 import { readerAntdTheme, readerThemeVars } from './components/Reader/readerTheme';
 import { bindMessage } from './utils/toast';
 import './styles/index.css';
+import './styles/settings.css';
+import './styles/badges.css';
+import './styles/drama.css';
 
 // antd 静态方法（message.xxx）拿不到 ConfigProvider 的 token，深色主题下是白条。
 // 用 App 组件拿到内部实例再绑出去，非组件代码也能发跟随主题的提示。

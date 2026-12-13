@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfigProvider, Popover } from 'antd';
 import {
-  CaretRightFilled, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
+  CaretRightFilled, ClockCircleOutlined, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
   SoundOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
@@ -80,7 +80,14 @@ export default function MiniPlayer() {
   const {
     open, bookId, bookTitle, chapterId, chapterTitle, chapters, currentText, currentTexts,
     playing, loading, time, error, tones, toneKey, changeTone, rate, changeRate, toggle, step, close,
+    sleepTimer,
   } = useAudio();
+  const [sleepOpen, setSleepOpen] = useState(false);
+
+  const sleepLabel = (() => {
+    if (!sleepTimer) return '定时';
+    return sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`;
+  })();
 
   const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
     .flatMap(([kind]) => tones.filter((t) => t.kind === kind).map((t) => ({ key: t.key, label: t.title })));
@@ -327,6 +334,51 @@ export default function MiniPlayer() {
         <button className="audio-btn" title="关闭听书" onClick={close}>
           <CloseOutlined />
         </button>
+        <Popover
+          open={sleepOpen}
+          onOpenChange={setSleepOpen}
+          trigger="click"
+          placement="topRight"
+          overlayInnerStyle={popupStyle}
+          content={(
+            <div className="audio-sleep">
+              <button
+                className={!sleepTimer ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer(null); setSleepOpen(false); }}
+              >
+                关闭
+              </button>
+              <button
+                className={sleepTimer?.mode === 'chapters' ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 3 }); setSleepOpen(false); }}
+              >
+                3 章后
+              </button>
+              <button
+                className={sleepTimer?.mode === 'minutes' ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 30 }); setSleepOpen(false); }}
+              >
+                30 分钟后
+              </button>
+              <div className="audio-sleep-custom">
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 }); setSleepOpen(false); }}>1 章</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 }); setSleepOpen(false); }}>5 章</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 }); setSleepOpen(false); }}>10 章</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 }); setSleepOpen(false); }}>20 章</button>
+              </div>
+              <div className="audio-sleep-custom">
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 }); setSleepOpen(false); }}>10 分</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 }); setSleepOpen(false); }}>60 分</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 }); setSleepOpen(false); }}>90 分</button>
+                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 }); setSleepOpen(false); }}>120 分</button>
+              </div>
+            </div>
+          )}
+        >
+          <button className="mini-icon-btn" title="定时关闭" onClick={() => setSleepOpen((v) => !v)}>
+            <ClockCircleOutlined />
+          </button>
+        </Popover>
       </div>
     </div>
     </div>

@@ -50,6 +50,8 @@ interface AudioState {
   time: { cur: number; total: number };
   error: string;
   prep: PrepProgress | null;
+  /** 定时关闭：null=未设定；{ mode:'chapters', n } 按章节数关闭；{ mode:'minutes', m } 按分钟数关闭 */
+  sleepTimer: { mode: 'chapters' | 'minutes'; n: number } | null;
 
   start: (args: StartArgs) => Promise<void>;
   close: () => void;
@@ -61,6 +63,10 @@ interface AudioState {
   seekPara: (chapterId: string, para: number) => void;
   /** 按播放时间（秒）跳进度；时间轴未就绪时回退到当前段落 */
   seek: (sec: number) => void;
+  /** 设定定时关闭；传 null 取消 */
+  setSleepTimer: (t: { mode: 'chapters' | 'minutes'; n: number } | null) => void;
+  /** 暂停播放（定时关闭等场景用，不切换播放态） */
+  pause: () => void;
 }
 
 /** 全局唯一的 audio 元素：Reader 卸载了也不销毁 */
@@ -210,6 +216,7 @@ export const useAudio = create<AudioState>((set, get) => {
     time: { cur: 0, total: NaN },
     error: '',
     prep: null,
+    sleepTimer: null,
 
     start: async ({ bookId, bookTitle, chapterId, para }) => {
       const chapters = useReader.getState().chapters;
@@ -300,6 +307,9 @@ export const useAudio = create<AudioState>((set, get) => {
       keep(RATE_KEY, v);
       el.playbackRate = v;
     },
+    pause: () => el.pause(),
+    // 实际启动/取消定时器（模块级函数见文件末尾）
+    setSleepTimer: (t) => applySleepTimer(t),
 
     seekPara: (chapterId, para) => {
       const st = get();
@@ -432,3 +442,56 @@ useAudio.subscribe((s) => {
     ms.metadata = new MediaMetadata({ title: s.chapterTitle, artist: s.bookTitle, album: s.bookTitle });
   } catch { /* 没有 MediaMetadata 就算了 */ }
 });
+
+// ---- 定时关闭 ----
+// 章节模式：从设定那一刻起，每进入新一章计 1 章，到 N 章后暂停；
+// 分钟模式：从设定那一刻起计时 N 分钟后暂停。
+// 定时器独立于章节/音色/倍速切换（切章不重置），只由 setSleepTimer 显式重设或取消。
+let sleepTimerId = 0;
+let sleepChaptersPlayed = 0;
+let sleepStartMs = 0;
+
+const clearSleepTimer = () => {
+  if (sleepTimerId) {
+    window.clearInterval(sleepTimerId);
+    sleepTimerId = 0;
+  }
+};
+
+const pauseAndNotify = () => {
+  clearSleepTimer();
+  el.pause();
+  useAudio.setState({ sleepTimer: null, playing: false });
+  toastOk('已按计划暂停播放');
+};
+
+const onSleepChapter = () => {
+  const st = useAudio.getState();
+  if (!st.sleepTimer || st.sleepTimer.mode !== 'chapters') return;
+  sleepChaptersPlayed += 1;
+  if (sleepChaptersPlayed >= st.sleepTimer.n) pauseAndNotify();
+};
+
+useAudio.subscribe((s, prev) => {
+  if (s.open && prev.open && s.chapterId !== prev.chapterId) onSleepChapter();
+});
+
+/** 公开入口：设置页/播放栏的 Popover 调它来设定或取消定时。 */
+export const applySleepTimer = (t: { mode: 'chapters' | 'minutes'; n: number } | null) => {
+  clearSleepTimer();
+  useAudio.setState({ sleepTimer: t });
+  if (!t) return;
+  sleepChaptersPlayed = 0;
+  sleepStartMs = Date.now();
+  if (t.mode === 'minutes') {
+    const ms = Math.max(1, t.n) * 60 * 1000;
+    sleepTimerId = window.setInterval(() => {
+      const st = useAudio.getState();
+      if (!st.open || !st.sleepTimer) {
+        clearSleepTimer();
+        return;
+      }
+      if (Date.now() - sleepStartMs >= ms) pauseAndNotify();
+    }, 1000);
+  }
+};

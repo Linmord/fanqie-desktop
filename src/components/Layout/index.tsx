@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { Avatar, Dropdown, Tooltip, type MenuProps } from 'antd';
 import {
   HomeOutlined,
@@ -10,6 +10,7 @@ import {
   SunOutlined,
   MoonOutlined,
   GithubOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
@@ -131,6 +132,11 @@ export default function Layout() {
           <Tooltip title="开源与关于" placement="top">
             <button className="appearance-btn" onClick={() => setAboutOpen(true)}>
               <GithubOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title="设置" placement="top">
+            <button className="appearance-btn" onClick={() => nav('/settings')}>
+              <SettingOutlined />
             </button>
           </Tooltip>
         </div>

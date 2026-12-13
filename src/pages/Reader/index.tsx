@@ -101,7 +101,7 @@ export default function Reader() {
 
   // ---- 漫画 ----
   // 判定：详情页给的 comic 最准，正文里出现图片也能兜住（老服务端没有 comic 字段）
-  const [comicInfo, setComicInfo] = useState<{ comic: boolean; layout?: 'all' | 'vertical' } | null>(null);
+  const [comicInfo, setComicInfo] = useState<{ comic: boolean; layout?: 'all' | 'vertical'; dramaSeriesId?: string } | null>(null);
   const curSeg = segments.find((g) => g.chapter.id === currentId);
   const comicImages = curSeg?.images || [];
   const isComic = !!comicInfo?.comic || comicImages.length > 0;
@@ -221,7 +221,7 @@ export default function Reader() {
     if (!bookId) return;
     let alive = true;
     api.bookDetail(bookId).then((d) => {
-      if (alive && d) setComicInfo({ comic: !!d.comic, layout: d.comicLayout });
+      if (alive && d) setComicInfo({ comic: !!d.comic, layout: d.comicLayout, dramaSeriesId: d.seriesId });
     }).catch(() => { /* 取不到就只靠正文里的图片判断 */ });
     return () => { alive = false; };
   }, [bookId]);
@@ -1458,7 +1458,31 @@ export default function Reader() {
         )}
 
         <ZoomHint value={zoomHint} />
-        {bookId && listening && <AudioBar hidden={!showChrome} />}
+        {bookId && listening && <AudioBar hidden={!showChrome} bookId={bookId} title={bookTitle} />}
+
+        {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现） */}
+        {!isComic && bookId && (
+          <div className="reader-fab-group">
+            <button
+              className={`reader-fab listen${listening ? ' active' : ''}`}
+              title={listening ? '关闭听书' : '开始听书'}
+              onClick={() => (listening ? useAudio.getState().close() : startListen())}
+            >
+              <PlayCircleOutlined />
+              <span>听</span>
+            </button>
+            {!!dramaSeriesId && (
+              <button
+                className="reader-fab drama"
+                title="观看短剧改编"
+                onClick={() => nav(`/drama/${dramaSeriesId}`)}
+              >
+                <VideoCameraOutlined />
+                <span>剧</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <TocDrawer
           open={tocOpen}
@@ -1482,6 +1506,8 @@ export default function Reader() {
           onRemoveBookmark={removeBookmark}
           topInset={isMac && !fullScreen}
           cachedIds={cachedIds}
+          comicMode={isComic ? comicMode : undefined}
+          onComicModeChange={(m) => useReader.getState().updateSettings({ comicMode: m })}
         />
 
         {api.canOffline && bookId && (

@@ -4,7 +4,7 @@
  * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
  * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
  */
-import type { UpdateInfo,
+import type { AppPaths, CacheStat, UpdateInfo,
   Appearance,
   AudioNarration,
   AudioTimepoint,

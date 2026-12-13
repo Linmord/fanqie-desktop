@@ -1,0 +1,58 @@
+/* 搜索卡角标：剧 / 漫 / 听书提示 */
+.book-badges {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  gap: 4px;
+  z-index: 1;
+}
+
+.book-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .28);
+}
+
+.book-badge.drama {
+  background: #7c5cff;
+}
+
+.book-badge.listen {
+  min-width: 0;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  white-space: nowrap;
+  background: rgba(0, 0, 0, .45);
+  color: #fff;
+}
+.book-badge.drama {
+  background: #7c5cff;
+}
+
+/* 搜索分组标题 */
+.search-group {
+  margin-top: 24px;
+}
+
+.search-group-title {
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 12px;
+  color: var(--text-primary);
+}
