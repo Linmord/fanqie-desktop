@@ -3134,6 +3134,9 @@ body {
 .mini-preview {
   padding: 8px 12px 9px;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -3163,24 +3166,54 @@ body {
 .mini-preview-text {
   display: -webkit-box;
   overflow: hidden;
+  flex: 1;
   min-height: calc(1.55em * 2);
   color: var(--text-primary);
   font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 6;
 }
 
-@keyframes mini-preview-in {
+@keyframes mini-text-in {
   from {
-    opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(100%);
   }
   to {
-    opacity: 1;
     transform: translateY(0);
   }
+}
+
+.mini-preview-text {
+  animation: mini-text-in 0.28s ease-out;
+}
+
+.mini-preview:hover .mini-preview-text,
+.mini-preview.resizing .mini-preview-text {
+  animation: none;
+}
+
+.mini-resize {
+  display: block;
+  align-self: center;
+  flex: none;
+  width: 42px;
+  height: 10px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--border);
+  opacity: 0.55;
+  touch-action: none;
+  cursor: ns-resize;
+}
+
+.mini-resize:hover {
+  opacity: 1;
+}
+
+.mini-dock.resizing .mini-preview {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
 }
 
 .mini-player {
@@ -3268,11 +3301,12 @@ body {
 
 .mini-progress {
   grid-area: bar;
-  height: 2px;
+  height: 10px;
   margin-top: 3px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
   border-radius: 2px;
-  overflow: hidden;
+  cursor: pointer;
+  transition: background 0.15s ease;
 }
 
 .mini-progress i {
@@ -3280,6 +3314,10 @@ body {
   height: 100%;
   background: var(--accent);
   transition: width 0.25s linear;
+}
+
+.mini-progress:hover {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .mini-actions {

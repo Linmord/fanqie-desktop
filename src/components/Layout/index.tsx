@@ -16,7 +16,7 @@ import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
 import { useReader } from '@/stores/reader';
 import { THEMES } from '@/components/Reader/options';
-import type { Appearance, ReaderThemeId } from '@/types';
+import type { ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
 
 const appearanceIcon = {
@@ -24,8 +24,6 @@ const appearanceIcon = {
   light: <SunOutlined />,
   dark: <MoonOutlined />,
 };
-
-const appearances: Appearance[] = ['system', 'light', 'dark'];
 
 const navItems = [
   { to: '/', icon: <HomeOutlined />, label: '发现' },
@@ -36,23 +34,14 @@ const navItems = [
 
 export default function Layout() {
   const { user, ready, init, openLogin, logout } = useAccount();
-  const { appearance, setAppearance } = useTheme();
+  const { appearance } = useTheme();
   const readerTheme = useReader((s) => s.settings.theme);
   const [aboutOpen, setAboutOpen] = useState(false);
 
   const appearanceMenu: MenuProps = {
     selectable: true,
-    selectedKeys: [`appearance:${appearance}`, `theme:${readerTheme}`],
+    selectedKeys: [`theme:${readerTheme}`],
     items: [
-      {
-        type: 'group',
-        label: '外观',
-        children: appearances.map((value) => ({
-          key: `appearance:${value}`,
-          icon: appearanceIcon[value],
-          label: appearanceLabel[value],
-        })),
-      },
       {
         type: 'group',
         label: '主题色',
@@ -77,9 +66,7 @@ export default function Layout() {
       },
     ],
     onClick: ({ key }) => {
-      if (key.startsWith('appearance:')) {
-        void setAppearance(key.slice('appearance:'.length) as Appearance);
-      } else if (key.startsWith('theme:')) {
+      if (key.startsWith('theme:')) {
         void useReader.getState().updateSettings({
           theme: key.slice('theme:'.length) as ReaderThemeId,
         });

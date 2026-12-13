@@ -894,6 +894,11 @@ export default function Reader() {
     const seg = useReader.getState().segments.find((g) => g.chapter.id === chapterId);
     const idx = Math.max(0, seg?.paraIdx[para] ?? 0);
     const audio = useAudio.getState();
+    // 已在听另一本书时双击段落：切换到这本书并从该段开始
+    if (audio.open && audio.bookId !== bookId) {
+      void audio.start({ bookId, bookTitle, chapterId, para: idx });
+      return;
+    }
     if (audio.open && audio.bookId === bookId) audio.seekPara(chapterId, idx);
     else void audio.start({ bookId, bookTitle, chapterId, para: idx });
   }, [bookId, bookTitle]);

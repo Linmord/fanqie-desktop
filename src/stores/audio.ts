@@ -57,6 +57,8 @@ interface AudioState {
   changeRate: (v: number) => void;
   /** 从正文某段开始/跳转；chapterId 不同就换章 */
   seekPara: (chapterId: string, para: number) => void;
+  /** 按播放时间（秒）跳进度；时间轴未就绪时回退到当前段落 */
+  seek: (sec: number) => void;
 }
 
 /** 全局唯一的 audio 元素：Reader 卸载了也不销毁 */
@@ -215,6 +217,8 @@ export const useAudio = create<AudioState>((set, get) => {
 
     start: async ({ bookId, bookTitle, chapterId, para }) => {
       const chapters = useReader.getState().chapters;
+      // 已经在听另一本书时切过来：音色列表要按新书重新拉，不能沿用旧书的 key
+      const freshBook = get().open && get().bookId !== bookId;
       set({
         open: true,
         bookId,
@@ -224,8 +228,8 @@ export const useAudio = create<AudioState>((set, get) => {
         chapterTitle: chapters.find((c) => c.id === chapterId)?.title || '',
         para,
         currentText: '',
-        tones: [],
-        toneKey: '',
+        tones: freshBook ? [] : get().tones,
+        toneKey: freshBook ? '' : get().toneKey,
         error: '',
       });
       try {
@@ -312,6 +316,19 @@ export const useAudio = create<AudioState>((set, get) => {
       set({ para });
       if (p) el.currentTime = p.start / 1000;
       else playChapter(chapterId, para, st.toneKey);
+    },
+
+    /** 按时间秒跳进度；时间轴未就绪时回退到段落 */
+    seek: (sec: number) => {
+      const st = get();
+      if (!st.open) return;
+      if (!isFinite(st.time.total) || st.time.total <= 0) {
+        get().seekPara(st.chapterId, st.para);
+        return;
+      }
+      const clamped = Math.min(st.time.total, Math.max(0, sec));
+      set({ time: { ...st.time, cur: clamped } });
+      if (Math.abs(el.currentTime - clamped) > 0.3) el.currentTime = clamped;
     },
   };
 });
