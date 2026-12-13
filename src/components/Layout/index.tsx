@@ -38,6 +38,7 @@ export default function Layout() {
   const { appearance } = useTheme();
   const readerTheme = useReader((s) => s.settings.theme);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const nav = useNavigate();
 
   const appearanceMenu: MenuProps = {
     selectable: true,

@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
+import DramaControls from '@/components/DramaControls';
 import type { DramaPlay } from '@/types';
 import { humanizeError } from '@/utils/toast';
-
-const WIDE = 860;
 
 // 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
 const PROGRESS_KEY = 'fanqie.drama.';
@@ -131,7 +130,6 @@ export default function Drama() {
       .filter(Boolean)
       .join(' · ')
     : '';
-  const narrow = typeof window !== 'undefined' && window.innerWidth < WIDE;
 
   return (
     <div className="drama-page">

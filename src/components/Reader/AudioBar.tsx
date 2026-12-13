@@ -5,6 +5,7 @@ import {
   StepBackwardFilled, StepForwardFilled,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
+import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import ProgressBar from '@/components/ProgressBar';

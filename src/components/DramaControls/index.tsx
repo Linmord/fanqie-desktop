@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';\nimport { Popover } from 'antd';
+import { useEffect, useState } from 'react';
+import { Popover } from 'antd';
 import {
   CaretRightOutlined, FullscreenOutlined, PauseOutlined, SoundOutlined, StepBackwardOutlined,
   StepForwardOutlined, SwapOutlined,
@@ -17,9 +18,7 @@ interface Props {
 
 /** 自绘播放器控制条：播放/暂停、进度、倍速、分辨率、音量、全屏、弹幕开关。 */
 export default function DramaControls({ videoRef, data, onSwitch }: Props) {
-  const v = videoRef.current;
   const [playing, setPlaying] = useState(false);
-  const [ended, setEnded] = useState(false);
   const [cur, setCur] = useState(0);
   const [total, setTotal] = useState(0);
   const [rate, setRate] = useState(1);
@@ -27,12 +26,10 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
   const [ratio, setRatio] = useState<(typeof RATIOS)[number]>('contain');
   const [res, setRes] = useState<(typeof RESOLUTIONS)[number]>('自动');
   const [danmakuOn, setDanmakuOn] = useState(true);
-  const [showDanmaku, setShowDanmaku] = useState(false);
 
   // 数据变化时重置进度/倍速
   useEffect(() => {
     setPlaying(false);
-    setEnded(false);
     setCur(0);
     setTotal(0);
     setRate(1);
@@ -48,16 +45,13 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
       setCur(el.currentTime);
       if (el.duration) setTotal(el.duration);
     };
-    const onEnded = () => setEnded(true);
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('timeupdate', onTime);
-    el.addEventListener('ended', onEnded);
     return () => {
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
       el.removeEventListener('timeupdate', onTime);
-      el.removeEventListener('ended', onEnded);
     };
   }, [videoRef, data.videoId]);
 
@@ -86,11 +80,6 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
     setRatio(next);
     const el = videoRef.current;
     if (el) el.style.objectFit = next;
-  };
-
-  const cycleRes = () => {
-    const i = RESOLUTIONS.indexOf(res);
-    setRes(RESOLUTIONS[(i + 1) % RESOLUTIONS.length]);
   };
 
   const toggleDanmaku = () => setDanmakuOn((x) => !x);

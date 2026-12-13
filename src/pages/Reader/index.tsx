@@ -6,7 +6,8 @@ import { useAccount } from '@/stores/account';
 import { ConfigProvider, Popover, Slider } from 'antd';
 import {
   CaretRightOutlined, CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined,
-  FullscreenOutlined, InfoCircleOutlined, PauseOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
+  FullscreenOutlined, InfoCircleOutlined, PauseOutlined, PlayCircleOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
@@ -102,6 +103,7 @@ export default function Reader() {
   // ---- 漫画 ----
   // 判定：详情页给的 comic 最准，正文里出现图片也能兜住（老服务端没有 comic 字段）
   const [comicInfo, setComicInfo] = useState<{ comic: boolean; layout?: 'all' | 'vertical'; dramaSeriesId?: string } | null>(null);
+  const dramaSeriesId = comicInfo?.dramaSeriesId;
   const curSeg = segments.find((g) => g.chapter.id === currentId);
   const comicImages = curSeg?.images || [];
   const isComic = !!comicInfo?.comic || comicImages.length > 0;

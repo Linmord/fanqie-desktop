@@ -84,10 +84,6 @@ export default function MiniPlayer() {
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
 
-  const sleepLabel = (() => {
-    if (!sleepTimer) return '定时';
-    return sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`;
-  })();
 
   const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
     .flatMap(([kind]) => tones.filter((t) => t.kind === kind).map((t) => ({ key: t.key, label: t.title })));

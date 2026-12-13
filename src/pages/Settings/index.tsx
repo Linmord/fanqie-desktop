@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ConfigProvider, Modal, message, Popconfirm, Segmented, Tooltip } from 'antd';
+import { ConfigProvider, Modal, message, Popconfirm } from 'antd';
 import {
   ClearOutlined, CloudDownloadOutlined, FolderOpenOutlined, ReloadOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
-import { readerAntdTheme, readerPopupStyle, readerThemeVars } from '@/components/Reader/readerTheme';
+import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
 import type { AppPaths, CacheStat } from '@/types';
@@ -40,7 +40,6 @@ export default function Settings() {
   const appDark = useTheme((s) => s.dark);
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
-  const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
 
   const [paths, setPaths] = useState<AppPaths | null>(null);
   const [stats, setStats] = useState<CacheStat[]>([]);
