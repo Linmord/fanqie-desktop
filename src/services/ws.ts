@@ -4,7 +4,7 @@
  * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
  * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
  */
-import type { UpdateInfo,
+import type { AppPaths, CacheStat, UpdateInfo,
   Appearance,
   AudioNarration,
   AudioTimepoint,
@@ -253,6 +253,14 @@ export const ws: NativeAPI = {
   chapterCached: (bookId) => call<string[]>('chapterCached', { bookId }),
   offlineCancel: (bookId) => call<OfflineItem>('offlineCancel', { bookId }),
   offlineRemove: (bookId) => call<void>('offlineRemove', { bookId }),
+
+  // 设置页：数据目录 / 外部组件 / 缓存统计与清理
+  appPaths: () => call<AppPaths>('appPaths'),
+  cacheStats: () => call<CacheStat[]>('cacheStats'),
+  clearCache: (kind) => call<{ removed: number; bytes: number }>('clearCache', { kind }),
+  setDataDir: (dir) => call<{ moved: number; root: string }>('setDataDir', { dir }),
+  setFFmpeg: (path) => call<{ ok: boolean }>('setFFmpeg', { path }),
+  getExternal: () => call<Record<string, string>>('getExternal'),
 
   // 版本与更新：网关去公开仓比对版本号，前端只负责显示
   checkUpdate: () => call<UpdateInfo>('checkUpdate'),

@@ -135,11 +135,9 @@ export default function Layout() {
               <GithubOutlined />
             </button>
           </Tooltip>
-          <Tooltip title="设置" placement="top">
-            <button className="appearance-btn" onClick={() => nav('/settings')}>
-              <SettingOutlined />
-            </button>
-          </Tooltip>
+          <button className="appearance-btn" onClick={() => nav('/settings')} title="设置">
+            <SettingOutlined />
+          </button>
         </div>
       </aside>
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
