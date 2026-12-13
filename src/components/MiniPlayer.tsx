@@ -78,7 +78,7 @@ export default function MiniPlayer() {
   const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
   const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
   const {
-    open, bookId, bookTitle, chapterId, chapterTitle, chapters, para, currentText, currentTexts,
+    open, bookId, bookTitle, chapterId, chapterTitle, chapters, currentText, currentTexts,
     playing, loading, time, error, tones, toneKey, changeTone, rate, changeRate, toggle, step, close,
   } = useAudio();
 
@@ -226,7 +226,8 @@ export default function MiniPlayer() {
   const idx = chapters.findIndex((c) => c.id === chapterId);
   const pct = isFinite(time.total) && time.total > 0 ? (time.cur / time.total) * 100 : 0;
   const preview = currentText || chapterTitle || '正在准备朗读内容…';
-  const previewKey = `${chapterId}:${para}:${preview}`;
+  // 只在切章时播一次换段动画，段落推进不再整块闪；正文随 para 就地更新、cur 高亮逐段移动
+  const previewKey = `${bookId}:${chapterId}`;
   const inReader = loc.pathname.startsWith('/reader/');
 
   return (

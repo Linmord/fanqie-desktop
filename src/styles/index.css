@@ -3172,7 +3172,8 @@ body {
 
 .mini-preview-track .cur {
   -webkit-line-clamp: 2;
-  color: var(--text-primary);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 @keyframes mini-text-in {
