@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Claude 风格：暖调象牙白 / 暖炭灰，陶土橙强调色。data-theme 由 stores/theme.ts 设置 */
+/* Claude 椋庢牸锛氭殩璋冭薄鐗欑櫧 / 鏆栫偔鐏帮紝闄跺湡姗欏己璋冭壊銆俤ata-theme 鐢?stores/theme.ts 璁剧疆 */
 :root,
 .reader-container[data-reader-theme='ivory'],
 .reader-container[data-reader-theme='paper'],
@@ -22,7 +22,7 @@
   --hover-bg: rgba(61, 57, 41, 0.05);
   --active-bg: rgba(61, 57, 41, 0.08);
   --danger: #B5412F;
-  /* 界面用无衬线，书名、简介、正文用衬线；Georgia 在前，西文和数字落到 Georgia */
+  /* 鐣岄潰鐢ㄦ棤琛嚎锛屼功鍚嶃€佺畝浠嬨€佹鏂囩敤琛嚎锛汫eorgia 鍦ㄥ墠锛岃タ鏂囧拰鏁板瓧钀藉埌 Georgia */
   --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-serif: Georgia, 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'SimSun', serif;
   color-scheme: light;
@@ -47,14 +47,14 @@
   color-scheme: dark;
 }
 
-/* 纸张：在象牙基础上换成稍深的暖米色底 */
+/* 绾稿紶锛氬湪璞＄墮鍩虹涓婃崲鎴愮◢娣辩殑鏆栫背鑹插簳 */
 .reader-container[data-reader-theme='paper'] {
   --bg-primary: #F0EEE6;
   --bg-secondary: #E8E5DA;
   --border: #DCD8CB;
 }
 
-/* 羊皮纸：比纸张更黄更深的棕黄底，深褐字 */
+/* 缇婄毊绾革細姣旂焊寮犳洿榛勬洿娣辩殑妫曢粍搴曪紝娣辫瀛?*/
 .reader-container[data-reader-theme='sepia'] {
   --bg-primary: #F4ECD8;
   --bg-secondary: #EADFC6;
@@ -67,7 +67,7 @@
   --accent-soft: rgba(162, 94, 46, 0.14);
 }
 
-/* 护眼绿 */
+/* 鎶ょ溂缁?*/
 .reader-container[data-reader-theme='green'] {
   --bg-primary: #CCE8CF;
   --bg-secondary: #BCDCC0;
@@ -80,7 +80,7 @@
   --accent-soft: rgba(63, 125, 78, 0.14);
 }
 
-/* 雾蓝：冷色浅底 */
+/* 闆捐摑锛氬喎鑹叉祬搴?*/
 .reader-container[data-reader-theme='mist'] {
   --bg-primary: #DCE4EC;
   --bg-secondary: #CED8E2;
@@ -93,7 +93,7 @@
   --accent-soft: rgba(63, 111, 160, 0.14);
 }
 
-/* 墨黑：纯黑底，文字压暗，关灯阅读和 OLED 屏用 */
+/* 澧ㄩ粦锛氱函榛戝簳锛屾枃瀛楀帇鏆楋紝鍏崇伅闃呰鍜?OLED 灞忕敤 */
 .reader-container[data-reader-theme='ink'] {
   --bg-primary: #000000;
   --bg-secondary: #0D0D0D;
@@ -184,7 +184,7 @@ body {
   font-weight: 500;
 }
 
-/* 内容区顶部留一条透明拖动条：滚动容器本身设 drag 不可靠，单独用固定定位的元素 */
+/* 鍐呭鍖洪《閮ㄧ暀涓€鏉￠€忔槑鎷栧姩鏉★細婊氬姩瀹瑰櫒鏈韩璁?drag 涓嶅彲闈狅紝鍗曠嫭鐢ㄥ浐瀹氬畾浣嶇殑鍏冪礌 */
 .titlebar-drag {
   position: fixed;
   top: 0;
@@ -242,7 +242,7 @@ body {
   margin-top: 2px;
 }
 
-/* 榜单卡片第三行：xx 万人在读，App 里就是这个位置 */
+/* 姒滃崟鍗＄墖绗笁琛岋細xx 涓囦汉鍦ㄨ锛孉pp 閲屽氨鏄繖涓綅缃?*/
 .book-extra {
   font-size: 12px;
   color: var(--text-secondary);
@@ -398,26 +398,26 @@ body {
   overflow-y: auto;
   display: flex;
   justify-content: center;
-  /* 章节流自己做滚动锚定，关掉浏览器自带的，避免两边一起调位置 */
+  /* 绔犺妭娴佽嚜宸卞仛婊氬姩閿氬畾锛屽叧鎺夋祻瑙堝櫒鑷甫鐨勶紝閬垮厤涓よ竟涓€璧疯皟浣嶇疆 */
   overflow-anchor: none;
 }
 
 .reader-text {
   max-width: var(--reader-width, 720px);
   width: 100%;
-  /* 不跟着 flex 容器拉伸成一屏高，底部内边距才会落在正文末尾，最后一行不被导航栏挡住 */
+  /* 涓嶈窡鐫€ flex 瀹瑰櫒鎷変几鎴愪竴灞忛珮锛屽簳閮ㄥ唴杈硅窛鎵嶄細钀藉湪姝ｆ枃鏈熬锛屾渶鍚庝竴琛屼笉琚鑸爮鎸′綇 */
   align-self: flex-start;
   padding: 88px 32px 120px;
   white-space: pre-wrap;
   word-break: break-word;
-  /* 两端对齐；避头尾（句号逗号不落行首）；相邻标点挤压；中文与英文数字之间自动留空 */
+  /* 涓ょ瀵归綈锛涢伩澶村熬锛堝彞鍙烽€楀彿涓嶈惤琛岄锛夛紱鐩搁偦鏍囩偣鎸ゅ帇锛涗腑鏂囦笌鑻辨枃鏁板瓧涔嬮棿鑷姩鐣欑┖ */
   text-align: justify;
   line-break: strict;
   text-spacing-trim: normal;
   text-autospace: normal;
 }
 
-/* 章标题：靠留白和正文、上一章分开；第一个标题贴着页面顶部的内边距 */
+/* 绔犳爣棰橈細闈犵暀鐧藉拰姝ｆ枃銆佷笂涓€绔犲垎寮€锛涚涓€涓爣棰樿创鐫€椤甸潰椤堕儴鐨勫唴杈硅窛 */
 .reader-chapter-title {
   margin: 2em 0 1em;
   font-size: 1.4em;
@@ -430,7 +430,7 @@ body {
   margin-top: 0;
 }
 
-/* 章节流：章与章之间只留大段空白和下一章标题 */
+/* 绔犺妭娴侊細绔犱笌绔犱箣闂村彧鐣欏ぇ娈电┖鐧藉拰涓嬩竴绔犳爣棰?*/
 .reader-seg + .reader-seg {
   margin-top: 120px;
 }
@@ -487,7 +487,7 @@ body {
   transition: transform 0.25s ease, opacity 0.25s ease;
 }
 
-/* 功能键和页数选择各自一块浮条 */
+/* 鍔熻兘閿拰椤垫暟閫夋嫨鍚勮嚜涓€鍧楁诞鏉?*/
 .reader-nav-block {
   display: flex;
   flex: none;
@@ -520,7 +520,7 @@ body {
   color: var(--accent);
 }
 
-/* 加载条贴在这块浮条的底边，像听书条那样 */
+/* 鍔犺浇鏉¤创鍦ㄨ繖鍧楁诞鏉＄殑搴曡竟锛屽儚鍚功鏉￠偅鏍?*/
 .reader-nav-progress.progress-track {
   position: absolute;
   left: 0;
@@ -558,12 +558,12 @@ body {
   cursor: default;
 }
 
-/* ---------- 听书 ---------- */
+/* ---------- 鍚功 ---------- */
 .reader-tool.active {
   color: var(--accent);
 }
 
-/* 听书条占住底部，翻章栏让到它上面 */
+/* 鍚功鏉″崰浣忓簳閮紝缈荤珷鏍忚鍒板畠涓婇潰 */
 .reader-container.listening .reader-nav {
   bottom: 76px;
 }
@@ -590,7 +590,7 @@ body {
   transition: transform 0.25s ease, opacity 0.25s ease;
 }
 
-/* 听书条跟工具栏一起自动收起，但保留占位，正文不会因为收起而重排 */
+/* 鍚功鏉¤窡宸ュ叿鏍忎竴璧疯嚜鍔ㄦ敹璧凤紝浣嗕繚鐣欏崰浣嶏紝姝ｆ枃涓嶄細鍥犱负鏀惰捣鑰岄噸鎺?*/
 .audio-bar.bar-hidden {
   transform: translate(-50%, calc(100% + 24px));
   opacity: 0;
@@ -671,6 +671,34 @@ body {
   font-size: 12px;
 }
 
+.mini-tone {
+  flex: none;
+  max-width: 150px;
+  font-size: 10px;
+}
+
+.mini-tone .ant-select-selector {
+  padding: 0 2px;
+  font-size: 10px;
+  line-height: 16px;
+  background: transparent;
+  border: none;
+}
+
+.mini-tone .ant-select-arrow {
+  font-size: 8px;
+  color: var(--text-secondary);
+}
+
+.mini-flag {
+  grid-area: flag;
+  align-self: start;
+  writing-mode: vertical-rl;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
 .reader-select-popup {
   background: var(--bg-secondary);
   color: var(--text-primary);
@@ -712,20 +740,20 @@ body {
   opacity: 0.5;
 }
 
-/* 正在朗读的段落 */
+/* 姝ｅ湪鏈楄鐨勬钀?*/
 .reader-listening {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border-radius: 4px;
   transition: background 0.2s;
 }
 
-/* 全书进度条：拖动时浮出章节名，松手跳过去 */
+/* 鍏ㄤ功杩涘害鏉★細鎷栧姩鏃舵诞鍑虹珷鑺傚悕锛屾澗鎵嬭烦杩囧幓 */
 .reader-slider.ant-slider {
   width: min(220px, 32vw);
   margin: 0 10px;
 }
 
-/* ---------- 阅读页目录抽屉 ---------- */
+/* ---------- 闃呰椤电洰褰曟娊灞?---------- */
 .toc-drawer .ant-drawer-body {
   display: flex;
   flex-direction: column;
@@ -765,7 +793,7 @@ body {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-/* 章内搜索条：浮在右上角，不跟着工具栏收起 */
+/* 绔犲唴鎼滅储鏉★細娴湪鍙充笂瑙掞紝涓嶈窡鐫€宸ュ叿鏍忔敹璧?*/
 .reader-search {
   position: absolute;
   top: 60px;
@@ -831,7 +859,7 @@ body {
   color: var(--text-primary);
 }
 
-/* 书签列表：章名 + 段首摘录，悬停出现删除 */
+/* 涔︾鍒楄〃锛氱珷鍚?+ 娈甸鎽樺綍锛屾偓鍋滃嚭鐜板垹闄?*/
 .bm-list {
   flex: 1;
   overflow-y: auto;
@@ -891,7 +919,7 @@ body {
   color: var(--text-primary);
 }
 
-/* 正文里有书签的段落：左侧一条淡色细标记，不占排版空间 */
+/* 姝ｆ枃閲屾湁涔︾鐨勬钀斤細宸︿晶涓€鏉℃贰鑹茬粏鏍囪锛屼笉鍗犳帓鐗堢┖闂?*/
 .reader-para.marked,
 .reader-chapter-title.marked {
   position: relative;
@@ -962,8 +990,8 @@ body {
   color: var(--text-secondary);
 }
 
-/* 目录里已缓存的章打个小勾，和 VIP 锁并列 */
-/* 正文页的离线缓存面板 */
+/* 鐩綍閲屽凡缂撳瓨鐨勭珷鎵撲釜灏忓嬀锛屽拰 VIP 閿佸苟鍒?*/
+/* 姝ｆ枃椤电殑绂荤嚎缂撳瓨闈㈡澘 */
 .cache-panel {
   display: flex;
   flex-direction: column;
@@ -1022,7 +1050,7 @@ body {
   color: var(--text-secondary);
 }
 
-/* 翻页模式：正文按页宽排成多栏，一栏一页，整体横向平移翻页 */
+/* 缈婚〉妯″紡锛氭鏂囨寜椤靛鎺掓垚澶氭爮锛屼竴鏍忎竴椤碉紝鏁翠綋妯悜骞崇Щ缈婚〉 */
 .reader-paged {
   flex: 1;
   min-height: 0;
@@ -1035,7 +1063,7 @@ body {
 }
 
 .reader-page-view {
-  /* 左边留出一点可见区域，书签标记画在栏外，不被裁掉；相邻页隔着 64px 栏距，不会露出来 */
+  /* 宸﹁竟鐣欏嚭涓€鐐瑰彲瑙佸尯鍩燂紝涔︾鏍囪鐢诲湪鏍忓锛屼笉琚鎺夛紱鐩搁偦椤甸殧鐫€ 64px 鏍忚窛锛屼笉浼氶湶鍑烘潵 */
   overflow: clip;
   overflow-clip-margin: 20px;
 }
@@ -1060,7 +1088,7 @@ body {
   break-inside: avoid;
 }
 
-/* 章内进度：常驻右下角，很淡，不抢正文 */
+/* 绔犲唴杩涘害锛氬父椹诲彸涓嬭锛屽緢娣★紝涓嶆姠姝ｆ枃 */
 .reader-progress {
   position: fixed;
   right: 20px;
@@ -1130,7 +1158,7 @@ body {
   background: var(--bg-card);
 }
 
-/* 封面的占位：书名前两个字，居中，别让详情页左边空一块破图 */
+/* 灏侀潰鐨勫崰浣嶏細涔﹀悕鍓嶄袱涓瓧锛屽眳涓紝鍒璇︽儏椤靛乏杈圭┖涓€鍧楃牬鍥?*/
 .detail-cover-empty {
   display: flex;
   align-items: center;
@@ -1237,8 +1265,8 @@ body {
   color: var(--text-secondary);
 }
 
-/* 阅读页开不出内容时的错误卡：断网 / 没离线缓存 / 目录为空都走这里，
-   取代以前永久转圈的「正在打开…」 */
+/* 闃呰椤靛紑涓嶅嚭鍐呭鏃剁殑閿欒鍗★細鏂綉 / 娌＄绾跨紦瀛?/ 鐩綍涓虹┖閮借蛋杩欓噷锛?
+   鍙栦唬浠ュ墠姘镐箙杞湀鐨勩€屾鍦ㄦ墦寮€鈥︺€?*/
 .reader-empty {
   display: flex;
   flex-direction: column;
@@ -1274,7 +1302,7 @@ body {
   background: var(--border, rgba(128, 128, 128, 0.2));
 }
 
-/* ---------- 骨架卡片 ---------- */
+/* ---------- 楠ㄦ灦鍗＄墖 ---------- */
 .skeleton-card {
   cursor: default;
   animation: skeleton-fade 1.4s ease-in-out infinite;
@@ -1357,7 +1385,7 @@ body {
   border-color: transparent;
 }
 
-/* 书架分组栏：比上面的选项卡小一号 */
+/* 涔︽灦鍒嗙粍鏍忥細姣斾笂闈㈢殑閫夐」鍗″皬涓€鍙?*/
 .shelf-groups {
   margin: -6px 0 18px;
   align-items: center;
@@ -1410,7 +1438,7 @@ body {
   display: flex;
 }
 
-/* ---------- 账号 ---------- */
+/* ---------- 璐﹀彿 ---------- */
 .sidebar-account {
   display: flex;
   align-items: center;
@@ -1450,7 +1478,7 @@ body {
   margin-left: 0;
 }
 
-/* ---------- 关于 / 开源 ---------- */
+/* ---------- 鍏充簬 / 寮€婧?---------- */
 .about-modal {
   display: flex;
   flex-direction: column;
@@ -1566,7 +1594,7 @@ body {
   font-style: italic;
 }
 
-/* 书架页的两个选项卡：跟榜单标签同一套观感，数量以角标跟在名字后面 */
+/* 涔︽灦椤电殑涓や釜閫夐」鍗★細璺熸鍗曟爣绛惧悓涓€濂楄鎰燂紝鏁伴噺浠ヨ鏍囪窡鍦ㄥ悕瀛楀悗闈?*/
 .shelf-tabs {
   margin: 14px 0 18px;
 }
@@ -1577,7 +1605,7 @@ body {
   opacity: 0.7;
 }
 
-/* 关于弹窗：仓库入口做成一行小链接，参考项目改成名字 + 说明两行 */
+/* 鍏充簬寮圭獥锛氫粨搴撳叆鍙ｅ仛鎴愪竴琛屽皬閾炬帴锛屽弬鑰冮」鐩敼鎴愬悕瀛?+ 璇存槑涓よ */
 .about-desc {
   max-width: 33em;
 }
@@ -1755,7 +1783,7 @@ body {
   line-height: 16px;
 }
 
-/* 段评 */
+/* 娈佃瘎 */
 .reader-para {
   margin: 0 0 var(--para-spacing, 0.6em);
   text-indent: var(--para-indent, 2em);
@@ -1775,7 +1803,7 @@ body {
   font-size: 11px;
   text-indent: 0;
   vertical-align: 2px;
-  /* 选中复制正文时不带上段评数 */
+  /* 閫変腑澶嶅埗姝ｆ枃鏃朵笉甯︿笂娈佃瘎鏁?*/
   user-select: none;
   color: inherit;
   opacity: 0.45;
@@ -1792,7 +1820,7 @@ body {
   background: var(--accent);
 }
 
-/* 没有段评的段落：平时不占视觉，悬停段落时淡淡露出，可以写第一条 */
+/* 娌℃湁娈佃瘎鐨勬钀斤細骞虫椂涓嶅崰瑙嗚锛屾偓鍋滄钀芥椂娣℃贰闇插嚭锛屽彲浠ュ啓绗竴鏉?*/
 .para-comment.empty {
   opacity: 0;
   background: transparent;
@@ -2040,7 +2068,7 @@ body {
   color: var(--danger);
 }
 
-/* ---------- 阅读设置浮层 ---------- */
+/* ---------- 闃呰璁剧疆娴眰 ---------- */
 .reader-aa {
   font-family: var(--font-serif);
   font-weight: 600;
@@ -2121,7 +2149,7 @@ body {
   font-weight: 500;
 }
 
-/* 导入的字体：一排小标签，末尾是「导入字体」 */
+/* 瀵煎叆鐨勫瓧浣擄細涓€鎺掑皬鏍囩锛屾湯灏炬槸銆屽鍏ュ瓧浣撱€?*/
 .rs-fonts {
   flex: 1;
   min-width: 0;
@@ -2225,15 +2253,15 @@ body {
   background: var(--accent-soft);
 }
 
-/* 榜单：书名下方一行来源说明，前三名标号高亮 */
+/* 姒滃崟锛氫功鍚嶄笅鏂逛竴琛屾潵婧愯鏄庯紝鍓嶄笁鍚嶆爣鍙烽珮浜?*/
 .board-desc {
   margin: 4px 0 14px;
   font-size: 13px;
   color: var(--text-3, #999);
 }
-/* ---- 离线下载 ---- */
-/* 下载中按钮里只放 InlineLoading（与「同步中」「检查更新」同一套转圈），
-   原来的 64px 小进度条已撤掉，避免两套进度视觉并存。 */
+/* ---- 绂荤嚎涓嬭浇 ---- */
+/* 涓嬭浇涓寜閽噷鍙斁 InlineLoading锛堜笌銆屽悓姝ヤ腑銆嶃€屾鏌ユ洿鏂般€嶅悓涓€濂楄浆鍦堬級锛?
+   鍘熸潵鐨?64px 灏忚繘搴︽潯宸叉挙鎺夛紝閬垮厤涓ゅ杩涘害瑙嗚骞跺瓨銆?*/
 .offline-progress {
   display: inline-flex;
   align-items: center;
@@ -2256,7 +2284,7 @@ body {
 .offline-hint.error {
   color: #f5222d;
 }
-/* 书架卡片右上角的离线角标 */
+/* 涔︽灦鍗＄墖鍙充笂瑙掔殑绂荤嚎瑙掓爣 */
 .offline-badge {
   position: absolute;
   right: 6px;
@@ -2276,7 +2304,7 @@ body {
   background: var(--accent);
 }
 
-/* ---------- 发现好书（榜单首页） ---------- */
+/* ---------- 鍙戠幇濂戒功锛堟鍗曢椤碉級 ---------- */
 .rank-hero {
   display: flex;
   align-items: flex-end;
@@ -2471,7 +2499,7 @@ body {
   font-weight: 500;
   line-height: 1.45;
   color: var(--text-primary);
-  /* 书名最多两行，两行高度固定，保证同一行卡片的作者行对齐 */
+  /* 涔﹀悕鏈€澶氫袱琛岋紝涓よ楂樺害鍥哄畾锛屼繚璇佸悓涓€琛屽崱鐗囩殑浣滆€呰瀵归綈 */
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -2526,7 +2554,7 @@ body {
 }
 
 
-/* ---------- 检查更新（开源与关于弹窗） ---------- */
+/* ---------- 妫€鏌ユ洿鏂帮紙寮€婧愪笌鍏充簬寮圭獥锛?---------- */
 .about-version-badge {
   margin-left: 8px;
   padding: 1px 7px;
@@ -2600,7 +2628,7 @@ body {
   color: var(--text-primary);
 }
 
-/* ---------- 书架「离线」选项卡 ---------- */
+/* ---------- 涔︽灦銆岀绾裤€嶉€夐」鍗?---------- */
 .shelf-sync.as-text {
   background: transparent;
   border: none;
@@ -2650,7 +2678,7 @@ body {
   transition: width 0.3s;
 }
 
-/* ---------- 漫画角标（书架/历史/离线通用） ---------- */
+/* ---------- 婕敾瑙掓爣锛堜功鏋?鍘嗗彶/绂荤嚎閫氱敤锛?---------- */
 .comic-badge {
   position: absolute;
   left: 6px;
@@ -2671,7 +2699,7 @@ body {
 }
 
 
-/* ---------- 统一加载动画（抽自「检查更新」，全站共用） ---------- */
+/* ---------- 缁熶竴鍔犺浇鍔ㄧ敾锛堟娊鑷€屾鏌ユ洿鏂般€嶏紝鍏ㄧ珯鍏辩敤锛?---------- */
 .inline-loading {
   display: inline-flex;
   align-items: center;
@@ -2689,7 +2717,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* 横条形态：同步历史、离线下载这类要占一整行的场合 */
+/* 妯潯褰㈡€侊細鍚屾鍘嗗彶銆佺绾夸笅杞借繖绫昏鍗犱竴鏁磋鐨勫満鍚?*/
 .loading-bar {
   display: flex;
   align-items: center;
@@ -2706,12 +2734,12 @@ body {
   color: var(--text-secondary);
 }
 
-/* 按钮内的转圈：让 SyncOutlined 和文字基线对齐 */
+/* 鎸夐挳鍐呯殑杞湀锛氳 SyncOutlined 鍜屾枃瀛楀熀绾垮榻?*/
 .shelf-sync .anticon {
   margin-right: 5px;
 }
-/* ---------- 漫画阅读 ---------- */
-/* 上下模式：一整条竖向图片流，滚轮/手指下滑就是往下看 */
+/* ---------- 婕敾闃呰 ---------- */
+/* 涓婁笅妯″紡锛氫竴鏁存潯绔栧悜鍥剧墖娴侊紝婊氳疆/鎵嬫寚涓嬫粦灏辨槸寰€涓嬬湅 */
 .comic-strip {
   flex: 1;
   min-height: 0;
@@ -2731,8 +2759,8 @@ body {
   width: 100%;
 }
 
-/* align-items:center 会让每页按图片自身宽度收缩，外层 maxWidth 就白设了；
-   给页块定死 100%，宽度选项才真的能把图缩窄 */
+/* align-items:center 浼氳姣忛〉鎸夊浘鐗囪嚜韬搴︽敹缂╋紝澶栧眰 maxWidth 灏辩櫧璁句簡锛?
+   缁欓〉鍧楀畾姝?100%锛屽搴﹂€夐」鎵嶇湡鐨勮兘鎶婂浘缂╃獎 */
 .comic-page-block {
   width: 100%;
 }
@@ -2742,7 +2770,7 @@ body {
   background: var(--hover-bg);
 }
 
-/* 跨章连读时一话开头的分隔条：一路滑下去得知道换没换话 */
+/* 璺ㄧ珷杩炶鏃朵竴璇濆紑澶寸殑鍒嗛殧鏉★細涓€璺粦涓嬪幓寰楃煡閬撴崲娌℃崲璇?*/
 .comic-chapter-sep {
   margin: 10px 0 6px;
   text-align: center;
@@ -2760,7 +2788,7 @@ body {
   -webkit-user-drag: none;
 }
 
-/* 漫画章节加载中 / 加载失败：占满正文区居中显示 */
+/* 婕敾绔犺妭鍔犺浇涓?/ 鍔犺浇澶辫触锛氬崰婊℃鏂囧尯灞呬腑鏄剧ず */
 .comic-loading {
   flex: 1;
   display: flex;
@@ -2772,7 +2800,7 @@ body {
   font-size: 13px;
 }
 
-/* 按住拖动滚动时抑制文本选区（光标保持主题默认，不换成抓取手型） */
+/* 鎸変綇鎷栧姩婊氬姩鏃舵姂鍒舵枃鏈€夊尯锛堝厜鏍囦繚鎸佷富棰橀粯璁わ紝涓嶆崲鎴愭姄鍙栨墜鍨嬶級 */
 .drag-scroll {
   user-select: none;
 }
@@ -2791,7 +2819,7 @@ body {
   background: var(--hover-bg);
 }
 
-/* 左右模式：屏上并排三张，拖动时整条跟手走，松手滑到隔壁那张 */
+/* 宸﹀彸妯″紡锛氬睆涓婂苟鎺掍笁寮狅紝鎷栧姩鏃舵暣鏉¤窡鎵嬭蛋锛屾澗鎵嬫粦鍒伴殧澹侀偅寮?*/
 .comic-paged {
   flex: 1;
   min-height: 0;
@@ -2799,26 +2827,26 @@ body {
   overflow: hidden;
   touch-action: pan-y;
   user-select: none;
-  /* 竖向留给页面滚动，横向手势自己接 */
+  /* 绔栧悜鐣欑粰椤甸潰婊氬姩锛屾í鍚戞墜鍔胯嚜宸辨帴 */
   overscroll-behavior-x: contain;
 }
 
 .comic-track {
   display: flex;
   height: 100%;
-  /* 宽度由三格内容撑开，不用 300%：一格一屏的话竖版漫画在宽屏上左右各留几百像素，
-     相邻两页中间能空出一整屏。平移量由 ComicView 按每格真实宽度算，见 base */
+  /* 瀹藉害鐢变笁鏍煎唴瀹规拺寮€锛屼笉鐢?300%锛氫竴鏍间竴灞忕殑璇濈珫鐗堟极鐢诲湪瀹藉睆涓婂乏鍙冲悇鐣欏嚑鐧惧儚绱狅紝
+     鐩搁偦涓ら〉涓棿鑳界┖鍑轰竴鏁村睆銆傚钩绉婚噺鐢?ComicView 鎸夋瘡鏍肩湡瀹炲搴︾畻锛岃 base */
   align-items: center;
-  /* 独立合成层：翻页只让这一层平移，不必让整棵子树跟着重画 */
-  /* 只留 will-change 让这条轨道单独成一格合成层。
-     不要再加 transform/backface-visibility 之类的静态 3D 声明：
-     它们会和行内 transform 抢同一个属性、并强制开 3D 渲染上下文，
-     翻页那一刻整层重新栅格化，屏幕上就是白闪一下。 */
+  /* 鐙珛鍚堟垚灞傦細缈婚〉鍙杩欎竴灞傚钩绉伙紝涓嶅繀璁╂暣妫靛瓙鏍戣窡鐫€閲嶇敾 */
+  /* 鍙暀 will-change 璁╄繖鏉¤建閬撳崟鐙垚涓€鏍煎悎鎴愬眰銆?
+     涓嶈鍐嶅姞 transform/backface-visibility 涔嬬被鐨勯潤鎬?3D 澹版槑锛?
+     瀹冧滑浼氬拰琛屽唴 transform 鎶㈠悓涓€涓睘鎬с€佸苟寮哄埗寮€ 3D 娓叉煋涓婁笅鏂囷紝
+     缈婚〉閭ｄ竴鍒绘暣灞傞噸鏂版爡鏍煎寲锛屽睆骞曚笂灏辨槸鐧介棯涓€涓嬨€?*/
   will-change: transform;
 }
 
-/* 每一格的宽度 = 图片实际显示宽度，三格紧挨排成一条，中间不留缝
-   （漫画页自带白边，再加间距就成了一条大空白，见 COMIC_GAP） */
+/* 姣忎竴鏍肩殑瀹藉害 = 鍥剧墖瀹為檯鏄剧ず瀹藉害锛屼笁鏍肩揣鎸ㄦ帓鎴愪竴鏉★紝涓棿涓嶇暀缂?
+   锛堟极鐢婚〉鑷甫鐧借竟锛屽啀鍔犻棿璺濆氨鎴愪簡涓€鏉″ぇ绌虹櫧锛岃 COMIC_GAP锛?*/
 .comic-slide {
   flex: 0 0 auto;
   height: 100%;
@@ -2839,16 +2867,16 @@ body {
   user-select: none;
 }
 
-/* 固定视野（双页 / 三页）：一屏正好摆下 N 页，每格宽度由容器等分，
-   一翻整屏跳过去（ABCD → CDEF）。这里不能再让图片按自身宽度撑格子，
-   否则版面会一屏宽一屏窄。 */
-/* 轨道铺「前三屏 + 当前屏 + 后一屏」= 3 屏宽，每屏等分成 N 格。
-   宽度的权威值在 ComicView 里算（cw / N），这里只是让 DOM 排得下那么多格。 */
-/* 轨道不设 width：格子按 --comic-cell-w 精确排开（前后各留两整屏，共 5 屏）。
-   以前这里是 width:300% + flex:1 1 0，让浏览器把 300% 等分给所有格子；
-   格子数从 3 屏改成 5 屏之后，每格就只剩 60%/N，而 JS 仍按 cw/N 算位移，
-   一翻页整条就多滑了将近一倍——表现是 AB 直接跳到 EF。
-   现在唯一的权威值就是 ComicView 量出来的那一格宽度。 */
+/* 鍥哄畾瑙嗛噹锛堝弻椤?/ 涓夐〉锛夛細涓€灞忔濂芥憜涓?N 椤碉紝姣忔牸瀹藉害鐢卞鍣ㄧ瓑鍒嗭紝
+   涓€缈绘暣灞忚烦杩囧幓锛圓BCD 鈫?CDEF锛夈€傝繖閲屼笉鑳藉啀璁╁浘鐗囨寜鑷韩瀹藉害鎾戞牸瀛愶紝
+   鍚﹀垯鐗堥潰浼氫竴灞忓涓€灞忕獎銆?*/
+/* 杞ㄩ亾閾恒€屽墠涓夊睆 + 褰撳墠灞?+ 鍚庝竴灞忋€? 3 灞忓锛屾瘡灞忕瓑鍒嗘垚 N 鏍笺€?
+   瀹藉害鐨勬潈濞佸€煎湪 ComicView 閲岀畻锛坈w / N锛夛紝杩欓噷鍙槸璁?DOM 鎺掑緱涓嬮偅涔堝鏍笺€?*/
+/* 杞ㄩ亾涓嶈 width锛氭牸瀛愭寜 --comic-cell-w 绮剧‘鎺掑紑锛堝墠鍚庡悇鐣欎袱鏁村睆锛屽叡 5 灞忥級銆?
+   浠ュ墠杩欓噷鏄?width:300% + flex:1 1 0锛岃娴忚鍣ㄦ妸 300% 绛夊垎缁欐墍鏈夋牸瀛愶紱
+   鏍煎瓙鏁颁粠 3 灞忔敼鎴?5 灞忎箣鍚庯紝姣忔牸灏卞彧鍓?60%/N锛岃€?JS 浠嶆寜 cw/N 绠椾綅绉伙紝
+   涓€缈婚〉鏁存潯灏卞婊戜簡灏嗚繎涓€鍊嶁€斺€旇〃鐜版槸 AB 鐩存帴璺冲埌 EF銆?
+   鐜板湪鍞竴鐨勬潈濞佸€煎氨鏄?ComicView 閲忓嚭鏉ョ殑閭ｄ竴鏍煎搴︺€?*/
 .comic-paged-fixed .comic-slide {
   flex: 0 0 var(--comic-cell-w, 100%);
   width: var(--comic-cell-w, 100%);
@@ -2864,7 +2892,7 @@ body {
   object-fit: contain;
 }
 
-/* 自动阅读开关：并进底部导航条，速度在右上角设置里调 */
+/* 鑷姩闃呰寮€鍏筹細骞惰繘搴曢儴瀵艰埅鏉★紝閫熷害鍦ㄥ彸涓婅璁剧疆閲岃皟 */
 .reader-nav button.reader-auto {
   display: inline-flex;
   align-items: center;
@@ -2876,7 +2904,7 @@ body {
   color: var(--on-accent);
 }
 
-/* 设置面板里被禁用的选项（长条漫不给左右翻、左右排版不给调宽度） */
+/* 璁剧疆闈㈡澘閲岃绂佺敤鐨勯€夐」锛堥暱鏉℃极涓嶇粰宸﹀彸缈汇€佸乏鍙虫帓鐗堜笉缁欒皟瀹藉害锛?*/
 .rs-seg button:disabled,
 .rs-seg.disabled button {
   opacity: .4;
@@ -2888,7 +2916,7 @@ body {
   opacity: .55;
 }
 
-/* 自动速度滑杆：设置面板里占一整行，浮条里只留一小截 */
+/* 鑷姩閫熷害婊戞潌锛氳缃潰鏉块噷鍗犱竴鏁磋锛屾诞鏉￠噷鍙暀涓€灏忔埅 */
 .auto-speed {
   display: flex;
   align-items: center;
@@ -2913,7 +2941,7 @@ body {
 }
 
 
-/* 漫画页取不回来时原位给个可点方块，别一直挂着一张 502 的空图 */
+/* 婕敾椤靛彇涓嶅洖鏉ユ椂鍘熶綅缁欎釜鍙偣鏂瑰潡锛屽埆涓€鐩存寕鐫€涓€寮?502 鐨勭┖鍥?*/
 .comic-fail {
   display: flex;
   flex-direction: column;
@@ -3070,7 +3098,7 @@ body {
   cursor: not-allowed;
 }
 
-/* 全站细进度条：确定进度给 width，不确定进度来回滑 */
+/* 鍏ㄧ珯缁嗚繘搴︽潯锛氱‘瀹氳繘搴︾粰 width锛屼笉纭畾杩涘害鏉ュ洖婊?*/
 .progress-track {
   position: relative;
   height: 3px;
@@ -3096,7 +3124,7 @@ body {
   100% { transform: translateX(320%); }
 }
 
-/* 放在图片/深色背景上的那条略带阴影，免得看不见 */
+/* 鏀惧湪鍥剧墖/娣辫壊鑳屾櫙涓婄殑閭ｆ潯鐣ュ甫闃村奖锛屽厤寰楃湅涓嶈 */
 .progress-sweep .progress-track {
   background: rgba(255, 255, 255, 0.22);
 }
@@ -3114,7 +3142,7 @@ body {
   border-radius: 0;
 }
 
-/* ---------- 全局迷你播放器：离开正文页后停在左下角，可拖动 ---------- */
+/* ---------- 鍏ㄥ眬杩蜂綘鎾斁鍣細绂诲紑姝ｆ枃椤靛悗鍋滃湪宸︿笅瑙掞紝鍙嫋鍔?---------- */
 .mini-dock {
   position: fixed;
   z-index: 90;
@@ -3134,88 +3162,56 @@ body {
 .mini-preview {
   padding: 8px 12px 9px;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1);
   color: var(--text-primary);
-  animation: mini-preview-in 0.22s ease-out;
-}
-
-.mini-preview-label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-bottom: 2px;
-  color: var(--accent);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-
-.mini-preview-label::before {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .mini-preview-text {
+  height: 62px;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  animation: mini-text-in 0.3s ease-out;
+}
+
+.mini-preview-text p {
+  margin: 0;
   display: -webkit-box;
   overflow: hidden;
-  flex: 1;
-  min-height: calc(1.55em * 2);
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
+}
+
+.mini-preview-text .prev,
+.mini-preview-text .next {
+  -webkit-line-clamp: 1;
+  color: var(--text-secondary);
+  opacity: 0.6;
+}
+
+.mini-preview-text .cur {
+  -webkit-line-clamp: 2;
+  color: var(--text-primary);
 }
 
 @keyframes mini-text-in {
   from {
-    transform: translateY(100%);
+    transform: translateY(100%) scale(0.985);
+    opacity: 0.35;
   }
   to {
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
+    opacity: 1;
   }
 }
-
-.mini-preview-text {
-  animation: mini-text-in 0.28s ease-out;
-}
-
-.mini-preview:hover .mini-preview-text,
-.mini-preview.resizing .mini-preview-text {
-  animation: none;
-}
-
-.mini-resize {
-  display: block;
-  align-self: center;
-  flex: none;
-  width: 42px;
-  height: 10px;
-  margin-top: 2px;
-  border-radius: 999px;
-  background: var(--border);
-  opacity: 0.55;
-  touch-action: none;
-  cursor: ns-resize;
-}
-
-.mini-resize:hover {
-  opacity: 1;
-}
-
-.mini-dock.resizing .mini-preview {
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
-}
-
 .mini-player {
   display: flex;
   align-items: center;
@@ -3333,14 +3329,14 @@ body {
   font-size: 14px;
 }
 
-/* 打开章节 / 加载本话时，加载条下面跟一条不确定进度条 */
+/* 鎵撳紑绔犺妭 / 鍔犺浇鏈瘽鏃讹紝鍔犺浇鏉′笅闈㈣窡涓€鏉′笉纭畾杩涘害鏉?*/
 .loading .progress-track,
 .comic-loading .progress-track {
   margin-top: 10px;
   width: min(320px, 60vw);
 }
 
-/* 正文缩放提示：底部居中、听书条上方的小胶囊，出现时淡入，不拦点击 */
+/* 姝ｆ枃缂╂斁鎻愮ず锛氬簳閮ㄥ眳涓€佸惉涔︽潯涓婃柟鐨勫皬鑳跺泭锛屽嚭鐜版椂娣″叆锛屼笉鎷︾偣鍑?*/
 .reader-zoom-hint {
   position: fixed;
   left: 50%;

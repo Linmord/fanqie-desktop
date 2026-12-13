@@ -1173,14 +1173,14 @@ export default function Reader() {
           const t = e.target as HTMLElement;
           if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
           // 听书时双击正文段落 = 跳到该段；双击空白才收/放工具栏
-          if (listening) {
+          if (t.closest('.reader-para, .reader-chapter-title')) {
             const p = t.closest<HTMLElement>('.reader-para, .reader-chapter-title');
             const ch = p?.closest<HTMLElement>('[data-seg]')?.dataset.seg;
             if (p && ch) {
               const seg = useReader.getState().segments.find((g) => g.chapter.id === ch);
               const raw = Number(p.dataset.para) || 0;
               const idx = p.classList.contains('reader-chapter-title') ? TITLE_PARA : Math.max(0, seg?.paraIdx[raw] ?? 0);
-              useAudio.getState().seekPara(ch, idx);
+              startListenFrom(ch, idx);
               e.stopPropagation();
               return;
             }

@@ -38,6 +38,8 @@ interface AudioState {
   para: number;
   /** 当前朗读段的正文预览 */
   currentText: string;
+  /** 预览区三段：上一段 / 当前段 / 下一段 */
+  currentTexts: string[];
   /** 开始时的目录快照：离开正文页后还能继续上一章/下一章 */
   chapters: Chapter[];
   tones: AudioTone[];
@@ -104,13 +106,6 @@ const loadPreview = (id: string): Promise<PreviewData> => {
     });
   previewLoads.set(id, p);
   return p;
-};
-
-const previewTextAt = (data: PreviewData, para: number) => {
-  if (para < 0) return '';
-  const paras = splitParagraphs(data.content);
-  const idx = data.paraIdx.indexOf(para);
-  return (paras[idx >= 0 ? idx : para]?.text || '').trim();
 };
 
 const stopPoll = () => {
@@ -205,6 +200,7 @@ export const useAudio = create<AudioState>((set, get) => {
     chapterTitle: '',
     para: 0,
     currentText: '',
+    currentTexts: [],
     chapters: [],
     tones: [],
     toneKey: '',
@@ -228,6 +224,7 @@ export const useAudio = create<AudioState>((set, get) => {
         chapterTitle: chapters.find((c) => c.id === chapterId)?.title || '',
         para,
         currentText: '',
+        currentTexts: [],
         tones: freshBook ? [] : get().tones,
         toneKey: freshBook ? '' : get().toneKey,
         error: '',
@@ -266,6 +263,7 @@ export const useAudio = create<AudioState>((set, get) => {
         chapterTitle: '',
         para: 0,
         currentText: '',
+        currentTexts: [],
         tones: [],
         toneKey: '',
         time: { cur: 0, total: NaN },
@@ -333,6 +331,18 @@ export const useAudio = create<AudioState>((set, get) => {
   };
 });
 
+type PreviewParas = { content: string; paraIdx: number[] };
+
+const previewParas = (data: PreviewParas, para: number) => {
+  const segs = splitParagraphs(data.content);
+  const idx = data.paraIdx.indexOf(para);
+  const at = idx >= 0 ? idx : Math.max(0, para - 1);
+  return {
+    prev: segs[at - 1]?.text || '',
+    cur: segs[at]?.text || '',
+    next: segs[at + 1]?.text || '',
+  };
+};
 const syncCurrentText = async () => {
   const st = useAudio.getState();
   if (!st.open || !st.chapterId) return;
@@ -340,13 +350,14 @@ const syncCurrentText = async () => {
 
   if (st.para === TITLE_PARA) {
     const title = st.chapterTitle || st.chapters.find((c) => c.id === st.chapterId)?.title || '';
-    useAudio.setState({ currentText: title });
+    useAudio.setState({ currentText: title, currentTexts: [title, title, title] });
     return;
   }
 
   const seg = useReader.getState().segments.find((g) => g.chapter.id === st.chapterId);
   if (seg?.status === 'ready' && seg.content) {
-    useAudio.setState({ currentText: previewTextAt(seg, st.para) });
+    const paras = previewParas(seg, st.para);
+    useAudio.setState({ currentText: paras.cur, currentTexts: [paras.prev, paras.cur, paras.next] });
     return;
   }
 
@@ -355,12 +366,13 @@ const syncCurrentText = async () => {
     if (tk !== previewToken) return;
     const now = useAudio.getState();
     if (!now.open || now.chapterId !== st.chapterId || now.para !== st.para) return;
-    useAudio.setState({ currentText: previewTextAt(data, st.para) });
+    const paras = previewParas(data, st.para);
+    useAudio.setState({ currentText: paras.cur, currentTexts: [paras.prev, paras.cur, paras.next] });
   } catch {
     if (tk !== previewToken) return;
     const now = useAudio.getState();
     if (now.open && now.chapterId === st.chapterId && now.para === st.para) {
-      useAudio.setState({ currentText: '' });
+      useAudio.setState({ currentText: '', currentTexts: ['', '', ''] });
     }
   }
 };

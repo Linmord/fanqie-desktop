@@ -19,7 +19,6 @@ const clock = (s: number) => {
 };
 
 const POS_KEY = 'fanqie.miniPlayerPos';
-const PREVIEW_H_KEY = '{{SECRET_r8k2m4pq}}';
 const VIEWPORT_GAP = 8;
 
 type Point = { x: number; y: number };
@@ -45,22 +44,6 @@ const readPos = (): Point | null => {
 const writePos = (p: Point) => {
   try {
     localStorage.setItem(POS_KEY, JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) }));
-  } catch { /* 存不了就算了 */ }
-};
-
-const readPreviewH = () => {
-  try {
-    const raw = localStorage.getItem(PREVIEW_H_KEY);
-    const v = raw ? Number(raw) : NaN;
-    return Number.isFinite(v) ? Math.min(200, Math.max(72, Math.round(v))) : 120;
-  } catch {
-    return 120;
-  }
-};
-
-const writePreviewH = (h: number) => {
-  try {
-    localStorage.setItem(PREVIEW_H_KEY, String(Math.round(h)));
   } catch { /* 存不了就算了 */ }
 };
 
@@ -94,7 +77,7 @@ export default function MiniPlayer() {
   const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
   const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
   const {
-    open, bookId, bookTitle, chapterId, chapterTitle, chapters, para, currentText,
+    open, bookId, bookTitle, chapterId, chapterTitle, chapters, para, currentText, currentTexts,
     playing, loading, time, error, tones, toneKey, changeTone, toggle, step, close,
   } = useAudio();
 
@@ -106,12 +89,10 @@ export default function MiniPlayer() {
     .filter((g) => g.options.length);
 
   const [pos, setPos] = useState<Point | null>(() => readPos());
-  const [resizing, setResizing] = useState(false);
-  const [previewH, setPreviewH] = useState<number>(() => readPreviewH());
+  const [dragging, setDragging] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const posRef = useRef<Point | null>(pos);
   const hasCustomPosRef = useRef(!!pos);
-  const previewHRef = useRef(previewH);
   const dragRef = useRef<DragState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
@@ -119,8 +100,7 @@ export default function MiniPlayer() {
 
   useEffect(() => {
     posRef.current = pos;
-    previewHRef.current = previewH;
-  }, [pos, previewH]);
+  }, [pos]);
 
   const hidden = !open || loc.pathname.startsWith(`/reader/${bookId}/`);
 
@@ -186,7 +166,7 @@ export default function MiniPlayer() {
       left: rect.left,
       top: rect.top,
       width: rect.width,
-      height: previewHRef.current + rect.height + 6,
+      height: rect.height,
       moved: false,
     };
     dragRef.current = drag;
@@ -242,50 +222,6 @@ export default function MiniPlayer() {
     onPointerDown(e as ReactPointerEvent<HTMLDivElement>);
   };
 
-  const onPreviewPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    e.preventDefault();
-    if (e.button !== 0 || dragRef.current) return;
-    const dock = dockRef.current;
-    if (!dock) return;
-    const dockRect = dock.getBoundingClientRect();
-    const startH = previewHRef.current;
-    const startY = e.clientY;
-    const maxH = Math.max(72, Math.min(200, window.innerHeight - dockRect.top - 8));
-
-    function cleanup() {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      try {
-        if (dock?.hasPointerCapture(e.pointerId)) dock?.releasePointerCapture(e.pointerId);
-      } catch { /* 指针已经释放 */ }
-      if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
-      if (aliveRef.current) setResizing(false);
-    }
-
-    function finish() {
-      writePreviewH(previewHRef.current);
-      cleanup();
-    }
-
-    function move(ev: PointerEvent) {
-      const next = Math.round(startH + (startY - ev.clientY));
-      const clamped = Math.min(maxH, Math.max(72, next));
-      previewHRef.current = clamped;
-      setPreviewH(clamped);
-      writePreviewH(clamped);
-    }
-
-    cleanupDragRef.current = cleanup;
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
-    try { dock.setPointerCapture(e.pointerId); } catch { /* 指针已经释放 */ }
-  };
-
-  const [dragging, setDragging] = useState(false);
-
   if (!open) return null;
   // 正在这本书的正文页：阅读页里有完整听书条，不重复显示
   if (loc.pathname.startsWith(`/reader/${bookId}/`)) return null;
@@ -300,20 +236,16 @@ export default function MiniPlayer() {
     <ConfigProvider theme={antdReaderTheme}>
     <div
       ref={dockRef}
-      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}${resizing ? ' resizing' : ''}`}
+      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}`}
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       onPointerDown={onPointerDown}
     >
-      <div
-        className="mini-preview"
-        key={previewKey}
-        title={preview}
-        style={{ height: previewH }}
-        onPointerDown={onPreviewPointerDown}
-      >
-        <div className="mini-preview-label">正在朗读</div>
-        <div className="mini-preview-text">{preview}</div>
-        <span className="mini-resize" title="上下拖动调整预览高度" />
+      <div className="mini-preview" key={previewKey}>
+        <div className="mini-preview-text">
+          <p className="prev">{currentTexts[0]}</p>
+          <p className="cur">{preview}</p>
+          <p className="next">{currentTexts[2]}</p>
+        </div>
       </div>
       <div className="mini-player">
         <span className="mini-grip" title="拖动播放器" onPointerDown={onGripPointerDown}>
