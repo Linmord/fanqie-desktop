@@ -77,6 +77,9 @@ const OVERRIDES: Partial<Record<Exclude<ReaderThemeId, 'auto'>, Partial<ReaderTh
     '--text-primary': '#5B4636',
     '--text-secondary': '#7A6553',
     '--border': '#DDCFAF',
+    '--accent': '#A25E2E',
+    '--accent-hover': '#8C4F26',
+    '--accent-soft': 'rgba(162, 94, 46, 0.14)',
   },
   green: {
     '--bg-primary': '#CCE8CF',
@@ -85,6 +88,9 @@ const OVERRIDES: Partial<Record<Exclude<ReaderThemeId, 'auto'>, Partial<ReaderTh
     '--text-primary': '#2E3B2F',
     '--text-secondary': '#5A6B5B',
     '--border': '#ABCDAF',
+    '--accent': '#3F7D4E',
+    '--accent-hover': '#346A41',
+    '--accent-soft': 'rgba(63, 125, 78, 0.14)',
   },
   mist: {
     '--bg-primary': '#DCE4EC',
@@ -93,6 +99,9 @@ const OVERRIDES: Partial<Record<Exclude<ReaderThemeId, 'auto'>, Partial<ReaderTh
     '--text-primary': '#2F3A45',
     '--text-secondary': '#5E6A76',
     '--border': '#BDC9D5',
+    '--accent': '#3F6FA0',
+    '--accent-hover': '#345D87',
+    '--accent-soft': 'rgba(63, 111, 160, 0.14)',
   },
   ink: {
     '--bg-primary': '#000000',
@@ -101,6 +110,10 @@ const OVERRIDES: Partial<Record<Exclude<ReaderThemeId, 'auto'>, Partial<ReaderTh
     '--text-primary': '#B8B6AE',
     '--text-secondary': '#7A7872',
     '--border': '#262626',
+    '--accent': '#8FA9C4',
+    '--accent-hover': '#A7BFD8',
+    '--accent-soft': 'rgba(143, 169, 196, 0.18)',
+    '--on-accent': '#0D0D0D',
   },
 };
 

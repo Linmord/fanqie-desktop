@@ -20,7 +20,7 @@ import AudioBar from '@/components/Reader/AudioBar';
 import { fontStackOf } from '@/components/Reader/options';
 import { useAudio, TITLE_PARA } from '@/stores/audio';
 import { useReaderZoom, ZoomHint } from '@/components/Reader/useReaderZoom';
-import { readerThemeVars } from '@/components/Reader/readerTheme';
+import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import { useFonts } from '@/stores/fonts';
 import { splitParagraphs } from '@/components/Reader/text';
 import { BookmarkIcon } from '@/components/Reader/BookmarkIcon';
@@ -30,7 +30,7 @@ import PagedView, { type PagedHandle, type PagedTarget } from '@/components/Read
 import ComicView, { canTurnPages, comicSrc, type ComicPageItem } from '@/components/Reader/ComicView';
 import { useAutoRead } from '@/components/Reader/useAutoRead';
 import { useDragScroll } from '@/components/Reader/useDragScroll';
-import { useTheme, antdConfig } from '@/stores/theme';
+import { useTheme } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
 
 // macOS 隐藏式标题栏的红绿灯压在阅读页左上角，工具栏要让开
@@ -297,6 +297,19 @@ export default function Reader() {
     openAt(chapter);
   }, [openAt]);
 
+  /**
+   * 手动切章时把听书一起带过去。
+   * 只有明确「跟随」时才把音频切到目标章；「自动」模式下用户切章只是临时离开，
+   * 音频不动，等停手后再自动回到听书位置。否则高亮跟随会把正文拉回旧章，
+   * 来回拉扯就会看到翻页动画高频闪烁。
+   */
+  const syncAudioChapter = useCallback((chapterId: string, audioPara = 0) => {
+    if (!settings.followAudio || settings.followAudioAuto) return;
+    const audio = useAudio.getState();
+    if (!audio.open || audio.bookId !== bookId || audio.chapterId === chapterId) return;
+    audio.seekPara(chapterId, audioPara);
+  }, [settings.followAudio, settings.followAudioAuto, bookId]);
+
   // ---- 听书跟读：高亮始终跟随；是否把正文滚/翻过去由 settings.followAudio 决定 ----
   const hlElRef = useRef<HTMLElement | null>(null);
   const hlKeyRef = useRef('');
@@ -305,6 +318,45 @@ export default function Reader() {
   const followJumpTimer = useRef(0);
   const forceRevealRef = useRef(false);
   const [wakeTick, setWakeTick] = useState(0);
+
+  // 「自动」跟随：用户一操作就暂停跟随，停手 5s 或鼠标离开后再回到听书位置
+  const [autoHold, setAutoHold] = useState(false);
+  const autoHoldRef = useRef(false);
+  const autoTimerRef = useRef(0);
+
+  const setAutoHoldBoth = useCallback((v: boolean) => {
+    if (autoHoldRef.current === v) return;
+    autoHoldRef.current = v;
+    setAutoHold(v);
+  }, []);
+
+  const releaseAutoHold = useCallback(() => {
+    window.clearTimeout(autoTimerRef.current);
+    if (!autoHoldRef.current) return;
+    setAutoHoldBoth(false);
+    forceRevealRef.current = true;
+    setWakeTick((v) => v + 1);
+  }, [setAutoHoldBoth]);
+
+  const markUserBusy = useCallback(() => {
+    if (!settings.followAudio || !settings.followAudioAuto) return;
+    setAutoHoldBoth(true);
+    window.clearTimeout(autoTimerRef.current);
+    autoTimerRef.current = window.setTimeout(() => {
+      setAutoHoldBoth(false);
+      forceRevealRef.current = true;
+      setWakeTick((v) => v + 1);
+    }, 5000);
+  }, [settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
+
+  useEffect(() => {
+    if (!settings.followAudio || !settings.followAudioAuto) {
+      window.clearTimeout(autoTimerRef.current);
+      setAutoHoldBoth(false);
+    }
+  }, [settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
+
+  useEffect(() => () => window.clearTimeout(autoTimerRef.current), []);
 
   /** 听书跨章/跨段跳转期间，暂时别让滚动 track 把 currentId 改回旧章节，否则两边会互相拉扯。 */
   const holdFollowJump = () => {
@@ -341,7 +393,7 @@ export default function Reader() {
   };
 
   const listenElVisible = () => {
-    if (!listening || !settings.followAudio) return false;
+    if (!listening || !settings.followAudio || autoHoldRef.current) return false;
     const el = hlElRef.current;
     const body = bodyRef.current;
     if (!el?.isConnected || !body) return false;
@@ -350,12 +402,17 @@ export default function Reader() {
     return r.bottom > v.top && r.top < v.bottom;
   };
 
+  // 自动模式下，用户正在操作（或浮层打开）时先不抢页面；停手后由 wakeTick 追上去
+  const autoPaused = settings.followAudioAuto
+    && (autoHold || settingsOpen || tocOpen || cacheOpen || commentPara !== null || searchOpen || preview !== null);
+
   useLayoutEffect(() => {
     if (!listening || !audioChapterId || isComic) {
       forceRevealRef.current = false;
       clearListenHighlight();
       return;
     }
+    if (autoPaused) return;
     const seg = segments.find((g) => g.chapter.id === audioChapterId);
     const chapter = chapters.find((c) => c.id === audioChapterId);
     const force = forceRevealRef.current;
@@ -400,7 +457,7 @@ export default function Reader() {
     if (settings.followAudio && (changed || force)) revealListenEl(el, force);
   }, [
     listening, audioChapterId, audioPara, settings.followAudio, segments, chapters,
-    currentId, paged, isComic, jump, setCurrent, wakeTick,
+    currentId, paged, isComic, jump, setCurrent, wakeTick, autoPaused,
   ]);
 
   // 最小化再打开 / 从别的窗口切回来：强制把当前高亮段露出来一次
@@ -463,8 +520,15 @@ export default function Reader() {
       // 漫画直接用「第几页」当段落号：先把位置钉上，等这一话的图到了自然停在那儿
       if (para > 0) setComicPos({ ch: target.id, page: para });
       jump(target, para);
+      // 从详情页/书架点进另一章也算手动切章：听书跟随开着就一起切过去
+      syncAudioChapter(target.id);
+      // 自动模式：用户主动点进另一章时先让他看，停手后再回到听书位置
+      const audio = useAudio.getState();
+      if (audio.open && audio.bookId === bookId && audio.chapterId && audio.chapterId !== target.id) {
+        markUserBusy();
+      }
     })();
-  }, [bookId, chapterId, loadChapters, jump]);
+  }, [bookId, chapterId, loadChapters, jump, syncAudioChapter, markUserBusy]);
 
   // 切换滚动 / 翻页：按当前读到的段落重新打开。必须在渲染时就记下位置——
   // 新模式的视图先挂载，会把 posRef 改写成它的第一页 / 视口顶部。
@@ -683,6 +747,7 @@ export default function Reader() {
       jump(target);
       pendingRef.current = goal;
     }
+    syncAudioChapter(target.id);
   };
 
   /** 漫画读到哪一话第几页也记下来：刷新、重开都要落回这一页 */
@@ -732,10 +797,12 @@ export default function Reader() {
       : null;
     if (el) body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top;
     else jump(target);
+    syncAudioChapter(target.id);
   };
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      markUserBusy();
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F') && !commentPara && !tocOpen) {
         e.preventDefault();
         if (searchOpen) focusSearch();
@@ -1039,9 +1106,8 @@ export default function Reader() {
   }, [bookId, refreshCached, chapters.length]);
 
   const fontStack = fontStackOf(settings.fontFamily, fontsReady);
-  // 阅读主题只作用于阅读页；antd 浮层（Aa 面板、抽屉）挂在容器内，才能拿到同一套颜色变量
-  const readerDark = settings.theme === 'night' || settings.theme === 'ink' || (settings.theme === 'auto' && appDark);
   const readerThemeStyle = useMemo(() => readerThemeVars(settings.theme, appDark), [settings.theme, appDark]);
+  const readerAntd = useMemo(() => readerAntdTheme(readerThemeStyle), [readerThemeStyle]);
   const showChrome = chromeVisible || settingsOpen || tocOpen || cacheOpen || preview !== null;
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];
@@ -1065,7 +1131,10 @@ export default function Reader() {
       if (p) setComicPos({ ch: p.chapterId, page: p.page });
       return;
     }
-    if (chapters[v] && v !== curIdx) jump(chapters[v]);
+    if (chapters[v] && v !== curIdx) {
+      jump(chapters[v]);
+      syncAudioChapter(chapters[v].id);
+    }
   };
   const comicLoading = isComic && !!comicPrep && comicPrep.done < comicPrep.total;
   const navLoading = isComic ? comicLoading : !curReady;
@@ -1080,7 +1149,7 @@ export default function Reader() {
         : `${Math.round(progress * 100)}%`;
 
   return (
-    <ConfigProvider theme={antdConfig(readerDark)} getPopupContainer={() => containerRef.current || document.body}>
+    <ConfigProvider theme={readerAntd} getPopupContainer={() => containerRef.current || document.body}>
       <div
         className={`reader-container${listening ? ' listening' : ''}`}
         ref={containerRef}
@@ -1089,6 +1158,10 @@ export default function Reader() {
           ['--para-spacing' as string]: `${settings.paraSpacing}em`,
           ['--para-indent' as string]: settings.indent ? '2em' : '0',
         }}
+        onPointerDown={markUserBusy}
+        onPointerMove={markUserBusy}
+        onWheel={markUserBusy}
+        onMouseLeave={releaseAutoHold}
         onDoubleClick={(e) => {
           // 只有双击正文空白处才唤出/收起工具栏；按钮、浮层、选择器不算
           if (e.ctrlKey || e.metaKey) return; // 留给「Ctrl + 双击从这段听书」
@@ -1388,11 +1461,18 @@ export default function Reader() {
           bookTitle={bookTitle}
           chapters={chapters}
           currentId={currentId}
-          onSelect={(c) => c.id !== currentId && jump(c)}
+          onSelect={(c) => {
+            if (c.id === currentId) return;
+            jump(c);
+            syncAudioChapter(c.id);
+          }}
           bookmarks={bookmarks}
           onSelectBookmark={(b) => {
             const ch = chapters.find((c) => c.id === b.chapterId);
-            if (ch) jump(ch, b.para);
+            if (!ch) return;
+            jump(ch, b.para);
+            const seg = segments.find((g) => g.chapter.id === ch.id);
+            syncAudioChapter(ch.id, Math.max(0, seg?.paraIdx[b.para] ?? 0));
           }}
           onRemoveBookmark={removeBookmark}
           topInset={isMac && !fullScreen}

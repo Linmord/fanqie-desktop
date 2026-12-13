@@ -1,10 +1,12 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo } from 'react';
 import ReactDOM from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import { App as AntApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import App from './App';
-import { useTheme, antdConfig } from './stores/theme';
+import { useTheme } from './stores/theme';
+import { useReader } from './stores/reader';
+import { readerAntdTheme, readerThemeVars } from './components/Reader/readerTheme';
 import { bindMessage } from './utils/toast';
 import './styles/index.css';
 
@@ -21,13 +23,28 @@ function MessageBridge() {
 function Root() {
   const dark = useTheme((s) => s.dark);
   const init = useTheme((s) => s.init);
+  const readerTheme = useReader((s) => s.settings.theme);
+  const loadSettings = useReader((s) => s.loadSettings);
 
   useEffect(() => {
     init();
-  }, [init]);
+    // 阅读主题现在管整个应用：启动就把上次选的主题读出来，主页/目录/关于一起换色
+    loadSettings().catch(() => {});
+  }, [init, loadSettings]);
+
+  const palette = useMemo(() => readerThemeVars(readerTheme, dark), [readerTheme, dark]);
+  const themeConfig = useMemo(() => readerAntdTheme(palette), [palette]);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    Object.entries(palette).forEach(([key, value]) => {
+      if (key === 'colorScheme') root.style.colorScheme = String(value);
+      else root.style.setProperty(key, String(value));
+    });
+  }, [palette]);
 
   return (
-    <ConfigProvider locale={zhCN} theme={antdConfig(dark)}>
+    <ConfigProvider locale={zhCN} theme={themeConfig}>
       {/* component={false}：App 默认会套一层 .ant-app div，把 #root 的 flex 布局
           挡在外面，侧栏和正文就被挤成上下两段。这里不要那层包裹。 */}
       <AntApp component={false}>

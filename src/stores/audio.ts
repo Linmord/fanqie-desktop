@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { AudioTimepoint, AudioTone, Chapter } from '@/types';
 import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
+import { splitParagraphs } from '@/components/Reader/text';
 import { humanizeError } from '@/utils/toast';
 
 export const TITLE_PARA = 10000;
@@ -35,6 +36,8 @@ interface AudioState {
   chapterTitle: string;
   /** 当前朗读到的段评 idx（10000 = 章节标题） */
   para: number;
+  /** 当前朗读段的正文预览 */
+  currentText: string;
   /** 开始时的目录快照：离开正文页后还能继续上一章/下一章 */
   chapters: Chapter[];
   tones: AudioTone[];
@@ -62,6 +65,51 @@ let token = 0;
 let pollTimer = 0;
 let points: AudioTimepoint[] = [];
 let backup = '';
+
+type PreviewData = { content: string; paraIdx: number[] };
+const PREVIEW_CACHE_SIZE = 4;
+const previewCache = new Map<string, PreviewData>();
+const previewLoads = new Map<string, Promise<PreviewData>>();
+let previewToken = 0;
+
+const rememberPreview = (id: string, data: PreviewData) => {
+  previewCache.delete(id);
+  previewCache.set(id, data);
+  while (previewCache.size > PREVIEW_CACHE_SIZE) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest === undefined) break;
+    previewCache.delete(oldest);
+  }
+};
+
+const loadPreview = (id: string): Promise<PreviewData> => {
+  const hit = previewCache.get(id);
+  if (hit) {
+    previewCache.delete(id);
+    previewCache.set(id, hit);
+    return Promise.resolve(hit);
+  }
+  const pending = previewLoads.get(id);
+  if (pending) return pending;
+  const p = api.chapterContent(id)
+    .then((r) => {
+      const data = { content: r.content || '', paraIdx: r.paraIdx || [] };
+      rememberPreview(id, data);
+      return data;
+    })
+    .finally(() => {
+      previewLoads.delete(id);
+    });
+  previewLoads.set(id, p);
+  return p;
+};
+
+const previewTextAt = (data: PreviewData, para: number) => {
+  if (para < 0) return '';
+  const paras = splitParagraphs(data.content);
+  const idx = data.paraIdx.indexOf(para);
+  return (paras[idx >= 0 ? idx : para]?.text || '').trim();
+};
 
 const stopPoll = () => {
   if (pollTimer) {
@@ -154,6 +202,7 @@ export const useAudio = create<AudioState>((set, get) => {
     chapterId: '',
     chapterTitle: '',
     para: 0,
+    currentText: '',
     chapters: [],
     tones: [],
     toneKey: '',
@@ -174,6 +223,7 @@ export const useAudio = create<AudioState>((set, get) => {
         chapterId,
         chapterTitle: chapters.find((c) => c.id === chapterId)?.title || '',
         para,
+        currentText: '',
         tones: [],
         toneKey: '',
         error: '',
@@ -198,6 +248,7 @@ export const useAudio = create<AudioState>((set, get) => {
 
     close: () => {
       token++;
+      previewToken++;
       stopPoll();
       el.pause();
       el.removeAttribute('src');
@@ -210,6 +261,7 @@ export const useAudio = create<AudioState>((set, get) => {
         chapterId: '',
         chapterTitle: '',
         para: 0,
+        currentText: '',
         tones: [],
         toneKey: '',
         time: { cur: 0, total: NaN },
@@ -262,6 +314,54 @@ export const useAudio = create<AudioState>((set, get) => {
       else playChapter(chapterId, para, st.toneKey);
     },
   };
+});
+
+const syncCurrentText = async () => {
+  const st = useAudio.getState();
+  if (!st.open || !st.chapterId) return;
+  const tk = ++previewToken;
+
+  if (st.para === TITLE_PARA) {
+    const title = st.chapterTitle || st.chapters.find((c) => c.id === st.chapterId)?.title || '';
+    useAudio.setState({ currentText: title });
+    return;
+  }
+
+  const seg = useReader.getState().segments.find((g) => g.chapter.id === st.chapterId);
+  if (seg?.status === 'ready' && seg.content) {
+    useAudio.setState({ currentText: previewTextAt(seg, st.para) });
+    return;
+  }
+
+  try {
+    const data = await loadPreview(st.chapterId);
+    if (tk !== previewToken) return;
+    const now = useAudio.getState();
+    if (!now.open || now.chapterId !== st.chapterId || now.para !== st.para) return;
+    useAudio.setState({ currentText: previewTextAt(data, st.para) });
+  } catch {
+    if (tk !== previewToken) return;
+    const now = useAudio.getState();
+    if (now.open && now.chapterId === st.chapterId && now.para === st.para) {
+      useAudio.setState({ currentText: '' });
+    }
+  }
+};
+
+useAudio.subscribe((s, prev) => {
+  if (!s.open) {
+    if (s.currentText) useAudio.setState({ currentText: '' });
+    return;
+  }
+  if (
+    s.open !== prev.open
+    || s.bookId !== prev.bookId
+    || s.chapterId !== prev.chapterId
+    || s.para !== prev.para
+    || s.chapterTitle !== prev.chapterTitle
+  ) {
+    void syncCurrentText();
+  }
 });
 
 // audio 元素事件只绑一次

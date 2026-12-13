@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { Avatar, Dropdown, Tooltip } from 'antd';
+import { Avatar, Dropdown, Tooltip, type MenuProps } from 'antd';
 import {
   HomeOutlined,
   SearchOutlined,
@@ -14,6 +14,9 @@ import {
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
+import { useReader } from '@/stores/reader';
+import { THEMES } from '@/components/Reader/options';
+import type { Appearance, ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
 
 const appearanceIcon = {
@@ -21,6 +24,8 @@ const appearanceIcon = {
   light: <SunOutlined />,
   dark: <MoonOutlined />,
 };
+
+const appearances: Appearance[] = ['system', 'light', 'dark'];
 
 const navItems = [
   { to: '/', icon: <HomeOutlined />, label: '发现' },
@@ -31,8 +36,56 @@ const navItems = [
 
 export default function Layout() {
   const { user, ready, init, openLogin, logout } = useAccount();
-  const { appearance, cycle } = useTheme();
+  const { appearance, setAppearance } = useTheme();
+  const readerTheme = useReader((s) => s.settings.theme);
   const [aboutOpen, setAboutOpen] = useState(false);
+
+  const appearanceMenu: MenuProps = {
+    selectable: true,
+    selectedKeys: [`appearance:${appearance}`, `theme:${readerTheme}`],
+    items: [
+      {
+        type: 'group',
+        label: '外观',
+        children: appearances.map((value) => ({
+          key: `appearance:${value}`,
+          icon: appearanceIcon[value],
+          label: appearanceLabel[value],
+        })),
+      },
+      {
+        type: 'group',
+        label: '主题色',
+        children: THEMES.map((theme) => ({
+          key: `theme:${theme.value}`,
+          label: (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span
+                aria-hidden
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: '50%',
+                  background: theme.swatch,
+                  boxShadow: 'inset 0 0 0 1px rgba(0, 0, 0, 0.12)',
+                }}
+              />
+              {theme.label}
+            </span>
+          ),
+        })),
+      },
+    ],
+    onClick: ({ key }) => {
+      if (key.startsWith('appearance:')) {
+        void setAppearance(key.slice('appearance:'.length) as Appearance);
+      } else if (key.startsWith('theme:')) {
+        void useReader.getState().updateSettings({
+          theme: key.slice('theme:'.length) as ReaderThemeId,
+        });
+      }
+    },
+  };
 
   // 启动时恢复登录态，再加载书架（登录了就顺带拉一次云书架）
   useEffect(() => {
@@ -83,11 +136,11 @@ export default function Layout() {
               <span className="account-name">登录番茄账号</span>
             </button>
           ))}
-          <Tooltip title={`外观：${appearanceLabel[appearance]}`} placement="top">
-            <button className="appearance-btn" onClick={cycle}>
+          <Dropdown trigger={['click']} placement="top" menu={appearanceMenu}>
+            <button className="appearance-btn" title={`外观：${appearanceLabel[appearance]}`}>
               {appearanceIcon[appearance]}
             </button>
-          </Tooltip>
+          </Dropdown>
           <Tooltip title="开源与关于" placement="top">
             <button className="appearance-btn" onClick={() => setAboutOpen(true)}>
               <GithubOutlined />

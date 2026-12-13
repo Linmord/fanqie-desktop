@@ -17,6 +17,7 @@ interface ThemeState {
   /** 当前实际生效的是否为深色 */
   dark: boolean;
   init: () => Promise<void>;
+  setAppearance: (appearance: Appearance) => Promise<void>;
   cycle: () => Promise<void>;
 }
 
@@ -31,10 +32,14 @@ export const useTheme = create<ThemeState>((set, get) => ({
     set({ appearance, dark: resolveDark(appearance) });
   },
 
+  setAppearance: async (appearance) => {
+    const next = await api.setAppearance(appearance);
+    set({ appearance: next, dark: resolveDark(next) });
+  },
+
   cycle: async () => {
     const next = order[(order.indexOf(get().appearance) + 1) % order.length];
-    const appearance = await api.setAppearance(next);
-    set({ appearance, dark: resolveDark(appearance) });
+    await get().setAppearance(next);
   },
 }));
 

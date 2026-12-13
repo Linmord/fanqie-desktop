@@ -14,6 +14,7 @@ const noopSettings = () => Promise.resolve({
   indent: true,
   readerZoom: 1,
   followAudio: true,
+  followAudioAuto: false,
   comicMode: 'vertical' as const,
   comicWidth: 0,
   autoReadMs: 3000,
