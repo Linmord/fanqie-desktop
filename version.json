@@ -1,1 +1,1 @@
-{"version":"1.4.1","notes":"- 音色列表是按客户端版本下发的：用 6.1.7 画像请求时服务端只给 6 个普通音色，换成 7.0.1 画像才会多出 `badge=多角色` 的那一条（不同书 id 不同，如 91 / 97） - 听书这条链路改用 7.0.1 画像（版本参数、UA、签名一起换），正文/搜索/榜单保持原画像不动 - 音色标题按 App 的写法拼全：升级版（自然流畅）多角色、经典版（很多人听）多角色 **版本号不再"}
+{"version":"1.5.10","notes":"- 1.5.8 给 ffmpeg/ffprobe 加隐藏控制台时，把 Windows 专用的 `SysProcAttr` 字段写进了跨平台文件，导致 Linux/macOS 编译失败、Release 只出了 Windows。 - 现已把 `hideCmd` 拆到 `hide_windows.go` / `hide_other.go`，六个平台（Linux x64/arm64、macOS Intel"}
