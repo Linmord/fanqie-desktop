@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ConfigProvider, Select } from 'antd';
+import { ConfigProvider, Popover } from 'antd';
 import {
   CaretRightFilled, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
+  SoundOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { useAudio } from '@/stores/audio';
+import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import {
@@ -78,15 +79,11 @@ export default function MiniPlayer() {
   const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
   const {
     open, bookId, bookTitle, chapterId, chapterTitle, chapters, para, currentText, currentTexts,
-    playing, loading, time, error, tones, toneKey, changeTone, toggle, step, close,
+    playing, loading, time, error, tones, toneKey, changeTone, rate, changeRate, toggle, step, close,
   } = useAudio();
 
-  const toneGroups = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
-    .map(([kind, label]) => ({
-      label,
-      options: tones.filter((t) => t.kind === kind).map((t) => ({ value: t.key, label: t.title })),
-    }))
-    .filter((g) => g.options.length);
+  const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
+    .flatMap(([kind]) => tones.filter((t) => t.kind === kind).map((t) => ({ key: t.key, label: t.title })));
 
   const [pos, setPos] = useState<Point | null>(() => readPos());
   const [dragging, setDragging] = useState(false);
@@ -240,8 +237,8 @@ export default function MiniPlayer() {
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       onPointerDown={onPointerDown}
     >
-      <div className="mini-preview" key={previewKey}>
-        <div className="mini-preview-text">
+      <div className="mini-preview">
+        <div className="mini-preview-track" key={previewKey}>
           <p className="prev">{currentTexts[0]}</p>
           <p className="cur">{preview}</p>
           <p className="next">{currentTexts[2]}</p>
@@ -252,7 +249,6 @@ export default function MiniPlayer() {
           <HolderOutlined />
         </span>
         <button className="mini-main" title="回到正文" onClick={() => nav(`/reader/${bookId}/${chapterId}`)}>
-          <span className="mini-flag">最近在看</span>
           <span className="mini-title">{bookTitle || '番茄小说'}</span>
           <span className="mini-chapter">{error || chapterTitle}</span>
           <span className="mini-time">{error ? '' : `${clock(time.cur)} / ${clock(time.total)}`}</span>
@@ -285,32 +281,53 @@ export default function MiniPlayer() {
           </span>
         </button>
         <div className="mini-actions">
-          <Select
-            size="small"
-            variant="borderless"
-            className="mini-tone"
-            popupMatchSelectWidth={false}
-            popupClassName="reader-select-popup"
-            styles={{ popup: { root: popupStyle } }}
-            value={toneKey || undefined}
-            disabled={!tones.length}
-            onChange={changeTone}
-            options={toneGroups}
-          />
-          <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
-            <StepBackwardFilled />
+          <Popover
+            trigger="click"
+            placement="topRight"
+            overlayInnerStyle={popupStyle}
+            content={(
+              <div className="mini-tone-list">
+                {toneItems.map((t) => (
+                  <button
+                    key={t.key}
+                    className={`mini-tone-item${t.key === toneKey ? ' active' : ''}`}
+                    onClick={() => changeTone(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          >
+            <button className="mini-icon-btn" title="音色">
+              <SoundOutlined />
+            </button>
+          </Popover>
+          <button
+            className="mini-icon-btn"
+            title={`倍速 ${rate}x`}
+            onClick={() => {
+              const i = AUDIO_RATES.indexOf(rate);
+              changeRate(AUDIO_RATES[(i + 1) % AUDIO_RATES.length]);
+            }}
+          >
+            <ThunderboltOutlined />
+            <span className="mini-rate">{rate}x</span>
           </button>
-          <button className="audio-btn audio-play mini-play" title={playing ? '暂停' : '播放'} onClick={toggle}>
-            {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
-          </button>
-          <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
-            <StepForwardFilled />
-          </button>
-          <button className="audio-btn" title="关闭听书" onClick={close}>
-            <CloseOutlined />
-          </button>
-        </div>
+        <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
+          <StepBackwardFilled />
+        </button>
+        <button className="audio-btn audio-play mini-play" title={playing ? '暂停' : '播放'} onClick={toggle}>
+          {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
+        </button>
+        <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
+          <StepForwardFilled />
+        </button>
+        <button className="audio-btn" title="关闭听书" onClick={close}>
+          <CloseOutlined />
+        </button>
       </div>
+    </div>
     </div>
     </ConfigProvider>
   );
