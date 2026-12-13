@@ -1,1 +1,1 @@
-{"version":"1.5.10","notes":"- 1.5.8 给 ffmpeg/ffprobe 加隐藏控制台时，把 Windows 专用的 `SysProcAttr` 字段写进了跨平台文件，导致 Linux/macOS 编译失败、Release 只出了 Windows。 - 现已把 `hideCmd` 拆到 `hide_windows.go` / `hide_other.go`，六个平台（Linux x64/arm64、macOS Intel"}
+{"version":"1.5.11","notes":"- 1.5.8 给 ffmpeg/ffprobe 加隐藏控制台时，把 Windows 专用的 `SysProcAttr` 字段写进了跨平台文件，导致 Linux/macOS 编译失败、Release 只出了 Windows。 - 现已把 `hideCmd` 拆到 `hide_windows.go` / `hide_other.go`，六个平台（Linux x64/arm64、macOS Intel"}
