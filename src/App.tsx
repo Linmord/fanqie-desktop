@@ -7,6 +7,7 @@ import BookDetail from './pages/BookDetail';
 import Reader from './pages/Reader';
 import Drama from './pages/Drama';
 import LoginModal from './components/LoginModal';
+import MiniPlayer from './components/MiniPlayer';
 
 export default function App() {
   // 登录弹窗放在最外层：阅读器不在 Layout 里，点赞、发段评时也要能弹出来
@@ -25,6 +26,7 @@ export default function App() {
           <Route path="/drama/:seriesId" element={<Drama />} />
         </Route>
       </Routes>
+      <MiniPlayer />
       <LoginModal />
     </>
   );

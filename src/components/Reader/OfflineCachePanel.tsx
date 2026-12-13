@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Drawer, Select } from 'antd';
+import { ConfigProvider, Drawer, Select } from 'antd';
 import { CloudDownloadOutlined, DeleteOutlined } from '@ant-design/icons';
 import type { Chapter, OfflineItem } from '@/types';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
+import { useReader } from '@/stores/reader';
+import { useTheme } from '@/stores/theme';
 import { toastError } from '@/utils/toast';
+import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
 
 interface Props {
   open: boolean;
@@ -26,6 +29,11 @@ const RANGE_OPTIONS = 50;
 export default function OfflineCachePanel({
   open, onClose, bookId, bookTitle, cover, chapters, onCachedChange,
 }: Props) {
+  const readerTheme = useReader((s) => s.settings.theme);
+  const appDark = useTheme((s) => s.dark);
+  const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
+  const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
+  const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
   const [offline, setOffline] = useState<OfflineItem | null>(null);
   const [from, setFrom] = useState<string>('');
   const [to, setTo] = useState<string>('');
@@ -95,7 +103,7 @@ export default function OfflineCachePanel({
   const chapters_ = offline?.chapters || offline?.total || chapters.length;
   const cached = offline?.cached ?? 0;
 
-  return (
+  const drawer = (
     <Drawer
       title="离线缓存"
       placement="right"
@@ -104,6 +112,22 @@ export default function OfflineCachePanel({
       onClose={onClose}
       maskClosable
       destroyOnClose={false}
+      styles={{
+        content: {
+          ...themeVars,
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+        },
+        header: {
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+          borderBottomColor: themeVars['--border'],
+        },
+        body: {
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+        },
+      }}
     >
       <div className="cache-panel">
         <p className="cache-tip">选一段章节存到本地，断网也能接着看。漫画会连图片一起下。</p>
@@ -116,6 +140,8 @@ export default function OfflineCachePanel({
             value={from || undefined}
             onChange={setFrom}
             options={chapterOptions}
+            popupClassName="reader-select-popup"
+            styles={{ popup: { root: popupStyle } }}
             placeholder="选择起始章节"
           />
         </label>
@@ -127,6 +153,8 @@ export default function OfflineCachePanel({
             value={to || undefined}
             onChange={setTo}
             options={chapterOptions}
+            popupClassName="reader-select-popup"
+            styles={{ popup: { root: popupStyle } }}
             placeholder="选择结束章节"
           />
         </label>
@@ -163,4 +191,6 @@ export default function OfflineCachePanel({
       </div>
     </Drawer>
   );
+
+  return <ConfigProvider theme={antdReaderTheme}>{drawer}</ConfigProvider>;
 }

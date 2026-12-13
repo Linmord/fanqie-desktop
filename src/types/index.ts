@@ -189,6 +189,10 @@ export interface ReaderSettings {
   paraSpacing: number;
   /** 段首空两字 */
   indent: boolean;
+  /** 正文缩放倍率，0.75–2，1 为原始大小 */
+  readerZoom: number;
+  /** 听书时正文是否跟随高亮 */
+  followAudio: boolean;
   /** 漫画翻页方式，和文字阅读的 readingMode 分开存 */
   comicMode: ComicMode;
   /** 漫画画面宽度，0 表示铺满窗口 */

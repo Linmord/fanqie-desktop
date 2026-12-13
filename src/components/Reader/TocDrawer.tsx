@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Drawer, Input } from 'antd';
+import { ConfigProvider, Drawer, Input, theme as antdTheme } from 'antd';
 import { CheckCircleFilled, CloseOutlined, LockOutlined } from '@ant-design/icons';
 import type { Bookmark, Chapter } from '@/types';
+import { useReader } from '@/stores/reader';
+import { useTheme } from '@/stores/theme';
+import { readerThemeVars } from './readerTheme';
 
 interface Props {
   open: boolean;
@@ -31,6 +34,27 @@ export default function TocDrawer({
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(600);
   const listRef = useRef<HTMLDivElement>(null);
+  const readerTheme = useReader((s) => s.settings.theme);
+  const appDark = useTheme((s) => s.dark);
+  const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
+  const antdReaderTheme = useMemo(() => ({
+    algorithm: themeVars.colorScheme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+    token: {
+      colorPrimary: themeVars['--accent'],
+      colorInfo: themeVars['--accent'],
+      colorText: themeVars['--text-primary'],
+      colorTextHeading: themeVars['--text-primary'],
+      colorTextSecondary: themeVars['--text-secondary'],
+      colorTextQuaternary: themeVars['--text-secondary'],
+      colorTextPlaceholder: themeVars['--text-secondary'],
+      colorIcon: themeVars['--text-secondary'],
+      colorIconHover: themeVars['--text-primary'],
+      colorBgBase: themeVars['--bg-primary'],
+      colorBgContainer: themeVars['--bg-secondary'],
+      colorBorder: themeVars['--border'],
+      colorBorderSecondary: themeVars['--border'],
+    },
+  }), [themeVars]);
 
   // 关键字匹配章节名；纯数字同时匹配章节序号，回车直接跳过去
   const list = useMemo(() => {
@@ -64,87 +88,105 @@ export default function TocDrawer({
   };
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      placement="left"
-      width={340}
-      className={`toc-drawer${topInset ? ' inset' : ''}`}
-      title={<span className="toc-title">{bookTitle || '目录'}</span>}
-      extra={
-        <div className="toc-tabs">
-          <button className={tab === 'toc' ? 'active' : ''} onClick={() => setTab('toc')}>目录</button>
-          <button className={tab === 'marks' ? 'active' : ''} onClick={() => setTab('marks')}>
-            书签{bookmarks.length ? ` ${bookmarks.length}` : ''}
-          </button>
-        </div>
-      }
-      closable={false}
-    >
-      {tab === 'marks' ? (
-        <div className="bm-list">
-          {bookmarks.length === 0 ? (
-            <div className="toc-empty">还没有书签<br />阅读时按 B 或点顶栏的书签按钮添加</div>
-          ) : bookmarks.map((b) => (
-            <div
-              key={`${b.chapterId}:${b.para}`}
-              className="bm-item"
-              role="button"
-              onClick={() => {
-                onSelectBookmark(b);
-                onClose();
-              }}
-            >
-              <div className="bm-chapter">{b.chapterTitle}</div>
-              <div className="bm-excerpt">{b.excerpt || '章首'}</div>
-              <button
-                className="bm-remove"
-                title="删除书签"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRemoveBookmark(b);
+    <ConfigProvider theme={antdReaderTheme}>
+      <Drawer
+        open={open}
+        onClose={onClose}
+        placement="left"
+        width={340}
+        className={`toc-drawer${topInset ? ' inset' : ''}`}
+        title={<span className="toc-title" style={{ color: themeVars['--text-primary'] }}>{bookTitle || '目录'}</span>}
+        extra={
+          <div className="toc-tabs">
+            <button className={tab === 'toc' ? 'active' : ''} onClick={() => setTab('toc')}>目录</button>
+            <button className={tab === 'marks' ? 'active' : ''} onClick={() => setTab('marks')}>
+              书签{bookmarks.length ? ` ${bookmarks.length}` : ''}
+            </button>
+          </div>
+        }
+        closable={false}
+        styles={{
+          content: {
+            ...themeVars,
+            background: themeVars['--bg-primary'],
+            color: themeVars['--text-primary'],
+          },
+          header: {
+            background: themeVars['--bg-primary'],
+            color: themeVars['--text-primary'],
+            borderBottomColor: themeVars['--border'],
+          },
+          body: {
+            background: themeVars['--bg-primary'],
+            color: themeVars['--text-primary'],
+          },
+        }}
+      >
+        {tab === 'marks' ? (
+          <div className="bm-list">
+            {bookmarks.length === 0 ? (
+              <div className="toc-empty">还没有书签<br />阅读时按 B 或点顶栏的书签按钮添加</div>
+            ) : bookmarks.map((b) => (
+              <div
+                key={`${b.chapterId}:${b.para}`}
+                className="bm-item"
+                role="button"
+                onClick={() => {
+                  onSelectBookmark(b);
+                  onClose();
                 }}
               >
-                <CloseOutlined />
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : (<>
-      <div className="toc-search">
-        <Input
-          allowClear
-          placeholder={`共 ${chapters.length} 章，搜索章节名或输入序号`}
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            if (listRef.current) listRef.current.scrollTop = 0;
-            setScrollTop(0);
-          }}
-          onPressEnter={() => list[0] && pick(list[0].c)}
-        />
-      </div>
-      <div className="toc-list" ref={listRef} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
-        {list.length === 0 ? (
-          <div className="toc-empty">没有匹配的章节</div>
-        ) : (
-          <div style={{ height: list.length * ROW, position: 'relative' }}>
-            {list.slice(start, end).map(({ c }, k) => (
-              <button
-                key={c.id}
-                className={`toc-item${c.id === currentId ? ' active' : ''}`}
-                style={{ top: (start + k) * ROW, height: ROW }}
-                onClick={() => pick(c)}
-              >
-                <span className="toc-name">{c.title}</span>
-                {cachedIds?.has(c.id) && <CheckCircleFilled className="toc-cached" title="已缓存，断网也能读" />}
-                {c.isVip && <LockOutlined className="toc-lock" />}
-              </button>
+                <div className="bm-chapter">{b.chapterTitle}</div>
+                <div className="bm-excerpt">{b.excerpt || '章首'}</div>
+                <button
+                  className="bm-remove"
+                  title="删除书签"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemoveBookmark(b);
+                  }}
+                >
+                  <CloseOutlined />
+                </button>
+              </div>
             ))}
           </div>
-        )}
-      </div>
-      </>)}
-    </Drawer>
+        ) : (<>
+        <div className="toc-search">
+          <Input
+            allowClear
+            placeholder={`共 ${chapters.length} 章，搜索章节名或输入序号`}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (listRef.current) listRef.current.scrollTop = 0;
+              setScrollTop(0);
+            }}
+            onPressEnter={() => list[0] && pick(list[0].c)}
+          />
+        </div>
+        <div className="toc-list" ref={listRef} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+          {list.length === 0 ? (
+            <div className="toc-empty">没有匹配的章节</div>
+          ) : (
+            <div style={{ height: list.length * ROW, position: 'relative' }}>
+              {list.slice(start, end).map(({ c }, k) => (
+                <button
+                  key={c.id}
+                  className={`toc-item${c.id === currentId ? ' active' : ''}`}
+                  style={{ top: (start + k) * ROW, height: ROW }}
+                  onClick={() => pick(c)}
+                >
+                  <span className="toc-name">{c.title}</span>
+                  {cachedIds?.has(c.id) && <CheckCircleFilled className="toc-cached" title="已缓存，断网也能读" />}
+                  {c.isVip && <LockOutlined className="toc-lock" />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        </>)}
+      </Drawer>
+    </ConfigProvider>
   );
 }

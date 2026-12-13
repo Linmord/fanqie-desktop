@@ -1,0 +1,305 @@
+import { create } from 'zustand';
+import type { AudioTimepoint, AudioTone, Chapter } from '@/types';
+import * as api from '@/services/api';
+import { useReader } from '@/stores/reader';
+import { humanizeError } from '@/utils/toast';
+
+export const TITLE_PARA = 10000;
+export const AUDIO_RATES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+const TONE_KEY = 'fq-audio-tone';
+const RATE_KEY = 'fq-audio-rate';
+
+const loadStr = (key: string) => {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+};
+const load = (key: string) => Number(loadStr(key)) || 0;
+const keep = (key: string, v: number | string) => {
+  try { localStorage.setItem(key, String(v)); } catch { /* 存不了就算了 */ }
+};
+
+type PrepProgress = { stage: string; percent: number };
+
+interface StartArgs {
+  bookId: string;
+  bookTitle: string;
+  chapterId: string;
+  para: number;
+}
+
+interface AudioState {
+  /** 听书条是否开着；离开正文页也不关，音频在后台继续 */
+  open: boolean;
+  bookId: string;
+  bookTitle: string;
+  chapterId: string;
+  chapterTitle: string;
+  /** 当前朗读到的段评 idx（10000 = 章节标题） */
+  para: number;
+  /** 开始时的目录快照：离开正文页后还能继续上一章/下一章 */
+  chapters: Chapter[];
+  tones: AudioTone[];
+  toneKey: string;
+  rate: number;
+  playing: boolean;
+  loading: boolean;
+  time: { cur: number; total: number };
+  error: string;
+  prep: PrepProgress | null;
+
+  start: (args: StartArgs) => Promise<void>;
+  close: () => void;
+  toggle: () => void;
+  step: (delta: number) => boolean;
+  changeTone: (key: string) => void;
+  changeRate: (v: number) => void;
+  /** 从正文某段开始/跳转；chapterId 不同就换章 */
+  seekPara: (chapterId: string, para: number) => void;
+}
+
+/** 全局唯一的 audio 元素：Reader 卸载了也不销毁 */
+const el = new Audio();
+let token = 0;
+let pollTimer = 0;
+let points: AudioTimepoint[] = [];
+let backup = '';
+
+const stopPoll = () => {
+  if (pollTimer) {
+    window.clearInterval(pollTimer);
+    pollTimer = 0;
+  }
+};
+
+export const useAudio = create<AudioState>((set, get) => {
+  const chapterOf = (id: string) => get().chapters.find((c) => c.id === id);
+
+  const pollProgress = (tk: number, chId: string, toneId: string) => {
+    stopPoll();
+    set({ prep: { stage: 'download', percent: 0 } });
+    pollTimer = window.setInterval(async () => {
+      if (tk !== token) { stopPoll(); return; }
+      try {
+        const r = await fetch('/audio-progress?item=' + encodeURIComponent(chId) + '&tone=' + encodeURIComponent(toneId));
+        if (!r.ok) return;
+        const p = (await r.json()) as PrepProgress;
+        if (tk !== token) { stopPoll(); return; }
+        set({ prep: p });
+        if (p.stage === 'error' || p.percent >= 100) stopPoll();
+      } catch { /* 进度拿不到不影响播放 */ }
+    }, 350);
+  };
+
+  const playChapter = async (chId: string, para: number, tone: string) => {
+    const tk = ++token;
+    el.pause();
+    stopPoll();
+    points = [];
+    backup = '';
+    const chapter = chapterOf(chId);
+    set({
+      chapterId: chId,
+      chapterTitle: chapter?.title || '',
+      para,
+      loading: true,
+      error: '',
+      prep: null,
+      time: { cur: 0, total: NaN },
+    });
+    try {
+      const info = tone.startsWith('abook:')
+        ? await api.audioNarration(get().bookId, chId, tone.slice(6))
+        : await Promise.all([
+          api.audioPlayInfo(chId, Number(tone)),
+          api.audioTimepoints(get().bookId, chId, Number(tone)).catch(() => [] as AudioTimepoint[]),
+        ]).then(([i, pts]) => ({ ...i, points: pts }));
+      if (tk !== token) return;
+      const url = (info as { proxyUrl?: string }).proxyUrl || info.url;
+      backup = info.backupUrl;
+      if (!tone.startsWith('abook:')) pollProgress(tk, chId, tone);
+      points = info.points || [];
+      const from = para > 0
+        ? points.find((p) => p.para !== TITLE_PARA && p.para >= para)
+        : undefined;
+      el.onerror = () => {
+        if (tk !== token) return;
+        if (backup) {
+          el.src = backup;
+          backup = '';
+          el.play().catch(() => {});
+        } else {
+          stopPoll();
+          set({ loading: false, playing: false, error: '音频加载失败' });
+        }
+      };
+      el.onloadedmetadata = () => {
+        if (from && tk === token) el.currentTime = from.start / 1000;
+        el.onloadedmetadata = null;
+      };
+      el.src = url;
+      el.playbackRate = get().rate;
+      await el.play();
+    } catch (e) {
+      if (tk !== token) return;
+      stopPoll();
+      set({ loading: false });
+      if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'NotSupportedError')) return;
+      set({ error: humanizeError(e, '播放失败') });
+    }
+  };
+
+  return {
+    open: false,
+    bookId: '',
+    bookTitle: '',
+    chapterId: '',
+    chapterTitle: '',
+    para: 0,
+    chapters: [],
+    tones: [],
+    toneKey: '',
+    rate: AUDIO_RATES.includes(load(RATE_KEY)) ? load(RATE_KEY) : 1,
+    playing: false,
+    loading: false,
+    time: { cur: 0, total: NaN },
+    error: '',
+    prep: null,
+
+    start: async ({ bookId, bookTitle, chapterId, para }) => {
+      const chapters = useReader.getState().chapters;
+      set({
+        open: true,
+        bookId,
+        bookTitle,
+        chapters,
+        chapterId,
+        chapterTitle: chapters.find((c) => c.id === chapterId)?.title || '',
+        para,
+        tones: [],
+        toneKey: '',
+        error: '',
+      });
+      try {
+        const list = await api.audioTones(bookId);
+        if (get().bookId !== bookId || !get().open) return;
+        set({ tones: list });
+        if (!list.length) {
+          set({ loading: false, error: '这本书暂不支持听书' });
+          return;
+        }
+        const saved = loadStr(TONE_KEY);
+        const tone = list.find((t) => t.key === saved) || list.find((t) => t.kind === 'tts') || list[0];
+        set({ toneKey: tone.key });
+        await playChapter(chapterId, para, tone.key);
+      } catch (e) {
+        if (get().bookId !== bookId) return;
+        set({ tones: [], loading: false, error: humanizeError(e, '获取音色失败') });
+      }
+    },
+
+    close: () => {
+      token++;
+      stopPoll();
+      el.pause();
+      el.removeAttribute('src');
+      set({
+        open: false,
+        playing: false,
+        loading: false,
+        error: '',
+        prep: null,
+        chapterId: '',
+        chapterTitle: '',
+        para: 0,
+        tones: [],
+        toneKey: '',
+        time: { cur: 0, total: NaN },
+      });
+    },
+
+    toggle: () => {
+      if (get().error) {
+        playChapter(get().chapterId, get().para, get().toneKey);
+      } else if (el.paused) {
+        el.play().catch(() => {});
+      } else {
+        el.pause();
+      }
+    },
+
+    step: (delta) => {
+      const { chapters, chapterId, toneKey } = get();
+      const i = chapters.findIndex((c) => c.id === chapterId);
+      const next = chapters[i + delta];
+      if (!next) return false;
+      playChapter(next.id, 0, toneKey);
+      return true;
+    },
+
+    changeTone: (key) => {
+      set({ toneKey: key });
+      keep(TONE_KEY, key);
+      playChapter(get().chapterId, get().para, key);
+    },
+
+    changeRate: (v) => {
+      set({ rate: v });
+      keep(RATE_KEY, v);
+      el.playbackRate = v;
+    },
+
+    seekPara: (chapterId, para) => {
+      const st = get();
+      if (!st.open) return;
+      if (chapterId !== st.chapterId) {
+        playChapter(chapterId, para, st.toneKey);
+        return;
+      }
+      const p = para > 0
+        ? points.find((t) => t.para !== TITLE_PARA && t.para >= para)
+        : undefined;
+      set({ para });
+      if (p) el.currentTime = p.start / 1000;
+      else playChapter(chapterId, para, st.toneKey);
+    },
+  };
+});
+
+// audio 元素事件只绑一次
+if (!(window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound) {
+  (window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound = true;
+  el.addEventListener('timeupdate', () => {
+    const st = useAudio.getState();
+    if (!st.open) return;
+    const ms = el.currentTime * 1000;
+    const nextTime = { cur: el.currentTime, total: el.duration };
+    const p = points.find((t) => ms >= t.start && ms < t.end);
+    if (p && p.para !== st.para) useAudio.setState({ time: nextTime, para: p.para });
+    else useAudio.setState({ time: nextTime });
+  });
+  el.addEventListener('playing', () => {
+    stopPoll();
+    useAudio.setState({ playing: true, loading: false, prep: null });
+  });
+  el.addEventListener('pause', () => useAudio.setState({ playing: false }));
+  el.addEventListener('waiting', () => useAudio.setState({ loading: true }));
+  el.addEventListener('ended', () => {
+    if (!useAudio.getState().step(1)) useAudio.setState({ playing: false });
+  });
+}
+
+const ms = navigator.mediaSession;
+ms?.setActionHandler('play', () => useAudio.getState().toggle());
+ms?.setActionHandler('pause', () => useAudio.getState().toggle());
+ms?.setActionHandler('previoustrack', () => useAudio.getState().step(-1));
+ms?.setActionHandler('nexttrack', () => useAudio.getState().step(1));
+
+let lastMeta = '';
+useAudio.subscribe((s) => {
+  if (!ms || !s.chapterTitle) return;
+  const key = `${s.bookTitle}|${s.chapterTitle}`;
+  if (key === lastMeta) return;
+  lastMeta = key;
+  try {
+    ms.metadata = new MediaMetadata({ title: s.chapterTitle, artist: s.bookTitle, album: s.bookTitle });
+  } catch { /* 没有 MediaMetadata 就算了 */ }
+});

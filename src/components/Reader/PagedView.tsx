@@ -37,6 +37,8 @@ interface Props {
   marked?: Set<number>;
   /** 双击某段：从该段开始听书，透传给 SegmentView */
   onStartListen?: (chapterId: string, para: number) => void;
+  /** 听书条占着底部：给正文留出空间，别被播放条压住 */
+  listening?: boolean;
 }
 
 /** 两页之间、栏与栏之间的空隙 */
@@ -71,7 +73,8 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   const pageW = Math.max(240, Math.min(pageW0, spread === 2 ? (avail - GAP) / 2 : avail));
   const viewW = spread * pageW + (spread - 1) * GAP;
   const step = viewW + GAP;
-  const viewH = Math.max(200, size.h - V_MARGIN * 2);
+  // 听书时底部有播放条 + 上移的翻页条，留 132px；白天/夜间都不让正文被压住
+  const viewH = Math.max(200, size.h - V_MARGIN - (props.listening ? 132 : V_MARGIN));
 
   useEffect(() => {
     const el = outerRef.current;
@@ -197,6 +200,8 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   const wheelLock = useRef(false);
   const wheelTimer = useRef<number>();
   const onWheel = (e: React.WheelEvent) => {
+    // Ctrl/⌘ + 滚轮是正文缩放，不翻页
+    if (e.ctrlKey || e.metaKey) return;
     window.clearTimeout(wheelTimer.current);
     wheelTimer.current = window.setTimeout(() => { wheelLock.current = false; }, 250);
     if (wheelLock.current) return;

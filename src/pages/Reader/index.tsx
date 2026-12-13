@@ -18,6 +18,9 @@ import TocDrawer from '@/components/Reader/TocDrawer';
 import OfflineCachePanel from '@/components/Reader/OfflineCachePanel';
 import AudioBar from '@/components/Reader/AudioBar';
 import { fontStackOf } from '@/components/Reader/options';
+import { useAudio, TITLE_PARA } from '@/stores/audio';
+import { useReaderZoom, ZoomHint } from '@/components/Reader/useReaderZoom';
+import { readerThemeVars } from '@/components/Reader/readerTheme';
 import { useFonts } from '@/stores/fonts';
 import { splitParagraphs } from '@/components/Reader/text';
 import { BookmarkIcon } from '@/components/Reader/BookmarkIcon';
@@ -56,8 +59,6 @@ export default function Reader() {
   const [progress, setProgress] = useState(0);
   // 拖动进度条时预览的章节序号
   const [preview, setPreview] = useState<number | null>(null);
-  // 听书从哪章哪段开始；null 表示没在听
-  const [listenFrom, setListenFrom] = useState<{ chapterId: string; para: number } | null>(null);
   const lastTopRef = useRef(0);
   // 翻页模式的页码，用于右下角进度
   const [pageInfo, setPageInfo] = useState({ page: 0, count: 1 });
@@ -91,6 +92,12 @@ export default function Reader() {
   const [posKey, setPosKey] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const paged = settings.readingMode === 'page';
+  // 正文缩放：只作用于正文，工具栏/目录/听书条保持原尺寸
+  const { zoom, hint: zoomHint } = useReaderZoom();
+  const effFontSize = Math.round(settings.fontSize * zoom * 10) / 10;
+  const listening = useAudio((s) => s.open && s.bookId === bookId);
+  const audioChapterId = useAudio((s) => (s.open && s.bookId === bookId ? s.chapterId : ''));
+  const audioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.para : -1));
 
   // ---- 漫画 ----
   // 判定：详情页给的 comic 最准，正文里出现图片也能兜住（老服务端没有 comic 字段）
@@ -290,6 +297,136 @@ export default function Reader() {
     openAt(chapter);
   }, [openAt]);
 
+  // ---- 听书跟读：高亮始终跟随；是否把正文滚/翻过去由 settings.followAudio 决定 ----
+  const hlElRef = useRef<HTMLElement | null>(null);
+  const hlKeyRef = useRef('');
+  const audioJumpRef = useRef('');
+  const followJumpRef = useRef(false);
+  const followJumpTimer = useRef(0);
+  const forceRevealRef = useRef(false);
+  const [wakeTick, setWakeTick] = useState(0);
+
+  /** 听书跨章/跨段跳转期间，暂时别让滚动 track 把 currentId 改回旧章节，否则两边会互相拉扯。 */
+  const holdFollowJump = () => {
+    followJumpRef.current = true;
+    window.clearTimeout(followJumpTimer.current);
+    followJumpTimer.current = window.setTimeout(() => {
+      followJumpRef.current = false;
+    }, 700);
+  };
+
+  const clearListenHighlight = () => {
+    hlElRef.current?.classList.remove('reader-listening');
+    hlElRef.current = null;
+    hlKeyRef.current = '';
+  };
+
+  const revealListenEl = (el: HTMLElement, instant = false) => {
+    if (paged) {
+      pagedRef.current?.revealEl(el);
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) return;
+    const view = body.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (instant) {
+      body.scrollTop += r.top - view.top - body.clientHeight * 0.3;
+      return;
+    }
+    if (r.top < view.top + 40 || r.bottom > view.bottom - 80) {
+      const top = r.top - view.top - body.clientHeight * 0.3;
+      body.scrollBy({ top, behavior: 'smooth' });
+    }
+  };
+
+  const listenElVisible = () => {
+    if (!listening || !settings.followAudio) return false;
+    const el = hlElRef.current;
+    const body = bodyRef.current;
+    if (!el?.isConnected || !body) return false;
+    const r = el.getBoundingClientRect();
+    const v = body.getBoundingClientRect();
+    return r.bottom > v.top && r.top < v.bottom;
+  };
+
+  useLayoutEffect(() => {
+    if (!listening || !audioChapterId || isComic) {
+      forceRevealRef.current = false;
+      clearListenHighlight();
+      return;
+    }
+    const seg = segments.find((g) => g.chapter.id === audioChapterId);
+    const chapter = chapters.find((c) => c.id === audioChapterId);
+    const force = forceRevealRef.current;
+    if (!seg) {
+      // 章节还没进流里：保留 force，等 segments 到位后补一次 reveal
+      if (!settings.followAudio || !chapter || audioJumpRef.current === audioChapterId) return;
+      audioJumpRef.current = audioChapterId;
+      jump(chapter, 0);
+      return;
+    }
+    audioJumpRef.current = '';
+    // 翻页模式一次只排当前章；跟随开着就换到听书所在章
+    if (settings.followAudio && paged && audioChapterId !== currentId) {
+      if (chapter && audioJumpRef.current !== audioChapterId) {
+        audioJumpRef.current = audioChapterId;
+        jump(chapter, 0);
+      }
+      return;
+    }
+    if (settings.followAudio && !paged && audioChapterId !== currentId) {
+      holdFollowJump();
+      setCurrent(audioChapterId);
+    }
+
+    const raw = audioPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(audioPara);
+    const scope = containerRef.current?.querySelector<HTMLElement>(`[data-seg="${CSS.escape(audioChapterId)}"]`);
+    const el = audioPara === TITLE_PARA
+      ? scope?.querySelector<HTMLElement>('.reader-chapter-title') || null
+      : raw >= 0
+        ? scope?.querySelector<HTMLElement>(`.reader-para[data-para="${raw}"]`) || null
+        : null;
+    if (!el) return;
+    const key = `${audioChapterId}:${audioPara}`;
+    const changed = key !== hlKeyRef.current || hlElRef.current !== el;
+    if (changed) {
+      hlElRef.current?.classList.remove('reader-listening');
+      el.classList.add('reader-listening');
+      hlElRef.current = el;
+      hlKeyRef.current = key;
+    }
+    forceRevealRef.current = false;
+    if (settings.followAudio && (changed || force)) revealListenEl(el, force);
+  }, [
+    listening, audioChapterId, audioPara, settings.followAudio, segments, chapters,
+    currentId, paged, isComic, jump, setCurrent, wakeTick,
+  ]);
+
+  // 最小化再打开 / 从别的窗口切回来：强制把当前高亮段露出来一次
+  useEffect(() => {
+    if (!listening || !settings.followAudio) return;
+    let resizeTimer = 0;
+    const wake = () => {
+      forceRevealRef.current = true;
+      setWakeTick((v) => v + 1);
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') wake(); };
+    const onResize = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(wake, 180);
+    };
+    window.addEventListener('focus', wake);
+    window.addEventListener('resize', onResize);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(resizeTimer);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [listening, settings.followAudio]);
+
   useEffect(() => {
     if (!bookId) return;
     // 目录要等整本书的网页，正文不依赖它：并行先取当前章
@@ -429,6 +566,7 @@ export default function Reader() {
   // 离开阅读页时把还没写盘的位置存下来，并清空章节流
   useEffect(() => () => {
     if (saveTimer.current) savePosRef.current();
+    window.clearTimeout(followJumpTimer.current);
     useReader.getState().reset();
   }, []);
 
@@ -458,7 +596,10 @@ export default function Reader() {
     const ch = a.dataset.ch!;
     posRef.current = { ch, para: Number(a.dataset.para) || 0 };
     setPosKey(`${ch}:${posRef.current.para}`);
-    setCurrent(ch);
+    // 听书高亮就在眼前时，顶部那一行可能还是上一章的尾巴；这时别把当前章切走，
+    // 否则进度条/地址栏会跟听书章节来回跳。
+    const keepAudio = ch !== audioChapterId && listenElVisible();
+    if (!followJumpRef.current && !keepAudio) setCurrent(ch);
     const seg = body.querySelector<HTMLElement>(`[data-seg="${CSS.escape(ch)}"]`);
     if (seg) {
       const passed = body.getBoundingClientRect().top - seg.getBoundingClientRect().top;
@@ -508,7 +649,11 @@ export default function Reader() {
     lastTopRef.current = body.scrollTop;
     track();
     grow();
-  }, [segments, settings.fontSize, settings.lineHeight, settings.pageWidth, settings.fontFamily, fontsReady, settings.paraSpacing, settings.indent]); // eslint-disable-line react-hooks/exhaustive-deps
+    // 版面重排（补章、改字号、缩放）后，锚点恢复可能把听书高亮顶出视野；跟随时再钉回去。
+    if (listening && settings.followAudio && hlElRef.current?.isConnected) {
+      revealListenEl(hlElRef.current, true);
+    }
+  }, [segments, effFontSize, settings.lineHeight, settings.pageWidth, settings.fontFamily, fontsReady, settings.paraSpacing, settings.indent, listening, settings.followAudio]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onScroll = () => {
     const body = bodyRef.current;
@@ -643,7 +788,7 @@ export default function Reader() {
       const body = bodyRef.current;
       if (!body) return;
       // 翻一屏时留出约两行重叠，方便接上文
-      const overlap = settings.fontSize * settings.lineHeight * 2;
+      const overlap = effFontSize * settings.lineHeight * 2;
       const scroll = (top: number) => {
         e.preventDefault();
         body.scrollBy({ top, behavior: 'smooth' });
@@ -666,22 +811,25 @@ export default function Reader() {
   /** 从视口顶部那一段开始听；段落序号换成段评同款 idx，和音频时间轴对得上 */
   const startListen = () => {
     const pos = posRef.current;
-    if (!pos) return;
+    if (!pos || !bookId) return;
     const seg = useReader.getState().segments.find((g) => g.chapter.id === pos.ch);
-    setListenFrom({ chapterId: pos.ch, para: Math.max(0, seg?.paraIdx[pos.para] ?? 0) });
+    void useAudio.getState().start({
+      bookId,
+      bookTitle,
+      chapterId: pos.ch,
+      para: Math.max(0, seg?.paraIdx[pos.para] ?? 0),
+    });
   };
 
-  /** 双击某段：从该段开始听。para 是原始行号，换算成段评同款 idx 和音频时间轴对上。
-   *  只在已开启听书时生效，没开听书时双击不改状态，避免误触直接起播。
-   *  回调必须稳定：SegmentView 有 memo，换新引用会让整章段落白渲染一遍，
-   *  所以用函数式更新读当前是否在听，而不是把 listenFrom 放进依赖 */
+  /** Ctrl/⌘ + 双击某段：从该段开始听；已经在听就跳到该段。para 是原始行号。 */
   const startListenFrom = useCallback((chapterId: string, para: number) => {
-    setListenFrom((cur) => {
-      if (!cur) return cur;
-      const seg = useReader.getState().segments.find((g) => g.chapter.id === chapterId);
-      return { chapterId, para: Math.max(0, seg?.paraIdx[para] ?? 0) };
-    });
-  }, []);
+    if (!bookId) return;
+    const seg = useReader.getState().segments.find((g) => g.chapter.id === chapterId);
+    const idx = Math.max(0, seg?.paraIdx[para] ?? 0);
+    const audio = useAudio.getState();
+    if (audio.open && audio.bookId === bookId) audio.seekPara(chapterId, idx);
+    else void audio.start({ bookId, bookTitle, chapterId, para: idx });
+  }, [bookId, bookTitle]);
 
   const onComment = useCallback((p: CommentPara) => {
     setCommentCh(p.chapterId);
@@ -893,6 +1041,7 @@ export default function Reader() {
   const fontStack = fontStackOf(settings.fontFamily, fontsReady);
   // 阅读主题只作用于阅读页；antd 浮层（Aa 面板、抽屉）挂在容器内，才能拿到同一套颜色变量
   const readerDark = settings.theme === 'night' || settings.theme === 'ink' || (settings.theme === 'auto' && appDark);
+  const readerThemeStyle = useMemo(() => readerThemeVars(settings.theme, appDark), [settings.theme, appDark]);
   const showChrome = chromeVisible || settingsOpen || tocOpen || cacheOpen || preview !== null;
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];
@@ -933,7 +1082,7 @@ export default function Reader() {
   return (
     <ConfigProvider theme={antdConfig(readerDark)} getPopupContainer={() => containerRef.current || document.body}>
       <div
-        className={`reader-container${listenFrom ? ' listening' : ''}`}
+        className={`reader-container${listening ? ' listening' : ''}`}
         ref={containerRef}
         data-reader-theme={settings.theme === 'auto' ? undefined : settings.theme}
         style={{
@@ -945,6 +1094,19 @@ export default function Reader() {
           if (e.ctrlKey || e.metaKey) return; // 留给「Ctrl + 双击从这段听书」
           const t = e.target as HTMLElement;
           if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
+          // 听书时双击正文段落 = 跳到该段；双击空白才收/放工具栏
+          if (listening) {
+            const p = t.closest<HTMLElement>('.reader-para, .reader-chapter-title');
+            const ch = p?.closest<HTMLElement>('[data-seg]')?.dataset.seg;
+            if (p && ch) {
+              const seg = useReader.getState().segments.find((g) => g.chapter.id === ch);
+              const raw = Number(p.dataset.para) || 0;
+              const idx = p.classList.contains('reader-chapter-title') ? TITLE_PARA : Math.max(0, seg?.paraIdx[raw] ?? 0);
+              useAudio.getState().seekPara(ch, idx);
+              e.stopPropagation();
+              return;
+            }
+          }
           setChromeVisible((v) => !v);
         }}
       >
@@ -992,9 +1154,9 @@ export default function Reader() {
             </button>
             {!isComic && (
               <button
-                className={`reader-tool${listenFrom ? ' active' : ''}`}
-                title={listenFrom ? '关闭听书' : '听书'}
-                onClick={() => (listenFrom ? setListenFrom(null) : startListen())}
+                className={`reader-tool${listening ? ' active' : ''}`}
+                title={listening ? '关闭听书' : '听书'}
+                onClick={() => (listening ? useAudio.getState().close() : startListen())}
               >
                 <CustomerServiceOutlined />
               </button>
@@ -1007,7 +1169,16 @@ export default function Reader() {
               {fullScreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
             </button>
             <Popover
-              content={<SettingsPanel comic={isComic} canPage={comicPaged} />}
+              content={(
+                <div className="reader-themed-popover" style={readerThemeStyle}>
+                  <SettingsPanel comic={isComic} canPage={comicPaged} />
+                </div>
+              )}
+              overlayInnerStyle={{
+                background: readerThemeStyle['--bg-primary'],
+                color: readerThemeStyle['--text-primary'],
+                border: `1px solid ${readerThemeStyle['--border']}`,
+              }}
               trigger="click"
               placement="bottomRight"
               arrow={false}
@@ -1062,7 +1233,8 @@ export default function Reader() {
           <PagedView
             ref={pagedRef}
             seg={segments.find((g) => g.chapter.id === currentId)}
-            settings={settings}
+            settings={{ ...settings, fontSize: effFontSize }}
+            listening={listening}
             fontStack={fontStack}
             loggedIn={loggedIn}
             onComment={onComment}
@@ -1101,7 +1273,7 @@ export default function Reader() {
             <div
               className="reader-text"
               style={{
-                fontSize: settings.fontSize,
+                fontSize: effFontSize,
                 lineHeight: settings.lineHeight,
                 fontFamily: fontStack,
                 ['--reader-width' as string]: `${settings.pageWidth}px`,
@@ -1207,20 +1379,8 @@ export default function Reader() {
           />
         )}
 
-        {bookId && listenFrom && (
-          <AudioBar
-            bookId={bookId}
-            bookTitle={bookTitle}
-            rootRef={containerRef}
-            start={listenFrom}
-            onFollow={(id) => {
-              const c = useReader.getState().chapters.find((x) => x.id === id);
-              if (c) jump(c);
-            }}
-            onRevealEl={paged ? (el) => pagedRef.current?.revealEl(el) : undefined}
-            onClose={() => setListenFrom(null)}
-          />
-        )}
+        <ZoomHint value={zoomHint} />
+        {bookId && listening && <AudioBar hidden={!showChrome} />}
 
         <TocDrawer
           open={tocOpen}

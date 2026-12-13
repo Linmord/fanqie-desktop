@@ -555,7 +555,7 @@ body {
   bottom: 76px;
 }
 
-.reader-container.listening .reader-text {
+.reader-container.listening .reader-text:not(.reader-columns) {
   padding-bottom: 180px;
 }
 
@@ -574,6 +574,14 @@ body {
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+
+/* 听书条跟工具栏一起自动收起，但保留占位，正文不会因为收起而重排 */
+.audio-bar.bar-hidden {
+  transform: translate(-50%, calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
 }
 
 .audio-btn {
@@ -608,14 +616,13 @@ body {
   height: 36px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 16px;
 }
 
 .audio-play:hover:not(:disabled) {
-  background: var(--accent);
-  color: #fff;
-  opacity: 0.9;
+  background: var(--accent-hover);
+  color: var(--on-accent);
 }
 
 .audio-info {
@@ -649,6 +656,35 @@ body {
 .audio-select {
   flex: none;
   font-size: 12px;
+}
+
+.reader-select-popup {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+
+.reader-select-popup .ant-select-item {
+  color: var(--text-primary);
+}
+
+.reader-select-popup .ant-select-item-group,
+.reader-select-popup .ant-select-item-option-state,
+.reader-select-popup .ant-select-item-empty {
+  color: var(--text-secondary);
+}
+
+.reader-select-popup .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: var(--hover-bg);
+}
+
+.reader-select-popup .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.reader-select-popup .ant-select-item-option-selected .ant-select-item-option-state {
+  color: var(--accent);
 }
 
 .audio-tone-option {
@@ -774,11 +810,11 @@ body {
 }
 
 ::highlight(reader-search) {
-  background-color: rgba(201, 100, 66, 0.22);
+  background-color: color-mix(in srgb, var(--accent, #C96442) 22%, transparent);
 }
 
 ::highlight(reader-search-current) {
-  background-color: rgba(201, 100, 66, 0.55);
+  background-color: color-mix(in srgb, var(--accent, #C96442) 55%, transparent);
   color: var(--text-primary);
 }
 
@@ -946,7 +982,7 @@ body {
   border-radius: 8px;
   background: var(--hover-bg);
   font-size: 13px;
-  color: var(--text);
+  color: var(--text-primary);
 }
 .cache-actions {
   display: flex;
@@ -956,7 +992,7 @@ body {
 .cache-err {
   margin: 0;
   font-size: 12px;
-  color: #f5222d;
+  color: var(--danger);
 }
 
 .toc-cached {
@@ -1995,6 +2031,12 @@ body {
 .reader-aa {
   font-family: var(--font-serif);
   font-weight: 600;
+}
+
+.reader-themed-popover {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-radius: 8px;
 }
 
 .reader-settings {
@@ -3050,11 +3092,6 @@ body {
   background: #fff;
 }
 
-/* 听书条底部贴一条进度条，加载时显示 */
-.audio-bar {
-  position: relative;
-}
-
 .audio-bar .progress-track {
   position: absolute;
   left: 0;
@@ -3064,10 +3101,141 @@ body {
   border-radius: 0;
 }
 
+/* ---------- 全局迷你播放器：离开正文页后停在左下角 ---------- */
+.mini-player {
+  position: fixed;
+  left: 240px;
+  bottom: 20px;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: min(420px, calc(100vw - 40px));
+  padding: 8px 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
+}
+
+.mini-player.in-reader {
+  left: 20px;
+}
+
+.mini-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'flag time'
+    'title title'
+    'chapter chapter'
+    'bar bar';
+  gap: 2px 8px;
+  padding: 0 4px;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mini-flag {
+  grid-area: flag;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.mini-time {
+  grid-area: time;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-title {
+  grid-area: title;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mini-chapter {
+  grid-area: chapter;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.mini-progress {
+  grid-area: bar;
+  height: 2px;
+  margin-top: 3px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.mini-progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+
+.mini-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.mini-play {
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+}
+
 /* 打开章节 / 加载本话时，加载条下面跟一条不确定进度条 */
 .loading .progress-track,
 .comic-loading .progress-track {
   margin-top: 10px;
   width: min(320px, 60vw);
+}
+
+/* 正文缩放提示：底部居中、听书条上方的小胶囊，出现时淡入，不拦点击 */
+.reader-zoom-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  z-index: 5;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: reader-zoom-hint-in 0.18s ease-out;
+}
+
+@keyframes reader-zoom-hint-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 

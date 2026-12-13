@@ -1,11 +1,14 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Button, Drawer, Image, Input, Segmented, Spin } from 'antd';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, ConfigProvider, Drawer, Image, Input, Segmented, Spin } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { LikeFilled, LikeOutlined, UserOutlined } from '@ant-design/icons';
 import type { ParaComment } from '@/types';
 import * as api from '@/services/api';
 import { useAccount } from '@/stores/account';
+import { useReader } from '@/stores/reader';
+import { useTheme } from '@/stores/theme';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
+import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 
 interface Props {
   bookId: string;
@@ -292,6 +295,10 @@ function Composer({
 
 export default function CommentDrawer({ bookId, itemId, para, onClose, onPosted }: Props) {
   const { ready, init } = useAccount();
+  const readerTheme = useReader((s) => s.settings.theme);
+  const appDark = useTheme((s) => s.dark);
+  const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
+  const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
   const [sort, setSort] = useState(1);
   const [comments, setComments] = useState<ParaComment[]>([]);
   const [cursor, setCursor] = useState('');
@@ -358,7 +365,7 @@ export default function CommentDrawer({ bookId, itemId, para, onClose, onPosted 
     }
   };
 
-  return (
+  const drawer = (
     <Drawer
       open={!!para}
       onClose={onClose}
@@ -383,6 +390,27 @@ export default function CommentDrawer({ bookId, itemId, para, onClose, onPosted 
           onSent={onSent}
         />
       )}
+      styles={{
+        content: {
+          ...themeVars,
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+        },
+        header: {
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+          borderBottomColor: themeVars['--border'],
+        },
+        body: {
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+        },
+        footer: {
+          background: themeVars['--bg-primary'],
+          color: themeVars['--text-primary'],
+          borderTopColor: themeVars['--border'],
+        },
+      }}
     >
       <Ctx.Provider value={{ bookId, onReply, emojis }}>
         {para && <blockquote className="cmt-quote">{para.text}</blockquote>}
@@ -405,4 +433,6 @@ export default function CommentDrawer({ bookId, itemId, para, onClose, onPosted 
       </div>
     </Drawer>
   );
+
+  return <ConfigProvider theme={antdReaderTheme}>{drawer}</ConfigProvider>;
 }

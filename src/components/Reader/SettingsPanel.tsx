@@ -1,15 +1,19 @@
-import { useEffect } from 'react';
-import { message } from 'antd';
+import { useEffect, useMemo } from 'react';
+import { ConfigProvider, message, Slider } from 'antd';
 import { CloseOutlined, MinusOutlined, PlusOutlined } from '@ant-design/icons';
 import { useReader } from '@/stores/reader';
 import { useFonts } from '@/stores/fonts';
+import { useTheme } from '@/stores/theme';
 import type { ReaderFontId } from '@/types';
 import {
   COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, CUSTOM_FONT_PREFIX, FONT_SIZE, FONTS, INDENTS,
-  LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READING_MODES, THEMES,
+  LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READER_ZOOM, READING_MODES, THEMES,
 } from './options';
 import AutoSpeedSlider from './AutoSpeedSlider';
-import { Slider } from 'antd';
+import { readerAntdTheme, readerThemeVars } from './readerTheme';
+
+const nextZoom = (zoom: number, delta: number) =>
+  Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, Math.round((zoom + delta) * 100) / 100));
 
 function Seg<T extends string | number>({ options, value, onChange, disabled }: {
   options: { value: T; label: string }[];
@@ -105,7 +109,11 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
 /** 「Aa」浮层：翻页方式、字号、行高、段距、缩进、宽度、字体、主题，改动立即生效 */
 export default function SettingsPanel({ comic, canPage = true }: { comic?: boolean; canPage?: boolean }) {
   const { settings, updateSettings } = useReader();
-  const { fontSize } = settings;
+  const readerTheme = useReader((s) => s.settings.theme);
+  const appDark = useTheme((s) => s.dark);
+  const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
+  const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
+  const { fontSize, readerZoom } = settings;
   const fonts = useFonts();
 
   useEffect(() => {
@@ -136,9 +144,15 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
     await fonts.remove(id).catch((e) => message.error(errText(e)));
   };
 
-  if (comic) return <ComicSettings canPage={canPage} />;
+  if (comic) {
+    return (
+      <ConfigProvider theme={antdReaderTheme}>
+        <ComicSettings canPage={canPage} />
+      </ConfigProvider>
+    );
+  }
 
-  return (
+  const panel = (
     <div className="reader-settings">
       <div className="rs-row">
         <span className="rs-label">翻页</span>
@@ -155,6 +169,32 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
             <PlusOutlined />
           </button>
         </div>
+      </div>
+      <div className="rs-row">
+        <span className="rs-label">缩放</span>
+        <div className="rs-stepper">
+          <button
+            disabled={readerZoom <= READER_ZOOM.min}
+            onClick={() => updateSettings({ readerZoom: nextZoom(readerZoom, -READER_ZOOM.step) })}
+          >
+            <MinusOutlined />
+          </button>
+          <span className="rs-value">{Math.round(readerZoom * 100)}%</span>
+          <button
+            disabled={readerZoom >= READER_ZOOM.max}
+            onClick={() => updateSettings({ readerZoom: nextZoom(readerZoom, READER_ZOOM.step) })}
+          >
+            <PlusOutlined />
+          </button>
+        </div>
+      </div>
+      <div className="rs-row">
+        <span className="rs-label" style={{ width: 52 }}>听书跟随</span>
+        <Seg
+          options={[{ value: 'on', label: '跟随' }, { value: 'off', label: '不跟随' }]}
+          value={settings.followAudio ? 'on' : 'off'}
+          onChange={(v) => updateSettings({ followAudio: v === 'on' })}
+        />
       </div>
       <div className="rs-row">
         <span className="rs-label">行距</span>
@@ -220,4 +260,6 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
       </div>
     </div>
   );
+
+  return <ConfigProvider theme={antdReaderTheme}>{panel}</ConfigProvider>;
 }

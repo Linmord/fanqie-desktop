@@ -59,7 +59,7 @@ export default function GroupBar({ items, active, onSelect, kind, kindCounts, on
   const { groups, books, create, rename, remove } = useShelfGroups();
   const count = (id: string) => items.filter((i) => (books[i.book.id] || UNGROUPED) === id).length;
 
-  const chip = (key: string, label: string, n: number, on: boolean, onClick: () => void) => (
+  const chip = (label: string, n: number, on: boolean, onClick: () => void) => (
     <button className={`category-tab${on ? ' active' : ''}`} onClick={onClick}>
       {label}
       {n > 0 && <span className="tab-count">{n}</span>}
@@ -68,9 +68,8 @@ export default function GroupBar({ items, active, onSelect, kind, kindCounts, on
 
   return (
     <div className="category-tabs shelf-groups">
-      {chip('', '全部', items.length, !active && !kind, () => onKind(''))}
+      {chip('全部', items.length, !active && !kind, () => onKind(''))}
       {KIND_ORDER.map((k) => chip(
-        k,
         KIND_LABELS[k],
         kindCounts[k],
         kind === k,
@@ -94,10 +93,10 @@ export default function GroupBar({ items, active, onSelect, kind, kindCounts, on
             },
           }}
         >
-          {chip(g.id, g.name, count(g.id), active === g.id, () => onSelect(g.id))}
+          {chip(g.name, count(g.id), active === g.id, () => onSelect(g.id))}
         </Dropdown>
       ))}
-      {groups.length > 0 && chip(UNGROUPED, '未分组', count(UNGROUPED), active === UNGROUPED, () => onSelect(UNGROUPED))}
+      {groups.length > 0 && chip('未分组', count(UNGROUPED), active === UNGROUPED, () => onSelect(UNGROUPED))}
       <button
         className="category-tab group-add"
         onClick={() => ask('新建分组', '', async (name) => onSelect(await create(name)))}

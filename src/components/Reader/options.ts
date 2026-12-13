@@ -2,6 +2,9 @@ import type { ComicMode, ComicViewMode, ReaderFontId, ReaderSettings, ReaderThem
 
 export const FONT_SIZE = { min: 14, max: 28 };
 
+/** 正文缩放：0.75–2 倍，按 0.1 步进 */
+export const READER_ZOOM = { min: 0.75, max: 2, step: 0.1, fallback: 1 };
+
 export const READING_MODES: { value: ReadingMode; label: string }[] = [
   { value: 'scroll', label: '滚动' },
   { value: 'page', label: '翻页' },
@@ -116,6 +119,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   readingMode: 'scroll',
   paraSpacing: 0.6,
   indent: true,
+  readerZoom: READER_ZOOM.fallback,
+  followAudio: true,
   comicMode: 'vertical',
   comicWidth: 0,
   autoReadMs: AUTO_READ.fallback,
@@ -128,6 +133,12 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+};
+
+const clampZoom = (v: unknown, fallback: number) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, Math.round(n * 100) / 100));
 };
 
 const pick = <T,>(list: { value: T }[], v: unknown, fallback: T): T =>
@@ -149,6 +160,8 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     readingMode: pick(READING_MODES, raw?.readingMode, d.readingMode),
     paraSpacing: pick(PARA_SPACINGS, raw?.paraSpacing, d.paraSpacing),
     indent: typeof raw?.indent === 'boolean' ? raw.indent : d.indent,
+    readerZoom: clampZoom(raw?.readerZoom, d.readerZoom),
+    followAudio: typeof raw?.followAudio === 'boolean' ? raw.followAudio : d.followAudio,
     comicMode: pick(COMIC_MODES, raw?.comicMode, d.comicMode),
     comicWidth: pick(COMIC_WIDTHS, raw?.comicWidth, d.comicWidth),
     autoReadMs: clampNum(raw?.autoReadMs, AUTO_READ.min, AUTO_READ.max, d.autoReadMs),
