@@ -3,15 +3,24 @@
 Go + React + TypeScript + Webview_go
 
 <p align="center">
-  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页：推荐、漫画、短剧、完本、番茄、黑马、热搜、听书、巅峰九个榜，换一批随时刷">
+  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页：实时榜单，左侧栏带打开的标签、下载任务与最近在看">
 </p>
 
-<p align="center">
-  <img src="./docs/screenshots/comic.jpg" width="880" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="top">
+      <img src="./docs/screenshots/comic.jpg" width="520" alt="漫画横屏：双页视野，底部导航带自动阅读开关">
+      <br><sub>横屏 · 双页视野</sub>
+    </td>
+    <td align="center" valign="top">
+      <img src="./docs/screenshots/comic-portrait.jpg" width="240" alt="漫画竖屏：单页大图，适合条漫与竖版分镜">
+      <br><sub>竖屏 · 单页大图</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
-  <img src="./docs/screenshots/drama.jpg" width="880" alt="短剧播放页：选集、简介与本地转码播放">
+  <img src="./docs/screenshots/drama.jpg" width="880" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
 </p>
 
 > ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
