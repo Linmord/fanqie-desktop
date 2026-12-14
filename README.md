@@ -3,23 +3,22 @@
 Go + React + TypeScript + Webview_go
 
 <p align="center">
-  <img src="./docs/screenshots/home.jpg" width="880" alt="发现页：实时榜单，左侧栏带打开的标签、下载任务与最近在看">
+  <img src="./docs/screenshots/home.jpg" width="880" height="500" alt="发现页：实时榜单，左侧栏带打开的标签、下载任务与最近在看">
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/comic.jpg" width="880" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+  <img src="./docs/screenshots/comic.jpg" width="880" height="500" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
 </p>
 
 <table align="center">
   <tr>
-    <td align="center" valign="top">
-      <img src="./docs/screenshots/drama.jpg" width="600" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
-      <br><sub>短剧 · 选集与本地转码播放</sub>
+        <td align="left" valign="top">
+      <img src="./docs/screenshots/comic-portrait.jpg" width="200" height="400" alt="漫画竖屏：单页大图，适合条漫与竖版分镜">
     </td>
-    <td align="center" valign="top">
-      <img src="./docs/screenshots/comic-portrait.jpg" width="235" alt="漫画竖屏：单页大图，适合条漫与竖版分镜">
-      <br><sub>漫画竖屏 · 单页大图</sub>
+    <td align="right" valign="top">
+      <img src="./docs/screenshots/drama.jpg" width="700" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
     </td>
+
   </tr>
 </table>
 
@@ -28,7 +27,7 @@ Go + React + TypeScript + Webview_go
 ## 功能
 
 - **发现 / 搜索**：App 侧真实榜单（推荐 / 漫画 / 短剧 / 完本 / 番茄 / 黑马 / 热搜 / 听书 / 巅峰），换一批随时刷
-- **短剧**：书城短剧推荐、播放页，本地转码，不依赖外部播放器
+- **短剧**：书城短剧推荐、播放页，本地转码(需配置ffmepg目录）
 - **书架 / 历史**：云书架同步；「历史」能拉到全部阅读记录，包括只点开过封面没读正文的书；书架支持分组（分组栏筛选、右键书籍移到分组、右键分组重命名或删除）
 - **阅读器**：连续章节、双页翻页、书签、章内搜索、四种主题（跟随应用 / 象牙 / 纸张 / 羊皮纸 / 护眼绿 / 雾蓝 / 夜间 / 墨黑）、字号行距可调，可导入自己的 ttf/otf 字体；自动阅读（滚动和翻页两种模式都支持，停留时长可调，手动一碰就暂停）；正文疑似截断时给提示与「重新加载」
 - **漫画**：图片流阅读，上下滚动 / 日漫 / 普通三种翻页，跨章连读（翻到章末继续滑就接下一话），自动阅读（底部导航开关 + 设置里调速度、预载张数），离线逐图下载；书架、历史、离线里的漫画封面带「漫」字角标
