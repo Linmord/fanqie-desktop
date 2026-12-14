@@ -21,7 +21,8 @@ export function bookKind(b?: { audio?: boolean; comic?: boolean; drama?: boolean
 }
 
 /** 离线条目：本地听书清单单独带 audio 标记 */
-export function offlineKind(it: OfflineItem | { audio?: boolean; comic?: boolean }): ShelfKind {
+export function offlineKind(it: OfflineItem | { audio?: boolean; comic?: boolean; drama?: boolean }): ShelfKind {
+  if ('drama' in it && it.drama) return 'drama';
   if ('audio' in it && it.audio) return 'audio';
   return it.comic ? 'comic' : 'novel';
 }

@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useReader, prefetchChapter } from '@/stores/reader';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
+import { useSidebarTabs } from '@/stores/tabs';
 import { ConfigProvider, Popover, Slider } from 'antd';
 import {
   CaretRightOutlined, CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined,
@@ -107,15 +108,23 @@ export default function Reader() {
 
   // ---- 漫画 ----
   // 判定：只认详情页给的 comic 结论。
-  const [comicInfo, setComicInfo] = useState<{ comic: boolean; layout?: 'all' | 'vertical'; dramaSeriesId?: string } | null>(null);
-  const dramaSeriesId = comicInfo?.dramaSeriesId;
+  const [comicInfo, setComicInfo] = useState<{
+    bookId: string;
+    comic: boolean;
+    layout?: 'all' | 'vertical';
+    dramaSeriesId?: string;
+    title?: string;
+    cover?: string;
+  } | null>(null);
+  const currentComicInfo = comicInfo?.bookId === bookId ? comicInfo : null;
+  const dramaSeriesId = currentComicInfo?.dramaSeriesId;
   const curSeg = segments.find((g) => g.chapter.id === currentId);
   const comicImages = curSeg?.images || [];
   // 只认书目详情里的 comic_book_type 结论。插图章节（轻小说、图解读物）也会
   // 返回 images，不能拿图片当漫画判据，否则正文会被抢走。
-  const isComic = !!comicInfo?.comic;
+  const isComic = !!currentComicInfo?.comic;
   // 长条漫只给上下模式；能左右翻的书三种模式都开着
-  const comicPaged = isComic && canTurnPages(comicImages, comicInfo?.layout);
+  const comicPaged = isComic && canTurnPages(comicImages, currentComicInfo?.layout);
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
 
@@ -228,11 +237,37 @@ export default function Reader() {
   useEffect(() => {
     if (!bookId) return;
     let alive = true;
+    setComicInfo(null);
     api.bookDetail(bookId).then((d) => {
-      if (alive && d) setComicInfo({ comic: !!d.comic, layout: d.comicLayout, dramaSeriesId: d.seriesId });
+      if (alive && d) {
+        setComicInfo({
+          bookId,
+          comic: !!d.comic,
+          layout: d.comicLayout,
+          dramaSeriesId: d.seriesId,
+          title: d.title,
+          cover: d.cover,
+        });
+      }
     }).catch(() => { /* 取不到就只靠正文里的图片判断 */ });
     return () => { alive = false; };
   }, [bookId]);
+
+  const openSidebarTab = useSidebarTabs((s) => s.openTab);
+  const tabTitle = bookTitle || currentComicInfo?.title || '';
+  const tabCover = shelfBook?.cover || currentComicInfo?.cover || '';
+  const tabComic = currentComicInfo?.comic ?? !!shelfBook?.comic;
+  const tabChapterId = currentId || chapterId;
+  useEffect(() => {
+    if (!bookId || !tabChapterId || !tabTitle || shelfBook?.drama) return;
+    openSidebarTab({
+      bookId,
+      title: tabTitle,
+      cover: tabCover,
+      kind: tabComic ? 'comic' : 'novel',
+      href: `/reader/${bookId}/${tabChapterId}`,
+    });
+  }, [bookId, tabChapterId, tabTitle, tabCover, tabComic, shelfBook?.drama, openSidebarTab]);
 
   const updateProgress = useBookshelf((s) => s.updateProgress);
   const savePosition = useBookshelf((s) => s.savePosition);
@@ -1531,7 +1566,7 @@ export default function Reader() {
             bookId={bookId}
             bookTitle={bookTitle || curChapter?.title || ''}
             cover={shelfBook?.cover || ''}
-            comicLayout={comicInfo?.layout}
+            comicLayout={currentComicInfo?.layout}
             chapters={chapters}
             onCachedChange={refreshCached}
           />

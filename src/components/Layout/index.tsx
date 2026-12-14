@@ -13,15 +13,21 @@ import {
   SettingOutlined,
   HistoryOutlined,
   DownOutlined,
+  AppstoreOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
 import { useReader } from '@/stores/reader';
 import { useRecentHistory } from '@/stores/recent';
+import { useSidebarTabs, type SidebarTab } from '@/stores/tabs';
 import { THEMES } from '@/components/Reader/options';
 import type { ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
+import DownloadTasks from '@/components/DownloadTasks';
+import { useDramaDownloads } from '@/stores/dramaDownloads';
+import { useAudioDownloads } from '@/stores/audioDownloads';
 import { readLocalAudioHistory } from '@/services/audioLocal';
 import { readLocalDramaHistory } from '@/services/dramaLocal';
 import {
@@ -47,6 +53,12 @@ const navItems = [
   { to: '/bookshelf', icon: <BookOutlined />, label: '书架' },
 ];
 
+const tabKindLabel = {
+  novel: '小说',
+  comic: '漫画',
+  drama: '短剧',
+} as const;
+
 export default function Layout() {
   const { user, ready, init, openLogin, logout } = useAccount();
   const { appearance } = useTheme();
@@ -56,8 +68,17 @@ export default function Layout() {
   const historyLoading = useRecentHistory((s) => s.loading);
   const historyError = useRecentHistory((s) => s.error);
   const refreshHistory = useRecentHistory((s) => s.refresh);
+  const tabs = useSidebarTabs((s) => s.tabs);
+  const closeSidebarTab = useSidebarTabs((s) => s.closeTab);
+  const dramaAttention = useDramaDownloads((s) => s.attention);
+  const audioAttention = useAudioDownloads((s) => s.attention);
+  const downloadAttention = Math.max(dramaAttention, audioAttention);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [tabsOpen, setTabsOpen] = useState(
+    () => !window.matchMedia('(max-width: 820px)').matches,
+  );
   const nav = useNavigate();
   const location = useLocation();
 
@@ -74,9 +95,21 @@ export default function Layout() {
     if (recentOpen) void refreshHistory();
   }, [recentOpen, refreshHistory, user]);
 
+  useEffect(() => {
+    if (!downloadAttention) return;
+    setDownloadsOpen(true);
+    setTabsOpen(false);
+    setRecentOpen(false);
+  }, [downloadAttention]);
+
   const openRecent = (entry: RecentEntry) => {
     nav(recentHref(entry));
     if (window.matchMedia('(max-width: 820px)').matches) setRecentOpen(false);
+  };
+
+  const openSidebarTab = (tab: SidebarTab) => {
+    nav(tab.href);
+    if (window.matchMedia('(max-width: 820px)').matches) setTabsOpen(false);
   };
 
   const appearanceMenu: MenuProps = {
@@ -139,13 +172,96 @@ export default function Layout() {
           ))}
         </nav>
 
+        <section className={`sidebar-tabs${tabsOpen ? ' open' : ''}`} aria-label="打开的标签">
+          <button
+            type="button"
+            className="sidebar-tabs-toggle"
+            aria-expanded={tabsOpen}
+            title="打开的标签"
+            onClick={() => {
+              if (window.matchMedia('(max-width: 820px)').matches) setRecentOpen(false);
+              setDownloadsOpen(false);
+              setTabsOpen((open) => !open);
+            }}
+          >
+            <AppstoreOutlined />
+            <span>打开的标签</span>
+            {tabs.length > 0 && <span className="sidebar-tabs-count">{tabs.length}</span>}
+            <DownOutlined className="sidebar-tabs-arrow" />
+          </button>
+          {tabsOpen && (
+            <div className="sidebar-tabs-body">
+              {tabs.length > 0 ? tabs.map((tab) => (
+                <div className="sidebar-tab-row" key={`${tab.kind}:${tab.bookId}`}>
+                  <button
+                    type="button"
+                    className="sidebar-tab"
+                    title={`${tab.title} · ${tabKindLabel[tab.kind]}`}
+                    onClick={() => openSidebarTab(tab)}
+                  >
+                    <span className="sidebar-tab-cover" aria-hidden>
+                      <span>{tab.title.slice(0, 1)}</span>
+                      {tab.cover && (
+                        <img
+                          src={tab.cover}
+                          alt=""
+                          loading="lazy"
+                          draggable={false}
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      )}
+                    </span>
+                    <span className="sidebar-tab-name">{tab.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sidebar-tab-close"
+                    title="关闭标签"
+                    aria-label={`关闭 ${tab.title}`}
+                    onClick={() => closeSidebarTab(tab.bookId)}
+                  >
+                    <CloseOutlined />
+                  </button>
+                </div>
+              )) : (
+                <div className="sidebar-tabs-empty">打开小说、漫画或短剧后会出现在这里</div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <DownloadTasks
+          open={downloadsOpen}
+          onOpen={() => {
+            setDownloadsOpen(true);
+            setTabsOpen(false);
+            setRecentOpen(false);
+          }}
+          onToggle={() => {
+            setDownloadsOpen((open) => {
+              const next = !open;
+              if (next) {
+                setTabsOpen(false);
+                setRecentOpen(false);
+              }
+              return next;
+            });
+          }}
+        />
+
         <section className={`sidebar-recent${recentOpen ? ' open' : ''}`} aria-label="最近在看">
           <button
             type="button"
             className="sidebar-recent-toggle"
             aria-expanded={recentOpen}
             title="最近在看"
-            onClick={() => setRecentOpen((open) => !open)}
+            onClick={() => {
+              if (window.matchMedia('(max-width: 820px)').matches) setTabsOpen(false);
+              setDownloadsOpen(false);
+              setRecentOpen((open) => !open);
+            }}
           >
             <HistoryOutlined />
             <span>最近在看</span>

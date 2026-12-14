@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { Dropdown, type MenuProps } from 'antd';
 import { useBookshelf } from '@/stores/bookshelf';
+import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useShelfGroups } from '@/stores/shelfGroups';
 import { useAccount } from '@/stores/account';
 import { useReader } from '@/stores/reader';
@@ -46,9 +47,17 @@ function whenText(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function sizeText(bytes?: number): string {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(n / 1024 ** 2))} MB`;
+}
+
 export default function Bookshelf() {
   const { items, loading, syncing, load, sync, remove } = useBookshelf();
   const { user, openLogin } = useAccount();
+  const dramaJobs = useDramaDownloads((s) => s.jobs);
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   // 选项卡放在 URL 里，刷新和分享都能停在同一个位置
@@ -127,7 +136,10 @@ export default function Bookshelf() {
   // 分类筛选后的列表：标题上的总数仍按全量算，只有卡片按分类过滤
   const histShown = kind ? histAll.filter((i) => bookKind(i.book) === kind) : histAll;
   const offlineShown = kind ? offlineItems.filter((i) => offlineKind(i) === kind) : offlineItems;
+  const dramaOfflineShown = offlineShown.filter((it) => it.drama);
+  const textOfflineShown = offlineShown.filter((it) => !it.drama);
   const audioOfflineShown = !kind || kind === 'audio' ? audioOffline : [];
+  const dramaBusy = Object.values(dramaJobs).some(isDramaJobActive);
 
   // 书籍卡片的右键菜单：移到分组、移出书架
   const cardMenu = (bookId: string): MenuProps => {
@@ -159,31 +171,51 @@ export default function Bookshelf() {
     if (!api.canOffline) return;
     let alive = true;
     let timer = 0;
-    const tick = () => {
-      api
-        .offlineList()
-        .then((list) => {
-          if (!alive) return;
-          const map: Record<string, OfflineItem> = {};
-          list.forEach((it) => {
-            map[it.bookId] = it;
-          });
-          setOfflineMap(map);
-          setOfflineItems(list);
-          setOfflineLoaded(true);
-          const busy = list.some((it) => it.state === 'downloading');
-          if (alive && busy) timer = window.setTimeout(tick, 3000);
-        })
-        .catch(() => {
-          /* 拿不到就不显示角标 */
+    let enrichmentSeen = false;
+    let settleRefreshes = 0;
+    const tick = async () => {
+      try {
+        const list = await api.offlineList();
+        if (!alive) return;
+        const map: Record<string, OfflineItem> = {};
+        list.forEach((it) => {
+          map[it.bookId] = it;
         });
+        setOfflineMap(map);
+        setOfflineItems(list);
+        setOfflineLoaded(true);
+
+        let enriching = false;
+        try {
+          enriching = await api.dramaEnriching();
+        } catch {
+          /* 旧服务端没有补全状态接口，不影响普通离线下载轮询 */
+        }
+        if (!alive) return;
+        if (enriching) {
+          // 后台还在逐部补全，完成后额外多拉两次，盖住「刚补完但这次列表读早了」的竞态。
+          enrichmentSeen = true;
+          settleRefreshes = 2;
+          timer = window.setTimeout(tick, 1200);
+          return;
+        }
+        if (enrichmentSeen && settleRefreshes > 0) {
+          settleRefreshes -= 1;
+          timer = window.setTimeout(tick, 700);
+          return;
+        }
+        const busy = list.some((it) => it.state === 'downloading') || dramaBusy;
+        if (alive && busy) timer = window.setTimeout(tick, 3000);
+      } catch {
+        /* 拿不到就不显示角标 */
+      }
     };
-    tick();
+    void tick();
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [tab]);
+  }, [dramaBusy, tab]);
 
   // 进页面先用本地缓存顶上，避免每次刷新都空白等三五秒
   useEffect(() => {
@@ -254,7 +286,13 @@ export default function Bookshelf() {
   const offlineProgressText = (it: OfflineItem) => {
     const chapters = it.chapters || it.total;
     const cached = it.cached ?? it.done;
-    const base = `已缓存 ${cached} / ${chapters} 章`;
+    const base = it.drama
+      ? `已缓存 ${cached} / ${chapters} 集`
+      : `已缓存 ${cached} / ${chapters} 章`;
+    if (it.drama) {
+      const size = sizeText(it.bytes);
+      return size ? `${base} · ${size}` : base;
+    }
     if (it.comic && (it.images || 0) > 0) {
       return `${base} · 图 ${it.imagesDone || 0}/${it.images}`;
     }
@@ -310,6 +348,10 @@ export default function Bookshelf() {
 
   // 卡片右上角的离线角标：下载中显示百分比，下完显示「离线」
   const offlineBadge = (bookId: string) => {
+    const job = dramaJobs[bookId];
+    if (isDramaJobActive(job)) {
+      return <span className="offline-badge downloading">{job?.overall || 0}%</span>;
+    }
     const it = offlineMap[bookId];
     if (!it) return null;
     if (it.state === 'downloading') {
@@ -432,12 +474,58 @@ export default function Bookshelf() {
         setHistErr(errText(e));
       }
     };
+    const offlineCard = (it: OfflineItem) => (
+      <div
+        key={it.bookId}
+        className="book-card bookshelf-card offline-card"
+        onClick={() => nav(it.drama ? `/drama/${it.seriesId || it.bookId}` : `/book/${it.bookId}`)}
+      >
+        <button
+          className="bookshelf-remove"
+          title="删除本地缓存"
+          onClick={(e) => {
+            e.stopPropagation();
+            removeOne(it.bookId);
+          }}
+        >
+          ×
+        </button>
+        <div className="offline-cover">
+          {it.cover && !coverErr[it.bookId] ? (
+            <img
+              className="offline-cover-img"
+              src={it.cover}
+              alt=""
+              loading="lazy"
+              draggable={false}
+              onError={() => setCoverErr((m) => ({ ...m, [it.bookId]: true }))}
+            />
+          ) : (
+            <span>{it.title.slice(0, 1) || '书'}</span>
+          )}
+          {bookBadges({ comic: it.comic, comicLayout: it.comicLayout, drama: it.drama })}
+        </div>
+        <div className="book-title" title={it.title}>{it.title}</div>
+        <div className="book-author">
+          {it.drama
+            ? `短剧 · 已缓存 ${it.cached ?? it.done} 集`
+            : it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
+          {!it.drama && it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
+        </div>
+        <div className="offline-track">
+          <div className="offline-fill" style={{ width: `${it.percent}%` }} />
+        </div>
+        <div className="bookshelf-progress">
+          {offlineProgressText(it)}
+        </div>
+      </div>
+    );
     return (
       <div>
         <div className="shelf-header">
-          <h1 className="page-title">离线书籍</h1>
+          <h1 className="page-title">离线内容</h1>
           <span className="shelf-sync as-text">
-            {offlineTotal === 0 ? '还没有下载的书' : `${done} 本已下载完成，共 ${offlineTotal} 本`}
+            {offlineTotal === 0 ? '还没有下载的内容' : `${done} 项已下载完成，共 ${offlineTotal} 项`}
           </span>
         </div>
         {tabs}
@@ -449,12 +537,12 @@ export default function Bookshelf() {
           </div>
         ) : offlineTotal === 0 ? (
           <div className="empty-state">
-            <p>{offlineLoaded ? '还没有离线书籍' : '正在读取本地缓存…'}</p>
-            <p>在书籍详情页点「离线下载」，整本正文会存到本地，断网也能读</p>
+            <p>{offlineLoaded ? '还没有离线内容' : '正在读取本地缓存…'}</p>
+            <p>在书籍详情页点「离线下载」，或在短剧页选集下载，内容会存到本地</p>
           </div>
         ) : offlineShown.length + audioOfflineShown.length === 0 ? (
           <div className="empty-state">
-            <p>这个分类还没有离线书籍</p>
+            <p>这个分类还没有离线内容</p>
           </div>
         ) : (
           <div>
@@ -510,54 +598,21 @@ export default function Bookshelf() {
                 </div>
               </section>
             )}
-            {offlineShown.length > 0 && (
+            {dramaOfflineShown.length > 0 && (
               <section className="offline-section">
-                {audioOfflineShown.length > 0 && <h2 className="section-title">正文与漫画</h2>}
+                <h2 className="section-title">短剧</h2>
                 <div className="book-grid">
-                  {offlineShown.map((it) => (
-                    <div
-                      key={it.bookId}
-                      className="book-card bookshelf-card offline-card"
-                      onClick={() => nav(`/book/${it.bookId}`)}
-                    >
-                      <button
-                        className="bookshelf-remove"
-                        title="删除本地缓存"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeOne(it.bookId);
-                        }}
-                      >
-                        ×
-                      </button>
-                      <div className="offline-cover">
-                        {it.cover && !coverErr[it.bookId] ? (
-                          <img
-                            className="offline-cover-img"
-                            src={it.cover}
-                            alt=""
-                            loading="lazy"
-                            draggable={false}
-                            onError={() => setCoverErr((m) => ({ ...m, [it.bookId]: true }))}
-                          />
-                        ) : (
-                          <span>{it.title.slice(0, 1) || '书'}</span>
-                        )}
-                        {bookBadges({ comic: it.comic, comicLayout: it.comicLayout })}
-                      </div>
-                      <div className="book-title" title={it.title}>{it.title}</div>
-                      <div className="book-author">
-                        {it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
-                        {it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
-                      </div>
-                      <div className="offline-track">
-                        <div className="offline-fill" style={{ width: `${it.percent}%` }} />
-                      </div>
-                      <div className="bookshelf-progress">
-                        {offlineProgressText(it)}
-                      </div>
-                    </div>
-                  ))}
+                  {dramaOfflineShown.map(offlineCard)}
+                </div>
+              </section>
+            )}
+            {textOfflineShown.length > 0 && (
+              <section className="offline-section">
+                {(audioOfflineShown.length > 0 || dramaOfflineShown.length > 0) && (
+                  <h2 className="section-title">正文与漫画</h2>
+                )}
+                <div className="book-grid">
+                  {textOfflineShown.map(offlineCard)}
                 </div>
               </section>
             )}

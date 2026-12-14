@@ -16,12 +16,16 @@ import {
 import * as api from '@/services/api';
 import type { DramaPlay } from '@/types';
 
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
 const RATIOS = ['contain', 'cover'] as const;
 const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
 const DANMAKU_TRAVEL_MS = 8000;
 const DANMAKU_LANES = 6;
 const PLAYER_PREFS_KEY = 'fanqie.drama.player-prefs.v1';
+
+function getPlayerPopupContainer() {
+  return (document.fullscreenElement as HTMLElement | null) || document.body;
+}
 
 type PlayerPrefs = {
   rate: number;
@@ -333,6 +337,7 @@ export default function DramaControls({
   const [rate, setRate] = useState(initialPrefs.rate);
   const [volume, setVolume] = useState(initialPrefs.volume);
   const [volumeOpen, setVolumeOpen] = useState(false);
+  const [rateOpen, setRateOpen] = useState(false);
   const [ratio, setRatio] = useState<(typeof RATIOS)[number]>(initialPrefs.ratio);
   const [resOpen, setResOpen] = useState(false);
   const [danmakuOn, setDanmakuOn] = useState(initialPrefs.danmakuOn);
@@ -450,13 +455,6 @@ export default function DramaControls({
     el.currentTime = Math.min(el.duration || 0, Math.max(0, sec));
   };
 
-  const cycleRate = () => {
-    const i = RATES.indexOf(rate);
-    const next = RATES[(i + 1) % RATES.length];
-    setRate(next);
-    if (videoRef.current) videoRef.current.playbackRate = next;
-  };
-
   const cycleRatio = () => {
     const next = ratio === 'contain' ? 'cover' : 'contain';
     setRatio(next);
@@ -545,9 +543,37 @@ export default function DramaControls({
           </button>
           <span className="drama-ctrl-time">{clock(cur)} / {clock(total)}</span>
           <div className="drama-ctrl-spacer" />
-          <button className="drama-ctrl" title={`倍速 ${rate}x`} onClick={cycleRate}>
-            {rate}x
-          </button>
+          <Popover
+            title="倍速"
+            trigger="click"
+            placement="top"
+            rootClassName="drama-player-popover"
+            getPopupContainer={getPlayerPopupContainer}
+            open={rateOpen}
+            onOpenChange={setRateOpen}
+            content={(
+              <div className="drama-rate-pop">
+                {RATES.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={value === rate ? 'active' : ''}
+                    onClick={() => {
+                      setRate(value);
+                      if (videoRef.current) videoRef.current.playbackRate = value;
+                      setRateOpen(false);
+                    }}
+                  >
+                    {value}x
+                  </button>
+                ))}
+              </div>
+            )}
+          >
+            <button className="drama-ctrl" title={`倍速 ${rate}x`}>
+              {rate}x
+            </button>
+          </Popover>
           <button
             className="drama-ctrl"
             title={`画面比例 ${ratio === 'contain' ? '填满' : '裁切'}`}
@@ -560,6 +586,8 @@ export default function DramaControls({
             title="分辨率"
             trigger="click"
             placement="top"
+            rootClassName="drama-player-popover"
+            getPopupContainer={getPlayerPopupContainer}
             open={resOpen}
             onOpenChange={setResOpen}
             content={(
@@ -596,6 +624,8 @@ export default function DramaControls({
             title="音量"
             trigger="click"
             placement="top"
+            rootClassName="drama-player-popover"
+            getPopupContainer={getPlayerPopupContainer}
             open={volumeOpen}
             onOpenChange={setVolumeOpen}
             content={(

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfigProvider, Modal, message, Popconfirm } from 'antd';
 import {
-  ClearOutlined, CloudDownloadOutlined, FolderOpenOutlined, ReloadOutlined, SettingOutlined,
+  AppstoreOutlined, ClearOutlined, CloudDownloadOutlined, FolderOpenOutlined, ReloadOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
+import { SIDEBAR_TAB_LIMITS, useSidebarTabs } from '@/stores/tabs';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
@@ -38,6 +40,8 @@ function humanBytes(n: number): string {
 export default function Settings() {
   const readerTheme = useReader((s) => s.settings.theme);
   const appDark = useTheme((s) => s.dark);
+  const tabLimit = useSidebarTabs((s) => s.limit);
+  const setTabLimit = useSidebarTabs((s) => s.setLimit);
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
 
@@ -146,6 +150,32 @@ export default function Settings() {
     <ConfigProvider theme={antdTheme}>
       <div className="settings-page" style={themeVars}>
         <h1 className="page-title">设置</h1>
+
+        <section className="settings-section">
+          <h2 className="settings-section-title">
+            <AppstoreOutlined /> 侧栏标签
+          </h2>
+          <p className="settings-hint">
+            左侧栏「打开的标签」最多保留几本书或短剧；达到上限后，最早打开的标签会先被替换。
+          </p>
+          <div className="settings-row">
+            <span className="settings-label">标签数量</span>
+            <div className="settings-tab-options" role="radiogroup" aria-label="侧栏标签数量">
+              {SIDEBAR_TAB_LIMITS.map((value) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={tabLimit === value}
+                  className={`settings-tab-option${tabLimit === value ? ' active' : ''}`}
+                  key={value}
+                  onClick={() => setTabLimit(value)}
+                >
+                  {value} 个
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
 
         <section className="settings-section">
           <h2 className="settings-section-title">

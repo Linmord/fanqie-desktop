@@ -133,6 +133,15 @@ export interface DramaDownloadState {
   error?: string;
 }
 
+/** 下载短剧某一集时顺手记下它属于哪部剧，离线列表和书架角标靠它聚合 */
+export interface DramaDownloadMeta {
+  seriesId: string;
+  title: string;
+  cover: string;
+  episodeCount: number;
+  index: number;
+}
+
 /** 书架条目 */
 export interface BookshelfItem {
   book: Book;
@@ -369,6 +378,13 @@ export interface OfflineItem {
   cached?: number;
   /** 封面地址，离线页拿它显示真封面 */
   cover?: string;
+  /** 短剧离线条目：bookId/seriesId 都是剧集 id */
+  drama?: boolean;
+  seriesId?: string;
+  /** 全剧集数 */
+  episodes?: number;
+  /** 已落盘文件占用字节数 */
+  bytes?: number;
 }
 
 /** 应用相关路径（数据目录、各缓存子目录） */

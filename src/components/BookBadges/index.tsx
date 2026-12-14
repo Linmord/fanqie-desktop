@@ -10,10 +10,6 @@ export function bookBadgeList(book: BadgeBook): string[] {
     badges.push('漫');
     if (book.comicLayout === 'all') badges.push('横', '竖');
     else if (book.comicLayout === 'vertical') badges.push('竖');
-    // 媒体库漫画没有 comic_book_type，后端拿不到 all/vertical；
-    // 这类书仍同时支持横竖两种翻页方式，封面按「横 + 竖」标全，
-    // 免得只出现一个「漫」字。离线缓存推断出 vertical 后会覆盖这里。
-    else badges.push('横', '竖');
   }
   return badges;
 }

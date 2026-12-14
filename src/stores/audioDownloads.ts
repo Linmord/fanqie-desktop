@@ -1,0 +1,320 @@
+import { create } from 'zustand';
+import * as api from '@/services/api';
+import { rememberAudioDownload } from '@/services/audioLocal';
+import { toastError, toastOk } from '@/utils/toast';
+
+export type AudioDownloadState =
+  | 'queued'
+  | 'downloading'
+  | 'paused'
+  | 'done'
+  | 'error'
+  | 'canceled';
+
+export interface AudioDownloadChapter {
+  id: string;
+  title: string;
+  index: number;
+}
+
+export interface AudioDownloadJob {
+  key: string;
+  bookId: string;
+  bookTitle: string;
+  cover: string;
+  toneKey: string;
+  toneLabel: string;
+  toneKind: string;
+  abookId: string;
+  chapters: AudioDownloadChapter[];
+  chapterCount: number;
+  nextIndex: number;
+  total: number;
+  done: number;
+  failed: number;
+  current: string;
+  percent: number;
+  overall: number;
+  state: AudioDownloadState;
+  message: string;
+  error: string;
+  startedAt: number;
+  endedAt: number;
+}
+
+interface StartAudioDownloadInput {
+  bookId: string;
+  bookTitle: string;
+  cover: string;
+  toneKey: string;
+  toneLabel: string;
+  toneKind: string;
+  abookId: string;
+  chapters: AudioDownloadChapter[];
+  chapterCount: number;
+}
+
+interface AudioDownloadsState {
+  jobs: Record<string, AudioDownloadJob>;
+  attention: number;
+  start: (input: StartAudioDownloadInput) => void;
+  pause: (key: string) => void;
+  resume: (key: string) => void;
+  stop: (key: string) => void;
+  remove: (key: string) => void;
+}
+
+export const audioJobKey = (bookId: string, toneKey: string) => `${bookId}:${toneKey}`;
+
+export const isAudioJobActive = (job?: AudioDownloadJob) =>
+  job?.state === 'queued' || job?.state === 'downloading';
+
+interface RunFlag {
+  aborted: boolean;
+}
+
+const runs = new Map<string, RunFlag>();
+const pausedIntents = new Set<string>();
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+const overallOf = (total: number, done: number, failed: number, activePercent: number) => {
+  if (total <= 0) return 0;
+  const completed = done + failed;
+  const current = activePercent > 0 && activePercent < 100 ? activePercent / 100 : 0;
+  return Math.min(100, Math.round(((completed + current) / total) * 100));
+};
+
+type WaitResult = 'done' | 'error' | 'stopped';
+
+/** 等服务端把某一章音频准备好；缓存命中时 /audio-progress 直接返回 done。 */
+const waitAudioReady = async (
+  itemId: string,
+  tone: string,
+  stopped: () => boolean,
+  onPercent: (percent: number) => void,
+): Promise<WaitResult> => {
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    if (stopped()) return 'stopped';
+    try {
+      const r = await fetch(
+        `/audio-progress?item=${encodeURIComponent(itemId)}&tone=${encodeURIComponent(tone)}`,
+      );
+      if (r.ok) {
+        const p = (await r.json()) as { stage?: string; percent?: number };
+        if (typeof p.percent === 'number' && Number.isFinite(p.percent)) onPercent(p.percent);
+        if (p.stage === 'error') return 'error';
+        if (p.stage === 'done' || (typeof p.percent === 'number' && p.percent >= 100)) return 'done';
+      }
+    } catch {
+      /* 进度拿不到就继续等 */
+    }
+    await sleep(600);
+  }
+  return 'error';
+};
+
+export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
+  const patch = (key: string, next: Partial<AudioDownloadJob>) => {
+    const job = get().jobs[key];
+    if (!job) return;
+    set({ jobs: { ...get().jobs, [key]: { ...job, ...next } } });
+  };
+
+  const run = async (key: string) => {
+    const flag = runs.get(key);
+    const job = get().jobs[key];
+    if (!flag || !job) return;
+    let done = job.done;
+    let failed = job.failed;
+    let index = job.nextIndex;
+    patch(key, { state: 'downloading', message: '', error: '' });
+
+    for (; index < job.chapters.length; index += 1) {
+      if (flag.aborted) break;
+      const chapter = job.chapters[index];
+      patch(key, { current: chapter.title, nextIndex: index, percent: 0 });
+      try {
+        let cacheItemId = chapter.id;
+        let cacheTone = job.toneKey;
+        if (job.toneKind === 'narrator') {
+          if (!job.abookId) throw new Error('主播音色缺少有声书 id');
+          const narration = await api.audioNarration(job.bookId, chapter.id, job.abookId);
+          cacheItemId = narration.audioItemId || '';
+          cacheTone = '0';
+          if (!cacheItemId) throw new Error('没有找到这一章的主播音轨');
+        } else {
+          const toneNumber = Number(job.toneKey);
+          if (!Number.isFinite(toneNumber)) throw new Error('AI 音色 id 不合法');
+          await api.audioPlayInfo(chapter.id, toneNumber);
+        }
+        const state = await waitAudioReady(
+          cacheItemId,
+          cacheTone,
+          () => flag.aborted,
+          (percent) => {
+            patch(key, {
+              percent: Math.max(1, Math.min(99, Math.round(percent))),
+              overall: overallOf(job.total, done, failed, percent),
+            });
+          },
+        );
+        if (state === 'stopped') break;
+        if (state !== 'done') throw new Error('音频准备超时');
+        rememberAudioDownload({
+          bookId: job.bookId,
+          bookTitle: job.bookTitle,
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+          chapterIndex: chapter.index,
+          chapters: job.chapterCount,
+        });
+      } catch {
+        if (flag.aborted) break;
+        failed += 1;
+      }
+      done += 1;
+      patch(key, {
+        done,
+        failed,
+        nextIndex: index + 1,
+        current: '',
+        percent: 0,
+        overall: overallOf(job.total, done, failed, 0),
+      });
+    }
+
+    if (runs.get(key) !== flag) return;
+    runs.delete(key);
+
+    if (flag.aborted) {
+      if (pausedIntents.has(key)) {
+        patch(key, {
+          state: 'paused',
+          current: '',
+          percent: 0,
+          overall: overallOf(job.total, done, failed, 0),
+          message: `已暂停，本次完成 ${done - failed} 章`,
+          endedAt: Date.now(),
+        });
+        return;
+      }
+      const message = `已停止：本次完成 ${done - failed} 章${failed ? `，失败 ${failed} 章` : ''}`;
+      patch(key, {
+        state: 'canceled',
+        current: '',
+        percent: 0,
+        overall: overallOf(job.total, done, failed, 0),
+        message,
+        endedAt: Date.now(),
+      });
+      toastOk(message);
+      return;
+    }
+
+    if (failed > 0) {
+      const message = `听书缓存结束：成功 ${done - failed} 章，失败 ${failed} 章`;
+      patch(key, {
+        state: 'error',
+        current: '',
+        percent: 0,
+        overall: overallOf(job.total, done, failed, 0),
+        error: message,
+        endedAt: Date.now(),
+      });
+      toastError(message);
+    } else {
+      const message = `已缓存 ${done} 章听书音频`;
+      patch(key, {
+        state: 'done',
+        current: '',
+        percent: 0,
+        overall: 100,
+        message,
+        endedAt: Date.now(),
+      });
+      toastOk(message);
+    }
+  };
+
+  return {
+    jobs: {},
+    attention: 0,
+
+    start: (input) => {
+      if (!api.canAudioCache || !input.chapters.length) return;
+      const key = audioJobKey(input.bookId, input.toneKey);
+      if (isAudioJobActive(get().jobs[key])) return;
+      runs.get(key) && (runs.get(key)!.aborted = true);
+      const flag: RunFlag = { aborted: false };
+      runs.set(key, flag);
+      pausedIntents.delete(key);
+      set({
+        attention: Date.now(),
+        jobs: {
+          ...get().jobs,
+          [key]: {
+            key,
+            bookId: input.bookId,
+            bookTitle: input.bookTitle || input.bookId,
+            cover: input.cover,
+            toneKey: input.toneKey,
+            toneLabel: input.toneLabel || input.toneKey,
+            toneKind: input.toneKind,
+            abookId: input.abookId,
+            chapters: input.chapters,
+            chapterCount: input.chapterCount || input.chapters.length,
+            nextIndex: 0,
+            total: input.chapters.length,
+            done: 0,
+            failed: 0,
+            current: '',
+            percent: 0,
+            overall: 0,
+            state: 'queued',
+            message: '',
+            error: '',
+            startedAt: Date.now(),
+            endedAt: 0,
+          },
+        },
+      });
+      void run(key);
+    },
+
+    pause: (key) => {
+      const job = get().jobs[key];
+      if (!job || !isAudioJobActive(job)) return;
+      pausedIntents.add(key);
+      patch(key, { state: 'paused', message: '已暂停，可随时继续', current: '', percent: 0 });
+      const flag = runs.get(key);
+      if (flag) flag.aborted = true;
+    },
+
+    resume: (key) => {
+      const job = get().jobs[key];
+      if (!job || job.state !== 'paused') return;
+      pausedIntents.delete(key);
+      const flag: RunFlag = { aborted: false };
+      runs.set(key, flag);
+      void run(key);
+    },
+
+    stop: (key) => {
+      pausedIntents.delete(key);
+      const flag = runs.get(key);
+      if (flag) flag.aborted = true;
+    },
+
+    remove: (key) => {
+      pausedIntents.delete(key);
+      const flag = runs.get(key);
+      if (flag) flag.aborted = true;
+      runs.delete(key);
+      const jobs = { ...get().jobs };
+      delete jobs[key];
+      set({ jobs });
+    },
+  };
+});

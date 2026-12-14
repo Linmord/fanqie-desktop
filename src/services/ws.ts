@@ -229,8 +229,8 @@ export const ws: NativeAPI = {
   dramaPlay: (seriesId, videoId = '') => call<DramaPlay>('dramaPlay', { seriesId, videoId }),
   dramaCached: (videoIds) =>
     call<{ items: import('@/types').DramaCachedFile[] }>('dramaCached', { videoIds }),
-  dramaDownload: (videoId) =>
-    call<import('@/types').DramaDownloadState>('dramaDownload', { videoId }),
+  dramaDownload: (videoId, meta) =>
+    call<import('@/types').DramaDownloadState>('dramaDownload', { videoId, ...(meta || {}) }),
   dramaDownloadStatus: (videoId) =>
     call<import('@/types').DramaDownloadState>('dramaDownloadStatus', { videoId }),
   dramaDanmaku: (videoId, seriesId, startOffsetTime = 0, durationSeconds = 0, cursor = '') =>
@@ -268,6 +268,7 @@ export const ws: NativeAPI = {
 
   // 离线下载：正文由网关批量拉取落盘，这里只要状态
   offlineList: () => call<OfflineItem[]>('offlineList'),
+  offlineDramaEnriching: () => call<boolean>('offlineDramaEnriching'),
   offlineStatus: (bookId) => call<OfflineItem | null>('offlineStatus', { bookId }),
   offlineDownload: (bookId, title = '', opts) =>
     call<OfflineItem>('offlineDownload', { bookId, title, ...(opts || {}) }),

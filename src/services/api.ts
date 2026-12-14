@@ -148,6 +148,7 @@ export const updateCloudProgress = api.updateCloudProgress.bind(api);
 // 离线下载：老服务端没有这些方法时可选链兜住，界面上也据此隐藏入口
 export const canOffline = typeof api.offlineList === 'function';
 export const offlineList = () => api.offlineList?.() ?? Promise.resolve([]);
+export const dramaEnriching = () => api.offlineDramaEnriching?.() ?? Promise.resolve(false);
 export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? Promise.resolve(null);
 export const offlineDownload = (
   bookId: string,
@@ -195,8 +196,11 @@ export const onFullScreenChange = api.onFullScreenChange.bind(api);
 export const dramaPlay = api.dramaPlay.bind(api);
 export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
   api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
-export const dramaDownload = (videoId: string): Promise<import('@/types').DramaDownloadState> =>
-  api.dramaDownload?.(videoId) ??
+export const dramaDownload = (
+  videoId: string,
+  meta?: import('@/types').DramaDownloadMeta,
+): Promise<import('@/types').DramaDownloadState> =>
+  api.dramaDownload?.(videoId, meta) ??
   Promise.reject(new Error('当前客户端不支持应用内短剧下载'));
 export const dramaDownloadStatus = (videoId: string): Promise<import('@/types').DramaDownloadState> =>
   api.dramaDownloadStatus?.(videoId) ??

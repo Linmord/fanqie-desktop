@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfigProvider, Drawer, Select } from 'antd';
 import {
-  AudioOutlined, BookOutlined, CloudDownloadOutlined, DeleteOutlined,
+  AudioOutlined, BookOutlined, CaretRightOutlined, CloudDownloadOutlined, DeleteOutlined,
 } from '@ant-design/icons';
 import type { AudioTone, Chapter, OfflineItem } from '@/types';
-import type { AudioCacheItem, AudioCacheStats } from '@/services/audioLocal';
-import { rememberAudioDownload, syncAudioDownloads } from '@/services/audioLocal';
+import type { AudioCacheStats } from '@/services/audioLocal';
+import { syncAudioDownloads } from '@/services/audioLocal';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import { useReader } from '@/stores/reader';
 import { savedToneForBook, useAudio } from '@/stores/audio';
+import {
+  audioJobKey, isAudioJobActive, useAudioDownloads,
+} from '@/stores/audioDownloads';
 import { useTheme } from '@/stores/theme';
 import { toastError, toastInfo, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
@@ -26,15 +29,6 @@ interface Props {
   onCachedChange: () => void;
 }
 
-interface AudioJob {
-  done: number;
-  total: number;
-  failed: number;
-  current: string;
-  running: boolean;
-  cancelled: boolean;
-}
-
 const RANGE_OPTIONS = 50;
 
 const formatBytes = (bytes: number) => {
@@ -43,47 +37,6 @@ const formatBytes = (bytes: number) => {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-};
-
-/** 等服务端把某一章音频准备好；缓存命中时 /audio-progress 直接返回 done。 */
-const waitAudioReady = async (itemId: string, tone: string, cancelled: () => boolean) => {
-  const deadline = Date.now() + 120_000;
-  while (Date.now() < deadline) {
-    if (cancelled()) return false;
-    try {
-      const r = await fetch(
-        `/audio-progress?item=${encodeURIComponent(itemId)}&tone=${encodeURIComponent(tone)}`,
-      );
-      if (r.ok) {
-        const p = (await r.json()) as { stage?: string; percent?: number };
-        if (p.stage === 'error') return false;
-        if (p.stage === 'done' || (typeof p.percent === 'number' && p.percent >= 100)) return true;
-      }
-    } catch {
-      /* 进度拿不到就继续等 */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 600));
-  }
-  return false;
-};
-
-const mergeAudioStat = (
-  prev: AudioCacheStats | null,
-  item: AudioCacheItem,
-  toneId: string,
-  total: number,
-): AudioCacheStats => {
-  const items = [...(prev?.items || [])];
-  const index = items.findIndex((it) => it.chapterId === item.chapterId);
-  if (index >= 0) items[index] = item;
-  else items.push(item);
-  return {
-    toneId,
-    total,
-    cached: items.filter((it) => it.exists).length,
-    bytes: items.reduce((sum, it) => sum + (it.bytes || 0), 0),
-    items,
-  };
 };
 
 /**
@@ -114,12 +67,16 @@ export default function OfflineCachePanel({
 
   const [audioTones, setAudioTones] = useState<AudioTone[]>([]);
   const [downloadTone, setDownloadTone] = useState('');
-  const [fromFirst, setFromFirst] = useState(false);
+  const [audioFrom, setAudioFrom] = useState('');
+  const [audioTo, setAudioTo] = useState('');
   const [audioStats, setAudioStats] = useState<AudioCacheStats | null>(null);
   const [audioError, setAudioError] = useState('');
   const [audioLoading, setAudioLoading] = useState(false);
-  const [audioJob, setAudioJob] = useState<AudioJob | null>(null);
-  const audioCancel = useRef(false);
+  const audioJob = useAudioDownloads((s) => s.jobs[audioJobKey(bookId, downloadTone)]);
+  const startAudioJob = useAudioDownloads((s) => s.start);
+  const stopAudioJob = useAudioDownloads((s) => s.stop);
+  const resumeAudioJob = useAudioDownloads((s) => s.resume);
+  const audioBusy = isAudioJobActive(audioJob);
   const chapterIds = useMemo(() => chapters.map((c) => c.id), [chapters]);
 
   const refresh = useCallback(() => {
@@ -208,9 +165,15 @@ export default function OfflineCachePanel({
     void refreshAudioStats(downloadTone);
   }, [open, downloadTone, refreshAudioStats]);
 
-  useEffect(() => () => {
-    audioCancel.current = true;
-  }, []);
+  // 听书下载跑在全局 store 里，面板只按进度刷新「已缓存 N/M 章」。
+  const audioState = audioJob?.state || '';
+  const audioRefreshMark = audioState === 'downloading' && audioJob
+    ? Math.floor(audioJob.done / 10)
+    : 0;
+  useEffect(() => {
+    if (!open || !audioState || audioState === 'queued') return;
+    void refreshAudioStats(downloadTone);
+  }, [open, audioState, audioRefreshMark, downloadTone, refreshAudioStats]);
 
   const start = useCallback(() => {
     if (!bookId) return;
@@ -258,93 +221,74 @@ export default function OfflineCachePanel({
     ? currentAudioTone?.title || audioToneKey || '未选择'
     : '未开始听书';
   const downloadToneLabel = audioTones.find((tone) => tone.key === downloadTone)?.title || downloadTone;
-  const audioStartIndex = (() => {
-    if (fromFirst) return 0;
+  const audioCurrentIndex = (() => {
     const id = audioBookId === bookId && audioChapterId ? audioChapterId : readerCurrentId;
     const index = chapters.findIndex((c) => c.id === id);
     return index >= 0 ? index : 0;
   })();
+  const audioStartIndex = (() => {
+    if (!chapters.length) return 0;
+    const index = chapters.findIndex((c) => c.id === audioFrom);
+    return index >= 0 ? index : Math.min(audioCurrentIndex, chapters.length - 1);
+  })();
+  const audioEndIndex = (() => {
+    if (!chapters.length) return -1;
+    const index = chapters.findIndex((c) => c.id === audioTo);
+    const end = index >= 0 ? index : chapters.length - 1;
+    return Math.min(Math.max(end, audioStartIndex), chapters.length - 1);
+  })();
+  const audioStartId = chapters[audioStartIndex]?.id || '';
+  const audioEndId = chapters[audioEndIndex]?.id || '';
+  const audioRangeSize = audioEndIndex >= audioStartIndex
+    ? audioEndIndex - audioStartIndex + 1
+    : 0;
 
-  const runAudioDownload = async () => {
+  const chooseAudioStart = (id: string) => {
+    setAudioFrom(id);
+    const index = chapters.findIndex((c) => c.id === id);
+    if (index > audioEndIndex) setAudioTo(id);
+  };
+
+  const chooseAudioEnd = (id: string) => {
+    setAudioTo(id);
+    const index = chapters.findIndex((c) => c.id === id);
+    if (index >= 0 && index < audioStartIndex) setAudioFrom(id);
+  };
+
+  useEffect(() => {
+    if (open) return;
+    setAudioFrom('');
+    setAudioTo('');
+  }, [open]);
+
+  const runAudioDownload = () => {
     if (!api.canAudioCache || !downloadTone || audioTones.length === 0) return;
-    if (audioJob?.running) {
-      audioCancel.current = true;
+    if (audioJob && isAudioJobActive(audioJob)) {
+      stopAudioJob(audioJob.key);
       return;
     }
     const tone = audioTones.find((it) => it.key === downloadTone);
     if (!tone) return;
-    const queue = chapters.slice(audioStartIndex);
+    const queue = chapters.slice(audioStartIndex, audioEndIndex + 1);
     if (!queue.length) {
-      toastInfo('当前章之后没有可下载章节');
+      toastInfo('请选择要下载的章节范围');
       return;
     }
-    audioCancel.current = false;
-    let done = 0;
-    let failed = 0;
-    setAudioJob({ done, total: queue.length, failed, current: '', running: true, cancelled: false });
-    for (const chapter of queue) {
-      if (audioCancel.current) break;
-      setAudioJob((job) => job && { ...job, current: chapter.title });
-      try {
-        let cacheItemId = chapter.id;
-        let cacheTone = downloadTone;
-        if (tone.kind === 'narrator') {
-          const abookId = downloadTone.slice('abook:'.length) || audioEditionId;
-          if (!abookId) throw new Error('主播音色缺少有声书 id');
-          const narration = await api.audioNarration(bookId, chapter.id, abookId);
-          cacheItemId = narration.audioItemId || '';
-          cacheTone = '0';
-          if (!cacheItemId) throw new Error('没有找到这一章的主播音轨');
-        } else {
-          const toneNumber = Number(downloadTone);
-          if (!Number.isFinite(toneNumber)) throw new Error('AI 音色 id 不合法');
-          await api.audioPlayInfo(chapter.id, toneNumber);
-        }
-        const ready = await waitAudioReady(cacheItemId, cacheTone, () => audioCancel.current);
-        if (audioCancel.current) break;
-        if (!ready) {
-          failed++;
-        } else {
-          rememberAudioDownload({
-            bookId,
-            bookTitle,
-            chapterId: chapter.id,
-            chapterTitle: chapter.title,
-            chapterIndex: chapters.findIndex((c) => c.id === chapter.id),
-            chapters: chapters.length,
-          });
-          const one = await api.audioCacheStats(bookId, [chapter.id], downloadTone).catch(() => null);
-          const item = one?.items[0];
-          if (item) {
-            setAudioStats((prev) => mergeAudioStat(prev, item, downloadTone, chapters.length));
-          }
-        }
-      } catch {
-        if (!audioCancel.current) failed++;
-      }
-      done++;
-      setAudioJob({
-        done,
-        total: queue.length,
-        failed,
-        current: chapter.title,
-        running: true,
-        cancelled: false,
-      });
-    }
-    const stopped = audioCancel.current;
-    setAudioJob({
-      done,
-      total: queue.length,
-      failed,
-      current: '',
-      running: false,
-      cancelled: stopped,
+    startAudioJob({
+      bookId,
+      bookTitle,
+      cover: cover || '',
+      toneKey: downloadTone,
+      toneLabel: tone.title,
+      toneKind: tone.kind,
+      abookId: downloadTone.slice('abook:'.length) || audioEditionId,
+      chapters: queue.map((chapter) => ({
+        id: chapter.id,
+        title: chapter.title,
+        index: Math.max(0, chapters.findIndex((c) => c.id === chapter.id)),
+      })),
+      chapterCount: chapters.length,
     });
-    await refreshAudioStats(downloadTone);
-    if (stopped) toastInfo(`已停止：完成 ${done - failed} 章，失败 ${failed} 章`);
-    else if (failed) toastError(`完成 ${done - failed} 章，${failed} 章失败`);
-    else toastOk(`已缓存 ${done} 章听书音频`);
   };
 
   const clearAudio = async () => {
@@ -456,7 +400,7 @@ export default function OfflineCachePanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, marginBottom: 8 }}>
             <AudioOutlined /> 听书音频
           </div>
-          <p className="cache-tip">AI 朗读和真人主播都会逐章落到本地；断网后可继续播放已缓存章节。</p>
+          <p className="cache-tip">AI 朗读和真人主播都会逐章落到本地；可选择要缓存的章节范围，断网后可继续播放已缓存章节。</p>
 
           <div className="cache-stat">
             当前音色：{currentAudioLabel}
@@ -468,7 +412,7 @@ export default function OfflineCachePanel({
               optionFilterProp="label"
               value={downloadTone || undefined}
               onChange={setDownloadTone}
-              disabled={!audioTones.length || audioJob?.running}
+              disabled={!audioTones.length || audioBusy}
               options={audioTones.map((tone) => ({
                 value: tone.key,
                 label: tone.kind === 'narrator' ? `真人主播 · ${tone.title}` : `AI 朗读 · ${tone.title}`,
@@ -478,14 +422,46 @@ export default function OfflineCachePanel({
               placeholder={audioLoading ? '读取音色…' : '暂无可用音色'}
             />
           </label>
+          <label className="cache-field">
+            <span>从</span>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              value={audioStartId || undefined}
+              onChange={chooseAudioStart}
+              disabled={!chapters.length || audioBusy}
+              options={chapterOptions}
+              popupClassName="reader-select-popup"
+              styles={{ popup: { root: popupStyle } }}
+              placeholder="选择起始章节"
+            />
+          </label>
+          <label className="cache-field">
+            <span>到</span>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              value={audioEndId || undefined}
+              onChange={chooseAudioEnd}
+              disabled={!chapters.length || audioBusy}
+              options={chapterOptions}
+              popupClassName="reader-select-popup"
+              styles={{ popup: { root: popupStyle } }}
+              placeholder="选择结束章节"
+            />
+          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={fromFirst}
-              onChange={(e) => setFromFirst(e.target.checked)}
-              disabled={audioJob?.running}
+              checked={chapters.length > 0 && audioStartIndex === 0}
+              onChange={(e) => chooseAudioStart(
+                e.target.checked
+                  ? chapters[0]?.id || ''
+                  : chapters[audioCurrentIndex]?.id || chapters[0]?.id || '',
+              )}
+              disabled={!chapters.length || audioBusy}
             />
-            从第一章开始（默认从当前章到书末）
+            从第一章开始（快捷切换起点）
           </label>
 
           {!api.canAudioCache ? (
@@ -500,37 +476,45 @@ export default function OfflineCachePanel({
           ) : null}
 
           <div className="cache-actions">
-            {audioJob?.running ? (
+            {audioBusy ? (
               <button className="btn-secondary" onClick={runAudioDownload}>
-                <InlineLoading inline text="缓存中…" extra={`${audioJob.done}/${audioJob.total}`} />
+                <InlineLoading inline text="缓存中…" extra={`${audioJob?.done}/${audioJob?.total}`} />
+              </button>
+            ) : audioState === 'paused' ? (
+              <button
+                className="btn-primary"
+                onClick={() => audioJob && resumeAudioJob(audioJob.key)}
+              >
+                <CaretRightOutlined /> 继续缓存（剩 {audioJob ? audioJob.total - audioJob.done : 0} 章）
               </button>
             ) : (
               <button
                 className="btn-primary"
                 onClick={runAudioDownload}
-                disabled={!api.canAudioCache || !downloadTone || !chapters.length}
+                disabled={!api.canAudioCache || !downloadTone || audioRangeSize === 0}
               >
                 <CloudDownloadOutlined /> 缓存听书音频
               </button>
             )}
-            {audioStats && audioStats.cached > 0 && !audioJob?.running && (
+            {audioStats && audioStats.cached > 0 && !audioBusy && (
               <button className="btn-secondary" onClick={clearAudio} title="只清这本书当前音色的音频">
                 <DeleteOutlined /> 清除音频
               </button>
             )}
           </div>
 
-          {audioJob?.running && (
+          {audioBusy && (
             <p className="cache-tip">
-              正在处理 {audioJob.done}/{audioJob.total} 章
-              {audioJob.current ? ` · ${audioJob.current}` : ''}
-              {audioJob.failed ? ` · 失败 ${audioJob.failed}` : ''}
+              正在处理 {audioJob?.done}/{audioJob?.total} 章
+              {audioJob?.current ? ` · ${audioJob.current}` : ''}
+              {audioJob?.percent ? ` · ${audioJob.percent}%` : ''}
+              {audioJob?.failed ? ` · 失败 ${audioJob.failed}` : ''}
             </p>
           )}
-          {audioJob && !audioJob.running && (
+          {audioJob && !audioBusy && audioState !== 'queued' && (
             <p className="cache-tip">
-              {audioJob.cancelled ? '已取消' : '已完成'}：成功 {audioJob.done - audioJob.failed} 章
-              {audioJob.failed ? `，失败 ${audioJob.failed} 章` : ''}
+              {audioJob.message || (audioJob.state === 'done' ? '已完成' : '已结束')}
+              {audioJob.failed ? ` · 失败 ${audioJob.failed} 章` : ''}
             </p>
           )}
           {audioError && <p className="cache-err">{audioError}</p>}

@@ -38,7 +38,10 @@ interface NativeAPI {
   /** 按文件系统实际结果核对哪些集已下载 */
   dramaCached?(videoIds: string[]): Promise<{ items: import('./types').DramaCachedFile[] }>;
   /** 在应用数据目录后台下载一集，立即返回任务状态 */
-  dramaDownload?(videoId: string): Promise<import('./types').DramaDownloadState>;
+  dramaDownload?(
+    videoId: string,
+    meta?: import('./types').DramaDownloadMeta,
+  ): Promise<import('./types').DramaDownloadState>;
   /** 查询一集的静默下载状态 */
   dramaDownloadStatus?(videoId: string): Promise<import('./types').DramaDownloadState>;
 
@@ -68,6 +71,8 @@ interface NativeAPI {
 
   /** 离线下载：整本书正文落盘，断网也能读（旧服务端没有时保持可选） */
   offlineList?(): Promise<import('./types').OfflineItem[]>;
+  /** 书架短剧分集映射是否仍在后台补全 */
+  offlineDramaEnriching?(): Promise<boolean>;
   offlineStatus?(bookId: string): Promise<import('./types').OfflineItem | null>;
   offlineDownload?(
     bookId: string,

@@ -2,8 +2,8 @@
 .drama-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-bottom: 48px;
+  gap: 16px;
+  padding-bottom: 56px;
 }
 
 .drama-head {
@@ -51,9 +51,14 @@
   color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease;
 }
 
 .drama-head-action:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
   background: var(--hover-bg);
 }
 
@@ -71,8 +76,9 @@
 .drama-title {
   margin: 0;
   overflow: hidden;
-  font-size: 20px;
+  font-size: 21px;
   line-height: 1.3;
+  letter-spacing: 0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -96,7 +102,7 @@
 .drama-main {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -105,17 +111,23 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 220px;
+  width: 100%;
+  max-height: 70vh;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: 12px;
   background: #000;
+  box-shadow:
+    0 14px 34px rgba(28, 23, 18, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   touch-action: manipulation;
 }
 
 .drama-player video {
   display: block;
   width: 100%;
-  max-height: 70vh;
+  height: 100%;
+  max-height: none;
   background: #000;
   object-fit: contain;
 }
@@ -126,6 +138,7 @@
   height: min(calc(100dvh - 150px), 78vh);
   min-height: 320px;
   max-width: 100%;
+  max-height: none;
   aspect-ratio: 9 / 16;
 }
 
@@ -140,8 +153,10 @@
   height: 100vh;
   min-height: 0;
   max-width: none;
+  max-height: none;
   aspect-ratio: auto;
   border-radius: 0;
+  box-shadow: none;
 }
 
 .drama-player:fullscreen video {
@@ -157,8 +172,32 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
+  padding: 20px;
+  background: radial-gradient(circle at center, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.68));
   color: #fff;
+  backdrop-filter: blur(2px);
+}
+
+.drama-player-mask .loading-bar {
+  max-width: min(520px, 100%);
+  margin: 0;
+  padding: 12px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  background: rgba(18, 18, 18, 0.76);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+}
+
+.drama-player-mask .inline-loading {
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.drama-player-mask .loading-text {
+  white-space: normal;
+  text-align: left;
 }
 
 .drama-danmaku-layer {
@@ -221,37 +260,74 @@
   bottom: 0;
   left: 0;
   z-index: 2;
-  padding: 24px 12px 8px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+  padding: 34px 14px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
   opacity: 0;
-  transition: opacity 0.2s;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
 }
 
 .drama-player:hover .drama-controls,
 .drama-controls.show,
 .drama-controls:focus-within {
   opacity: 1;
+  pointer-events: auto;
+  transform: none;
 }
 
 .drama-controls-progress {
-  height: 4px;
-  margin-bottom: 6px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.3);
+  height: 5px;
+  margin: 0 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
   cursor: pointer;
+  transition: height 0.16s ease;
 }
 
 .drama-controls-progress i {
+  position: relative;
   display: block;
   height: 100%;
-  border-radius: 2px;
+  border-radius: inherit;
   background: var(--accent);
+  transition: width 0.08s linear;
+}
+
+.drama-controls-progress i::after {
+  position: absolute;
+  top: 50%;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.35);
+  content: '';
+  opacity: 0;
+  transform: translateY(-50%) scale(0.72);
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.drama-controls-progress:hover {
+  height: 7px;
+}
+
+.drama-controls-progress:hover i::after,
+.drama-controls-progress:active i::after {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
 }
 
 .drama-controls-bar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   color: #fff;
 }
 
@@ -260,19 +336,28 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  min-width: 32px;
-  height: 30px;
+  min-width: 34px;
+  height: 32px;
   padding: 0 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: #fff;
   font-size: 13px;
   cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    opacity 0.16s ease;
 }
 
 .drama-ctrl:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.17);
+}
+
+.drama-ctrl:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.82);
+  outline-offset: 1px;
 }
 
 .drama-ctrl:disabled {
@@ -286,12 +371,13 @@
 }
 
 .drama-ctrl-text {
-  min-width: 42px;
+  min-width: 44px;
 }
 
 .drama-play {
   background: var(--accent);
   color: var(--on-accent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .drama-play:hover:not(:disabled) {
@@ -359,6 +445,19 @@
   line-height: 1.55;
 }
 
+.drama-player:fullscreen .drama-player-popover {
+  z-index: 1200;
+}
+
+.drama-player-popover .ant-popover-inner {
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(20, 18, 15, 0.2);
+}
+
+.drama-player-popover .ant-popover-title {
+  font-size: 13px;
+}
+
 .drama-volume-pop {
   width: 180px;
   padding: 2px 2px 0;
@@ -389,7 +488,7 @@
 }
 
 .drama-volume-pop .ant-slider {
-  margin: 10px 5px 4px;
+  margin: 12px 6px 8px;
 }
 
 .drama-warn {
@@ -400,22 +499,26 @@
 }
 
 .drama-info {
-  padding: 14px 16px;
+  padding: 16px 18px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg-secondary);
+  box-shadow: 0 6px 20px rgba(28, 23, 18, 0.05);
 }
 
 .drama-info h2 {
-  margin: 0 0 8px;
-  font-size: 15px;
+  margin: 0 0 9px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
 }
 
 .drama-intro {
   margin: 0;
   color: var(--text-secondary);
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
   white-space: pre-wrap;
 }
 
@@ -429,6 +532,7 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg-secondary);
+  box-shadow: 0 6px 20px rgba(28, 23, 18, 0.05);
 }
 
 .drama-eps-head {
@@ -442,10 +546,14 @@
 
 .drama-eps-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
+  letter-spacing: 0.03em;
 }
 
 .drama-eps-head span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--hover-bg);
   color: var(--text-secondary);
   font-size: 12px;
 }
@@ -455,8 +563,11 @@
   flex: none;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
+  margin-top: 10px;
+  padding: 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 
 .drama-download-status {
@@ -471,14 +582,14 @@
 
 .drama-download-status b {
   color: var(--accent);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .drama-download-meter {
-  height: 4px;
+  height: 5px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--border);
+  background: color-mix(in srgb, var(--accent) 14%, var(--border));
 }
 
 .drama-download-meter i {
@@ -486,12 +597,15 @@
   width: 0;
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 72%, #fff));
   transition: width 0.25s ease;
 }
 
 .drama-download-notice {
   margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
   line-height: 1.6;
@@ -505,13 +619,17 @@
 
 .drama-download-actions button {
   min-height: 28px;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
   color: var(--text-primary);
   font-size: 12px;
   cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease;
 }
 
 .drama-download-actions button:hover:not(:disabled) {
@@ -525,9 +643,19 @@
   color: var(--on-accent);
 }
 
+.drama-download-actions button.primary:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+
 .drama-download-actions button.danger {
   border-color: var(--danger);
   color: var(--danger);
+}
+
+.drama-download-actions button.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
 .drama-download-actions button:disabled {
@@ -538,17 +666,18 @@
 .drama-ep-grid {
   display: grid;
   flex: 1;
-  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  gap: 7px;
   align-content: start;
   min-height: 0;
-  margin-top: 10px;
-  padding-right: 4px;
+  margin-top: 12px;
+  padding: 2px 4px 2px 0;
   overflow-y: auto;
 }
 
 .drama-ep {
   position: relative;
+  min-height: 36px;
   padding: 8px 0;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -556,21 +685,28 @@
   color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .drama-ep:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
   background: var(--hover-bg);
 }
 
 .drama-ep.active {
+  z-index: 1;
   border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-.drama-ep.selected {
+.drama-ep.selected:not(.active) {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
@@ -588,6 +724,10 @@
   content: '';
 }
 
+.drama-ep.active.selected::after {
+  border-top-color: var(--on-accent);
+}
+
 .drama-ep.downloaded {
   border-color: var(--accent);
 }
@@ -603,6 +743,11 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+.drama-ep.active .drama-ep-cache {
+  background: var(--on-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--on-accent) 24%, transparent);
+}
+
 .drama-ep.locked,
 .drama-ep:disabled {
   opacity: 0.38;
@@ -612,6 +757,8 @@
 @media (hover: none) {
   .drama-controls {
     opacity: 1;
+    pointer-events: auto;
+    transform: none;
   }
 }
 
@@ -659,11 +806,107 @@
   }
 
   .drama-controls {
+    padding-top: 26px;
     padding-right: 8px;
+    padding-bottom: 7px;
     padding-left: 8px;
+  }
+
+  .drama-controls-bar {
+    gap: 2px;
+  }
+
+  .drama-ctrl {
+    min-width: 27px;
+    height: 29px;
+    padding: 0 3px;
+    border-radius: 6px;
+  }
+
+  .drama-ctrl-text {
+    min-width: 36px;
+  }
+
+  .drama-player {
+    border-radius: 10px;
+  }
+
+  .drama-player-mask {
+    padding: 12px;
+  }
+
+  .drama-player-mask .loading-bar {
+    padding: 10px 12px;
+  }
+
+  .drama-info {
+    padding: 13px 14px;
+  }
+
+  .drama-eps {
+    padding: 12px;
+  }
+
+  .drama-ep-grid {
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    gap: 6px;
+  }
+
+  .drama-ep {
+    min-height: 34px;
+    padding: 7px 0;
+    font-size: 12px;
   }
 
   .drama-player.portrait {
     height: min(66dvh, 560px);
   }
+}
+
+@media (min-width: 1200px) {
+  .drama-player:fullscreen .drama-controls {
+    padding: 48px max(22px, calc((100vw - 1680px) / 2)) 18px;
+  }
+
+  .drama-player:fullscreen .drama-controls-bar {
+    gap: 8px;
+  }
+
+  .drama-player:fullscreen .drama-ctrl {
+    min-width: 38px;
+    height: 34px;
+    font-size: 14px;
+  }
+}
+
+/* 倍速选择：0.5x - 5x，和音量/分辨率一样挂到全屏元素内 */
+.drama-rate-pop {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 6px;
+  min-width: 196px;
+}
+
+.drama-rate-pop button {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.drama-rate-pop button:hover {
+  border-color: var(--accent);
+  background: var(--hover-bg);
+}
+
+.drama-rate-pop button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
