@@ -1,4 +1,5 @@
 import { ws } from './ws';
+import type { AudioCacheClearResult, AudioCacheStats } from './audioLocal';
 
 const noop = () => Promise.resolve({ books: [], total: 0, hasMore: false });
 const noopNull = () => Promise.resolve(null);
@@ -59,6 +60,8 @@ const fallback: NativeAPI = {
   getCloudShelf: noopArr,
   addToCloudShelf: () => Promise.resolve(),
   removeFromCloudShelf: () => Promise.resolve(),
+  addVideoToCloudShelf: () => Promise.resolve(),
+  removeVideoFromCloudShelf: () => Promise.resolve(),
   updateCloudProgress: () => Promise.resolve(),
   getBookmarks: noopArr,
   saveBookmarks: (_id, list) => Promise.resolve(list),
@@ -101,6 +104,19 @@ export const audioTones = api.audioTones.bind(api);
 export const audioPlayInfo = api.audioPlayInfo.bind(api);
 export const audioTimepoints = api.audioTimepoints.bind(api);
 export const audioNarration = api.audioNarration.bind(api);
+export const canAudioCache = typeof api.audioCacheStats === 'function' && typeof api.audioCacheClear === 'function';
+export const audioCacheStats = (bookId: string, chapterIds: string[], toneId: string): Promise<AudioCacheStats> =>
+  api.audioCacheStats?.(bookId, chapterIds, toneId) ??
+  Promise.resolve({ toneId, total: chapterIds.length, cached: 0, bytes: 0, items: [] });
+export const audioCacheClear = (
+  bookId: string,
+  chapterIds: string[],
+  toneId: string,
+  keepItemId = '',
+): Promise<AudioCacheClearResult> =>
+  api.audioCacheClear
+    ? api.audioCacheClear(bookId, chapterIds, toneId, keepItemId)
+    : Promise.reject(new Error('当前客户端不支持按书清理听书缓存'));
 export const commentEmojis = api.commentEmojis.bind(api);
 export const categories = api.categories.bind(api);
 export const ranking = api.ranking.bind(api);
@@ -125,13 +141,19 @@ export const history = api.history.bind(api);
 export const getCloudShelf = api.getCloudShelf.bind(api);
 export const addToCloudShelf = api.addToCloudShelf.bind(api);
 export const removeFromCloudShelf = api.removeFromCloudShelf.bind(api);
+export const addVideoToCloudShelf = api.addVideoToCloudShelf.bind(api);
+export const removeVideoFromCloudShelf = api.removeVideoFromCloudShelf.bind(api);
 export const updateCloudProgress = api.updateCloudProgress.bind(api);
 
 // 离线下载：老服务端没有这些方法时可选链兜住，界面上也据此隐藏入口
 export const canOffline = typeof api.offlineList === 'function';
 export const offlineList = () => api.offlineList?.() ?? Promise.resolve([]);
 export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? Promise.resolve(null);
-export const offlineDownload = (bookId: string, title?: string, opts?: { from?: string; to?: string; cover?: string }) =>
+export const offlineDownload = (
+  bookId: string,
+  title?: string,
+  opts?: { from?: string; to?: string; cover?: string; comicLayout?: 'all' | 'vertical' },
+) =>
   api.offlineDownload
     ? api.offlineDownload(bookId, title, opts)
     : Promise.reject(new Error('当前客户端不支持离线下载'));

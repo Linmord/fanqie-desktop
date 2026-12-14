@@ -19,6 +19,9 @@ const load = (key: string) => Number(loadStr(key)) || 0;
 const keep = (key: string, v: number | string) => {
   try { localStorage.setItem(key, String(v)); } catch { /* 存不了就算了 */ }
 };
+const toneBookKey = (bookId: string) => `${TONE_KEY}:${bookId}`;
+/** 音色按书保存，避免一本真人书的主播 id 串到另一本书。 */
+export const savedToneForBook = (bookId: string) => (bookId ? loadStr(toneBookKey(bookId)) : '');
 
 type PrepProgress = { stage: string; percent: number };
 
@@ -33,6 +36,8 @@ interface AudioState {
   /** 听书条是否开着；离开正文页也不关，音频在后台继续 */
   open: boolean;
   bookId: string;
+  /** 正文版对应的有声版 id；没有时为空中，主播音色与章节映射用它 */
+  audioBookId: string;
   bookTitle: string;
   chapterId: string;
   chapterTitle: string;
@@ -46,6 +51,8 @@ interface AudioState {
   chapters: Chapter[];
   tones: AudioTone[];
   toneKey: string;
+  /** 自动回退前的主播 key；菜单里据此显示「重试主播」 */
+  fallbackFrom: string;
   rate: number;
   playing: boolean;
   loading: boolean;
@@ -189,7 +196,7 @@ export const useAudio = create<AudioState>((set, get) => {
     }, 350);
   };
 
-  const syncProgress = async (tk: number, chId: string, tone: string) => {
+  const syncProgress = async (tk: number, chId: string) => {
     const st = get();
     if (tk !== token || !st.bookId) return;
     const bookId = st.bookId;
@@ -205,7 +212,6 @@ export const useAudio = create<AudioState>((set, get) => {
       chapterIndex: index,
       chapters: total,
       book: activeBook?.id === bookId ? activeBook : null,
-      cached: !tone.startsWith('abook:'),
     });
     if (index < 0) return;
 
@@ -243,15 +249,14 @@ export const useAudio = create<AudioState>((set, get) => {
       if (!allowFallback || !tone.startsWith('abook:') || tk !== token) return false;
       const tts = get().tones.find((t) => t.kind === 'tts' && !tried.includes(t.key));
       if (!tts) return false;
-      set({ toneKey: tts.key });
-      keep(TONE_KEY, tts.key);
-      toastInfo('主播音轨不可用，已切 AI 音色');
-      void playChapter(chId, para, tts.key, true, [...tried, tts.key]);
+      set({ toneKey: tts.key, fallbackFrom: tone });
+      toastInfo('主播音轨不可用，已切换为 AI 音色');
+      void playChapter(chId, para, tts.key, false, [...tried, tts.key]);
       return true;
     };
     try {
       const info = tone.startsWith('abook:')
-        ? await api.audioNarration(get().bookId, chId, tone.slice(6))
+        ? await api.audioNarration(get().bookId, chId, get().audioBookId || tone.slice(6))
         : await Promise.all([
           api.audioPlayInfo(chId, Number(tone)),
           api.audioTimepoints(get().bookId, chId, Number(tone)).catch(() => [] as AudioTimepoint[]),
@@ -284,7 +289,7 @@ export const useAudio = create<AudioState>((set, get) => {
       el.src = url;
       el.playbackRate = get().rate;
       await el.play();
-      if (tk === token) void syncProgress(tk, chId, tone).catch(() => undefined);
+      if (tk === token) void syncProgress(tk, chId).catch(() => undefined);
     } catch (e) {
       if (tk !== token) return;
       if (fallbackToTts()) return;
@@ -298,6 +303,7 @@ export const useAudio = create<AudioState>((set, get) => {
   return {
     open: false,
     bookId: '',
+    audioBookId: '',
     bookTitle: '',
     chapterId: '',
     chapterTitle: '',
@@ -307,6 +313,7 @@ export const useAudio = create<AudioState>((set, get) => {
     chapters: [],
     tones: [],
     toneKey: '',
+    fallbackFrom: '',
     rate: AUDIO_RATES.includes(load(RATE_KEY)) ? load(RATE_KEY) : 1,
     playing: false,
     loading: false,
@@ -319,17 +326,15 @@ export const useAudio = create<AudioState>((set, get) => {
       const chapters = useReader.getState().chapters;
       activeBookId = bookId;
       const cachedBook = peekCatalog(bookId)?.book;
-      activeBook = cachedBook
-        ? { ...cachedBook, audio: true }
-        : activeBook?.id === bookId
-          ? activeBook
-          : null;
+      const knownBook = cachedBook || (activeBook?.id === bookId ? activeBook : null);
+      activeBook = knownBook ? { ...knownBook, audio: true } : null;
       void ensureAudioShelf(bookId);
       // 已经在听另一本书时切过来：音色列表要按新书重新拉，不能沿用旧书的 key
       const freshBook = get().open && get().bookId !== bookId;
       set({
         open: true,
         bookId,
+        audioBookId: knownBook?.audioBookId || '',
         bookTitle,
         chapters,
         chapterId,
@@ -339,17 +344,18 @@ export const useAudio = create<AudioState>((set, get) => {
         currentTexts: [],
         tones: freshBook ? [] : get().tones,
         toneKey: freshBook ? '' : get().toneKey,
+        fallbackFrom: '',
         error: '',
       });
       try {
-        const list = await api.audioTones(bookId);
+        const list = await api.audioTones(get().audioBookId || bookId);
         if (get().bookId !== bookId || !get().open) return;
         set({ tones: list });
         if (!list.length) {
           set({ loading: false, error: '这本书暂不支持听书' });
           return;
         }
-        const saved = loadStr(TONE_KEY);
+        const saved = savedToneForBook(bookId);
         const tone = list.find((t) => t.key === saved) || list.find((t) => t.kind === 'tts') || list[0];
         set({ toneKey: tone.key });
         await playChapter(chapterId, para, tone.key);
@@ -369,6 +375,7 @@ export const useAudio = create<AudioState>((set, get) => {
       el.removeAttribute('src');
       set({
         open: false,
+        audioBookId: '',
         playing: false,
         loading: false,
         error: '',
@@ -380,6 +387,7 @@ export const useAudio = create<AudioState>((set, get) => {
         currentTexts: [],
         tones: [],
         toneKey: '',
+        fallbackFrom: '',
         time: { cur: 0, total: NaN },
       });
     },
@@ -404,8 +412,8 @@ export const useAudio = create<AudioState>((set, get) => {
     },
 
     changeTone: (key) => {
-      set({ toneKey: key });
-      keep(TONE_KEY, key);
+      set({ toneKey: key, fallbackFrom: '' });
+      keep(toneBookKey(get().bookId), key);
       playChapter(get().chapterId, get().para, key);
     },
 

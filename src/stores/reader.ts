@@ -207,7 +207,7 @@ export const useReader = create<ReaderState>((set, get) => {
       const i = segments.findIndex((g) => g.chapter.id === chapterId);
       if (i < 0) return;
       // 漫画一条条上横跨好几话，用大一点的保留量，不然接章接一张裁一张
-      const isComic = segments.some((g) => g.images.length > 0);
+      const isComic = segments.some((g) => g.images.length > 0 && !g.content);
       const keep = isComic ? KEEP_COMIC : KEEP;
       const from = Math.max(0, i - keep);
       const kept = segments.slice(from, i + keep + 1);

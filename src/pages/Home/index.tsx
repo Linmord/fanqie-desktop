@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
+import BookBadges from '@/components/BookBadges';
 import type { Book, RankBoardMeta } from '@/types';
 import { humanizeError } from '@/utils/toast';
 
@@ -227,6 +228,7 @@ export default function Home() {
                           (e.target as HTMLImageElement).style.visibility = 'hidden';
                         }}
                       />
+                      <BookBadges book={b} className="rank-badges" />
                       <span className={`rank-no${i < 3 ? ' hot' : ''}`}>{i + 1}</span>
                     </div>
                     <h3 className="rank-name">{b.title}</h3>

@@ -226,6 +226,21 @@ body {
   background: var(--bg-card);
 }
 
+.book-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-family: var(--font-serif);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  overflow: hidden;
+}
+
 .book-title {
   font-family: var(--font-serif);
   margin-top: 8px;
@@ -1902,6 +1917,28 @@ body {
   text-indent: var(--para-indent, 2em);
 }
 
+.reader-figures {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0 10px;
+}
+
+.reader-figure {
+  margin: 0;
+  width: 100%;
+  max-width: 680px;
+}
+
+.reader-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 6px;
+}
+
 .para-tail {
   white-space: nowrap;
 }
@@ -2605,6 +2642,12 @@ body {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
 }
 
+.rank-badges {
+  top: auto;
+  bottom: 8px;
+  left: 8px;
+}
+
 .rank-name {
   margin-top: 11px;
   font-family: var(--font-serif);
@@ -3113,23 +3156,6 @@ body {
   align-items: flex-start;
   gap: 12px;
   padding: 18px 0 12px;
-}
-
-.drama-back {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid rgba(127, 127, 127, 0.28);
-  background: transparent;
-  color: inherit;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.drama-back:hover {
-  background: rgba(127, 127, 127, 0.12);
 }
 
 .drama-head-text {

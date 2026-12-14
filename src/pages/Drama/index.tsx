@@ -1,19 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { DownloadOutlined, LoadingOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
+import {
+  ArrowLeftOutlined,
+  DownloadOutlined,
+  LoadingOutlined,
+  StarFilled,
+  StarOutlined,
+} from '@ant-design/icons';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import DramaControls from '@/components/DramaControls';
 import { useBookshelf } from '@/stores/bookshelf';
+import { rememberDramaWatch } from '@/services/dramaLocal';
 import type { Book, DramaPlay } from '@/types';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
 
 // 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
 const PROGRESS_KEY = 'fanqie.drama.';
+const PORTRAIT_KEY = '{{SECRET_wchprssm}}';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42;
 
 type Progress = { videoId: string; index: number; time: number };
+type DownloadProgress = {
+  done: number;
+  failed: number;
+  total: number;
+  index: number;
+  percent: number;
+};
 
 function readProgress(seriesId: string): Progress | null {
   try {
@@ -37,6 +52,23 @@ function writeProgress(seriesId: string, p: Progress) {
   }
 }
 
+function readPortrait(seriesId: string): boolean | null {
+  try {
+    const raw = localStorage.getItem(PORTRAIT_KEY + seriesId);
+    return raw === '1' ? true : raw === '0' ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePortrait(seriesId: string, portrait: boolean) {
+  try {
+    localStorage.setItem(PORTRAIT_KEY + seriesId, portrait ? '1' : '0');
+  } catch {
+    /* 偏好存不下不影响当前播放 */
+  }
+}
+
 function safeFileName(text: string) {
   return text.replace(/[\\/:*?"<>|\r\n]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || '短剧';
 }
@@ -48,6 +80,52 @@ function videoExt(url: URL, contentType: string) {
   if (contentType.includes('quicktime')) return 'mov';
   if (contentType.includes('matroska')) return 'mkv';
   return 'mp4';
+}
+
+async function readVideoBlob(
+  response: Response,
+  signal: AbortSignal,
+  onProgress: (percent: number) => void,
+) {
+  const total = Number(response.headers.get('content-length') || 0);
+  if (!response.body) return response.blob();
+  const reader = response.body.getReader();
+  const chunks: BlobPart[] = [];
+  let loaded = 0;
+  let lastPercent = -1;
+  try {
+    while (true) {
+      if (signal.aborted) throw new DOMException('下载已停止', 'AbortError');
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value as BlobPart);
+      loaded += value.byteLength;
+      if (total > 0) {
+        const percent = Math.min(100, Math.round((loaded / total) * 100));
+        if (percent !== lastPercent) {
+          lastPercent = percent;
+          onProgress(percent);
+        }
+      }
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  return new Blob(chunks, { type: response.headers.get('content-type') || 'video/mp4' });
+}
+
+function saveVideoBlob(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
 }
 
 export default function Drama() {
@@ -65,6 +143,9 @@ export default function Drama() {
   const [portrait, setPortrait] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadMode, setDownloadMode] = useState(false);
+  const [downloadSelected, setDownloadSelected] = useState<Set<string>>(() => new Set());
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const savedRef = useRef<Progress | null>(null);
@@ -74,6 +155,11 @@ export default function Drama() {
   const lastSave = useRef(0);
   const gestureLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const downloadRunRef = useRef(0);
+  const prewarmTimerRef = useRef<number | undefined>(undefined);
+  const prewarmGenerationRef = useRef(0);
+  const prewarmKeyRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
@@ -84,20 +170,41 @@ export default function Drama() {
     useBookshelf.getState().load().catch(() => undefined);
   }, []);
 
+  useEffect(() => () => {
+    downloadAbortRef.current?.abort();
+    downloadRunRef.current += 1;
+    window.clearTimeout(prewarmTimerRef.current);
+    prewarmGenerationRef.current += 1;
+  }, []);
+
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
     let cancelled = false;
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    downloadRunRef.current += 1;
+    window.clearTimeout(prewarmTimerRef.current);
+    prewarmGenerationRef.current += 1;
+    prewarmKeyRef.current = '';
     const saved = readProgress(seriesId);
     savedRef.current = saved;
     setLoading(true);
     setError('');
     setData(null);
-    setPortrait(false);
+    setPortrait(readPortrait(seriesId) === true);
+    setDownloadMode(false);
+    setDownloadSelected(new Set());
+    setDownloadProgress(null);
+    setDownloading(false);
     setDownloadError('');
     api
       .dramaPlay(seriesId, saved?.videoId)
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (cancelled) return;
+        setData(res);
+        if (readPortrait(seriesId) == null) {
+          setPortrait(res.height > 0 && res.height >= res.width);
+        }
       })
       .catch((e: Error) => {
         if (!cancelled) setError(humanizeError(e, '打不开这部剧'));
@@ -151,6 +258,16 @@ export default function Drama() {
     if (now - lastSave.current < 3000) return;
     lastSave.current = now;
     writeProgress(seriesId, { videoId: data.videoId, index: data.index, time: v.currentTime });
+    rememberDramaWatch({
+      seriesId,
+      title: data.title,
+      cover: data.cover,
+      intro: data.intro,
+      index: data.index,
+      total: data.episodeCount || data.episodes.length,
+      videoId: data.videoId,
+      time: v.currentTime,
+    });
   };
 
   // 换集或首次进页后进入「准备中」，能播了再收起来
@@ -162,6 +279,29 @@ export default function Drama() {
   }, [currentVideoId]);
 
   const nextEpisode = data ? data.episodes.find((e) => e.index === data.index + 1) : undefined;
+
+  useEffect(() => {
+    window.clearTimeout(prewarmTimerRef.current);
+    prewarmGenerationRef.current += 1;
+    prewarmKeyRef.current = '';
+    return () => {
+      window.clearTimeout(prewarmTimerRef.current);
+      prewarmGenerationRef.current += 1;
+    };
+  }, [data?.videoId, seriesId]);
+
+  const schedulePrewarm = useCallback(() => {
+    if (!data || prewarmKeyRef.current === data.videoId) return;
+    const future = data.episodes.find((episode) => episode.index > data.index && !episode.needUnlock);
+    if (!future) return;
+    prewarmKeyRef.current = data.videoId;
+    const generation = prewarmGenerationRef.current;
+    window.clearTimeout(prewarmTimerRef.current);
+    prewarmTimerRef.current = window.setTimeout(() => {
+      if (generation !== prewarmGenerationRef.current) return;
+      api.dramaPlay(seriesId, future.videoId).catch(() => undefined);
+    }, 1200);
+  }, [data, seriesId]);
 
   const switchEpisodeByStep = useCallback(
     (dir: number) => {
@@ -246,7 +386,7 @@ export default function Drama() {
         vertical: data.height > 0 && data.height >= data.width,
       };
       await addToShelf(book);
-      toastOk('已收藏，并加入书架');
+      toastOk('已收藏');
     } catch (e) {
       toastError(e, '更新短剧收藏失败');
     } finally {
@@ -254,49 +394,129 @@ export default function Drama() {
     }
   };
 
-  // 网关把每一集转成同源 /drama-stream/<videoId>，fetch 成 blob 后交给浏览器保存。
-  const downloadCurrent = async () => {
-    if (!data || downloading) return;
+  const selectedDownloadEpisodes = data
+    ? data.episodes
+      .filter((episode) => !episode.needUnlock && downloadSelected.has(episode.videoId))
+      .sort((a, b) => a.index - b.index)
+    : [];
+
+  const enterDownloadMode = () => {
+    if (!data) return;
+    setDownloadMode(true);
+    setDownloadProgress(null);
     setDownloadError('');
+    setDownloadSelected(new Set(
+      data.episodes
+        .filter((episode) => episode.index >= data.index && !episode.needUnlock)
+        .map((episode) => episode.videoId),
+    ));
+  };
+
+  const exitDownloadMode = () => {
+    if (downloading) return;
+    setDownloadMode(false);
+    setDownloadSelected(new Set());
+    setDownloadProgress(null);
+    setDownloadError('');
+  };
+
+  const toggleDownloadEpisode = (videoId: string) => {
+    if (downloading) return;
+    setDownloadSelected((current) => {
+      const next = new Set(current);
+      if (next.has(videoId)) next.delete(videoId);
+      else next.add(videoId);
+      return next;
+    });
+  };
+
+  const stopDownloads = () => {
+    downloadAbortRef.current?.abort();
+  };
+
+  const startDownloads = async () => {
+    if (!data || downloading || selectedDownloadEpisodes.length === 0) return;
+    const currentData = data;
+    const episodes = selectedDownloadEpisodes;
+    const runId = ++downloadRunRef.current;
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
     setDownloading(true);
-    let objectUrl = '';
+    setDownloadError('');
+    setDownloadProgress({
+      done: 0,
+      failed: 0,
+      total: episodes.length,
+      index: episodes[0].index,
+      percent: 0,
+    });
+    let done = 0;
+    let failed = 0;
+    const failures: string[] = [];
     try {
-      const url = new URL(data.playUrl, window.location.href);
-      const response = await fetch(url.href);
-      if (!response.ok) throw new Error(`下载失败：片源返回 HTTP ${response.status}`);
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html') || contentType.includes('application/json')) {
-        throw new Error('下载失败：片源地址返回的不是视频文件');
+      for (const episode of episodes) {
+        if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+        setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent: 0 });
+        try {
+          const play = episode.videoId === currentData.videoId
+            ? currentData
+            : await api.dramaPlay(seriesId, episode.videoId);
+          if (controller.signal.aborted) break;
+          const url = new URL(play.playUrl, window.location.href);
+          const response = await fetch(url.href, { signal: controller.signal });
+          if (!response.ok) throw new Error(`片源返回 HTTP ${response.status}`);
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html') || contentType.includes('application/json')) {
+            throw new Error('片源地址返回的不是视频文件');
+          }
+          const blob = await readVideoBlob(response, controller.signal, (percent) => {
+            if (runId === downloadRunRef.current) {
+              setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent });
+            }
+          });
+          if (!blob.size) throw new Error('片源文件为空');
+          if (controller.signal.aborted) break;
+          const ext = videoExt(url, contentType);
+          saveVideoBlob(blob, `${safeFileName(currentData.title)}_第${episode.index}集.${ext}`);
+          done += 1;
+        } catch (error) {
+          if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+          failed += 1;
+          const reason = error instanceof Error ? error.message : '未知错误';
+          failures.push(`第 ${episode.index} 集：${reason}`);
+        }
+        if (runId === downloadRunRef.current) {
+          setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent: 100 });
+        }
+        if (controller.signal.aborted) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 180));
       }
-      const blob = await response.blob();
-      if (!blob.size) throw new Error('下载失败：片源文件为空');
-      const ext = videoExt(url, contentType);
-      const link = document.createElement('a');
-      objectUrl = URL.createObjectURL(blob);
-      link.href = objectUrl;
-      link.download = `${safeFileName(data.title)}_第${data.index}集.${ext}`;
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      toastOk(`已开始下载第 ${data.index} 集`);
-    } catch (e) {
-      const message = e instanceof TypeError
-        ? '下载失败：片源拒绝跨域读取，当前没有同源下载通道'
-        : e instanceof Error
-          ? e.message
-          : '下载失败';
-      setDownloadError(message);
-      toastError(message);
+      if (runId !== downloadRunRef.current) return;
+      if (controller.signal.aborted) {
+        toastOk(`已停止下载，本次完成 ${done} 集`);
+      } else if (failed > 0) {
+        const summary = `下载结束：成功 ${done} 集，失败 ${failed} 集。${failures.slice(0, 2).join('；')}`;
+        setDownloadError(summary);
+        toastError(summary);
+      } else {
+        toastOk(`已下载 ${done} 集`);
+      }
     } finally {
-      setDownloading(false);
-      if (objectUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      if (runId === downloadRunRef.current) {
+        setDownloading(false);
+        if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+      }
     }
   };
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
   const onEnded = () => {
     if (nextEpisode && !nextEpisode.needUnlock) playEpisode(nextEpisode.videoId);
+  };
+
+  const goBack = () => {
+    if (Number(window.history.state?.idx || 0) > 0) nav(-1);
+    else nav('/', { replace: true });
   };
 
   const sub = data
@@ -309,8 +529,9 @@ export default function Drama() {
     <div className="drama-page">
       <header className="drama-head">
         <div className="drama-head-left">
-          <button className="drama-back" onClick={() => nav(-1)} aria-label="返回">
-            ←
+          <button type="button" className="detail-back drama-back" onClick={goBack} aria-label="返回">
+            <ArrowLeftOutlined />
+            <span>返回</span>
           </button>
         </div>
         <div className="drama-head-text">
@@ -334,13 +555,16 @@ export default function Drama() {
               </button>
               <button
                 type="button"
-                className="drama-head-action"
-                title={`下载第 ${data.index} 集`}
+                className={`drama-head-action${downloadMode ? ' active' : ''}`}
+                title={downloadMode ? '退出下载选择' : '选择剧集下载'}
                 disabled={downloading}
-                onClick={() => void downloadCurrent()}
+                onClick={() => {
+                  if (downloadMode) exitDownloadMode();
+                  else enterDownloadMode();
+                }}
               >
                 {downloading ? <LoadingOutlined /> : <DownloadOutlined />}
-                <span>{downloading ? '下载中' : '下载'}</span>
+                <span>{downloading ? '下载中' : downloadMode ? '取消选择' : '下载'}</span>
               </button>
             </>
           )}
@@ -378,7 +602,10 @@ export default function Drama() {
                   setPreparing(false);
                   onLoadedMetadata();
                 }}
-                onCanPlay={() => setPreparing(false)}
+                onCanPlay={() => {
+                  setPreparing(false);
+                  schedulePrewarm();
+                }}
                 onTimeUpdate={onTimeUpdate}
                 onEnded={onEnded}
                 onError={() => {
@@ -394,7 +621,11 @@ export default function Drama() {
                 videoRef={videoRef}
                 data={data}
                 portrait={portrait}
-                onTogglePortrait={() => setPortrait((value) => !value)}
+                onTogglePortrait={() => setPortrait((value) => {
+                  const next = !value;
+                  writePortrait(seriesKey, next);
+                  return next;
+                })}
                 onSwitch={(videoId) => playEpisode(videoId)}
               />
               {(switching || preparing) && (
@@ -420,17 +651,69 @@ export default function Drama() {
               <h2>选集</h2>
               <span>共 {data.episodeCount || data.episodes.length} 集</span>
             </div>
+            {downloadMode && (
+              <div className="drama-download-tools">
+                <div className="drama-download-status">
+                  <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
+                  {downloadProgress && (
+                    <span>
+                      {downloadProgress.done + downloadProgress.failed}/{downloadProgress.total}
+                      {downloading ? ` · 第 ${downloadProgress.index} 集 ${downloadProgress.percent}%` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="drama-download-actions">
+                  {downloading ? (
+                    <button type="button" className="danger" onClick={stopDownloads}>停止</button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setDownloadSelected(new Set(
+                          data.episodes.filter((episode) => !episode.needUnlock).map((episode) => episode.videoId),
+                        ))}
+                      >
+                        全选
+                      </button>
+                      <button type="button" onClick={() => setDownloadSelected(new Set())}>清空</button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={selectedDownloadEpisodes.length === 0}
+                        onClick={() => void startDownloads()}
+                      >
+                        开始下载
+                      </button>
+                      <button type="button" onClick={exitDownloadMode}>取消</button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="drama-ep-grid">
               {data.episodes.map((e) => (
                 <button
                   key={e.videoId}
                   ref={e.index === data.index ? activeEpRef : undefined}
                   className={
-                    'drama-ep' + (e.index === data.index ? ' active' : '') + (e.needUnlock ? ' locked' : '')
+                    'drama-ep'
+                    + (e.index === data.index ? ' active' : '')
+                    + (e.needUnlock ? ' locked' : '')
+                    + (downloadMode && downloadSelected.has(e.videoId) ? ' selected' : '')
                   }
                   disabled={e.needUnlock}
-                  title={e.needUnlock ? '这一集要解锁才能看' : e.title}
-                  onClick={() => playEpisode(e.videoId)}
+                  title={
+                    e.needUnlock
+                      ? '这一集要解锁才能看'
+                      : downloadMode
+                        ? (downloadSelected.has(e.videoId) ? '取消选择这一集' : '选择这一集下载')
+                        : e.title
+                  }
+                  aria-pressed={downloadMode ? downloadSelected.has(e.videoId) : undefined}
+                  onClick={() => {
+                    if (downloadMode) toggleDownloadEpisode(e.videoId);
+                    else playEpisode(e.videoId);
+                  }}
                 >
                   {e.index}
                 </button>

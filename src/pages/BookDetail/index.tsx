@@ -4,6 +4,7 @@ import {
   ArrowLeftOutlined, CloudDownloadOutlined, CustomerServiceOutlined, DeleteOutlined,
 } from '@ant-design/icons';
 import InlineLoading from '@/components/InlineLoading';
+import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
 import * as api from '@/services/api';
 import { loadCatalog, peekCatalog } from '@/services/catalog';
@@ -54,6 +55,15 @@ export default function BookDetail() {
   const audioChapterId = useAudio((s) => (id && s.open && s.bookId === id ? s.chapterId : ''));
   const audioError = useAudio((s) => (id && s.open && s.bookId === id ? s.error : ''));
   const autoListen = searchParams.get('listen') === '1';
+  // 本地书架里的短剧条目优先：云端同 ID 详情可能返回普通书，不能拿它覆盖剧对象
+  const shelfBook = useBookshelf((s) => (id ? s.items.find((i) => i.book.id === id)?.book : undefined));
+
+  // 短剧条目误进详情页时直接回播放器，绝不把剧当正文打开
+  useEffect(() => {
+    const dramaBook = book?.drama ? book : shelfBook?.drama ? shelfBook : undefined;
+    const seriesId = dramaBook?.seriesId || (dramaBook ? dramaBook.id : '');
+    if (seriesId) nav(`/drama/${seriesId}`, { replace: true });
+  }, [book, shelfBook, nav]);
 
   useEffect(() => {
     if (!id) return;
@@ -182,7 +192,7 @@ export default function BookDetail() {
     setOfflineErr('');
     setStarting(true);
     api
-      .offlineDownload(book.id, book.title, { cover: book.cover || '' })
+      .offlineDownload(book.id, book.title, { cover: book.cover || '', comicLayout: book.comicLayout })
       .then((it) => {
         setOffline(it);
         poll();
@@ -328,20 +338,7 @@ export default function BookDetail() {
               onError={() => setCoverErr(true)}
             />
           )}
-          {book.comic && (
-            <div className="book-badges">
-              {book.comicLayout === 'vertical' ? (
-                <span className="book-badge">竖</span>
-              ) : book.comicLayout === 'all' ? (
-                <>
-                  <span className="book-badge">横</span>
-                  <span className="book-badge">竖</span>
-                </>
-              ) : (
-                <span className="book-badge">漫</span>
-              )}
-            </div>
-          )}
+          <BookBadges book={book} />
         </div>
         <div className="detail-info">
           <h1 className="detail-title">{book.title}</h1>
@@ -356,9 +353,12 @@ export default function BookDetail() {
           </div>
           <p className="detail-desc">{book.description}</p>
           <div className="detail-actions">
-            {book.audio ? (
+            <button className="btn-primary" onClick={startReading}>
+              开始阅读
+            </button>
+            {book.audio && (
               <button
-                className="btn-primary"
+                className="btn-secondary"
                 disabled={listenStarting || audioLoading || chapters.length === 0}
                 onClick={() => {
                   if (listening) {
@@ -377,15 +377,6 @@ export default function BookDetail() {
                     : listening
                       ? audioPlaying ? '暂停听书' : '继续听书'
                       : '开始听书'}
-              </button>
-            ) : (
-              <button className="btn-primary" onClick={startReading}>
-                开始阅读
-              </button>
-            )}
-            {book.audio && (
-              <button className="btn-secondary" onClick={startReading}>
-                阅读正文
               </button>
             )}
             <button

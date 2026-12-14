@@ -28,6 +28,7 @@ import type { AppPaths, CacheStat, UpdateInfo,
   SearchResult,
   ShelfGroups,
 } from '@/types';
+import type { AudioCacheClearResult, AudioCacheStats } from '@/services/audioLocal';
 
 interface Boot {
   token?: string;
@@ -215,6 +216,10 @@ export const ws: NativeAPI = {
   audioTimepoints: (bookId, itemId, toneId) => call<AudioTimepoint[]>('audioTimepoints', { bookId, itemId, toneId }),
   audioNarration: (bookId, itemId, abookId) =>
     call<AudioNarration>('audioNarration', { bookId, itemId, abookId }),
+  audioCacheStats: (bookId, chapterIds, toneId) =>
+    call<AudioCacheStats>('audioCacheStats', { bookId, chapterIds, toneId }),
+  audioCacheClear: (bookId, chapterIds, toneId, keepItemId = '') =>
+    call<AudioCacheClearResult>('audioCacheClear', { bookId, chapterIds, toneId, keepItemId }),
 
   categories: () => call<{ id: string; name: string; children: { id: string; name: string }[] }[]>('categories'),
   ranking: (rankId = '', page = 0) => call<SearchResult>('ranking', { rankId, page }),
@@ -250,6 +255,8 @@ export const ws: NativeAPI = {
   getCloudShelf: () => call<BookshelfItem[]>('getCloudShelf'),
   addToCloudShelf: (bookId) => call<void>('addToCloudShelf', { bookId }),
   removeFromCloudShelf: (bookId) => call<void>('removeFromCloudShelf', { bookId }),
+  addVideoToCloudShelf: (seriesId) => call<void>('addVideoToCloudShelf', { seriesId }),
+  removeVideoFromCloudShelf: (seriesId) => call<void>('removeVideoFromCloudShelf', { seriesId }),
   updateCloudProgress: (bookId, itemId, index, progress) =>
     call<void>('updateCloudProgress', { bookId, itemId, index, progress }),
 

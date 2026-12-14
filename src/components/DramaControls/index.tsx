@@ -21,6 +21,14 @@ const RATIOS = ['contain', 'cover'] as const;
 const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
 const DANMAKU_TRAVEL_MS = 8000;
 const DANMAKU_LANES = 6;
+const PLAYER_PREFS_KEY = 'fanqie.drama.player-prefs.v1';
+
+type PlayerPrefs = {
+  rate: number;
+  volume: number;
+  ratio: (typeof RATIOS)[number];
+  danmakuOn: boolean;
+};
 
 type DanmakuItem = {
   id: string;
@@ -38,6 +46,32 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
+}
+
+function readPlayerPrefs(): PlayerPrefs {
+  try {
+    const raw = asRecord(JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || 'null'));
+    const rate = typeof raw?.rate === 'number' && RATES.includes(raw.rate) ? raw.rate : 1;
+    const volume = typeof raw?.volume === 'number' && Number.isFinite(raw.volume)
+      ? Math.min(1, Math.max(0, raw.volume))
+      : 1;
+    return {
+      rate,
+      volume,
+      ratio: raw?.ratio === 'cover' ? 'cover' : 'contain',
+      danmakuOn: raw?.danmakuOn !== false,
+    };
+  } catch {
+    return { rate: 1, volume: 1, ratio: 'contain', danmakuOn: true };
+  }
+}
+
+function writePlayerPrefs(prefs: PlayerPrefs) {
+  try {
+    localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* 偏好存不下不影响本次播放 */
+  }
 }
 
 function firstText(...values: unknown[]) {
@@ -264,40 +298,54 @@ export default function DramaControls({
   onTogglePortrait,
   onSwitch,
 }: Props) {
+  const [initialPrefs] = useState(readPlayerPrefs);
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
   const [total, setTotal] = useState(0);
-  const [rate, setRate] = useState(1);
-  const [volume, setVolume] = useState(1);
+  const [rate, setRate] = useState(initialPrefs.rate);
+  const [volume, setVolume] = useState(initialPrefs.volume);
   const [volumeOpen, setVolumeOpen] = useState(false);
-  const [ratio, setRatio] = useState<(typeof RATIOS)[number]>('contain');
+  const [ratio, setRatio] = useState<(typeof RATIOS)[number]>(initialPrefs.ratio);
   const [resOpen, setResOpen] = useState(false);
-  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuOn, setDanmakuOn] = useState(initialPrefs.danmakuOn);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
   const [danmakuLoading, setDanmakuLoading] = useState(true);
   const [danmakuError, setDanmakuError] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const lastAudible = useRef(1);
+  const lastAudible = useRef(initialPrefs.volume > 0 ? initialPrefs.volume : 1);
   const episodeDuration = Math.max(
     0,
     Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
   );
 
-  // 换集时重置进度/倍速；音量是用户偏好，跨集保留。
   useEffect(() => {
     setPlaying(false);
     setCur(0);
     setTotal(0);
-    setRate(1);
-    setRatio('contain');
+  }, [data.videoId]);
+
+  useEffect(() => {
     const el = videoRef.current;
-    if (el) {
-      el.playbackRate = 1;
+    const applyPreferences = () => {
+      if (!el) return;
+      el.playbackRate = rate;
       el.volume = volume;
       el.muted = volume <= 0;
-      el.style.objectFit = 'contain';
-    }
-  }, [data.videoId]);
+      el.style.objectFit = ratio;
+    };
+    applyPreferences();
+    if (!el) return;
+    el.addEventListener('loadedmetadata', applyPreferences);
+    el.addEventListener('canplay', applyPreferences);
+    return () => {
+      el.removeEventListener('loadedmetadata', applyPreferences);
+      el.removeEventListener('canplay', applyPreferences);
+    };
+  }, [data.videoId, rate, ratio, videoRef, volume]);
+
+  useEffect(() => {
+    writePlayerPrefs({ rate, volume, ratio, danmakuOn });
+  }, [danmakuOn, rate, ratio, volume]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -316,7 +364,6 @@ export default function DramaControls({
     setPlaying(!el.paused);
     setCur(el.currentTime);
     setTotal(el.duration || 0);
-    setVolume(el.muted ? 0 : el.volume);
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('timeupdate', onTime);

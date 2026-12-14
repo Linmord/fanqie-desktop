@@ -6,7 +6,7 @@ import { useAccount } from '@/stores/account';
 import { ConfigProvider, Popover, Slider } from 'antd';
 import {
   CaretRightOutlined, CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined,
-  FullscreenOutlined, InfoCircleOutlined, PauseOutlined, PlayCircleOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
+  FullscreenOutlined, InfoCircleOutlined, PauseOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
@@ -56,6 +56,7 @@ export default function Reader() {
   const [chromeVisible, setChromeVisible] = useState(true);
   // 鼠标停在顶栏/底栏上时暂停自动收起，免得点按钮点一半栏没了
   const [chromeHover, setChromeHover] = useState(false);
+  const [audioHold, setAudioHold] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [progress, setProgress] = useState(0);
   // 拖动进度条时预览的章节序号
@@ -88,6 +89,10 @@ export default function Reader() {
   const bookTitle = useBookshelf((s) => s.items.find((i) => i.book.id === bookId)?.book.title) || '';
   // 缓存面板要封面，书架里没有这本书时退回详情接口拿到的那份
   const shelfBook = useBookshelf((s) => s.items.find((i) => i.book.id === bookId)?.book);
+  // 短剧条目误进阅读页时直接回播放器
+  useEffect(() => {
+    if (shelfBook?.drama && shelfBook.seriesId) nav(`/drama/${shelfBook.seriesId}`, { replace: true });
+  }, [shelfBook, nav]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   // 当前位置（章 id:段号），书签按钮据此高亮。字符串相同时 setState 不会重渲染
   const [posKey, setPosKey] = useState('');
@@ -101,19 +106,21 @@ export default function Reader() {
   const audioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.para : -1));
 
   // ---- 漫画 ----
-  // 判定：详情页给的 comic 最准，正文里出现图片也能兜住（老服务端没有 comic 字段）
+  // 判定：只认详情页给的 comic 结论。
   const [comicInfo, setComicInfo] = useState<{ comic: boolean; layout?: 'all' | 'vertical'; dramaSeriesId?: string } | null>(null);
   const dramaSeriesId = comicInfo?.dramaSeriesId;
   const curSeg = segments.find((g) => g.chapter.id === currentId);
   const comicImages = curSeg?.images || [];
-  const isComic = !!comicInfo?.comic || comicImages.length > 0;
+  // 只认书目详情里的 comic_book_type 结论。插图章节（轻小说、图解读物）也会
+  // 返回 images，不能拿图片当漫画判据，否则正文会被抢走。
+  const isComic = !!comicInfo?.comic;
   // 长条漫只给上下模式；能左右翻的书三种模式都开着
   const comicPaged = isComic && canTurnPages(comicImages, comicInfo?.layout);
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
 
-  // 本话图片的真实加载进度：只预拉首屏这一批（并发 4），拉完一张算一张。
-  // 整话全预载会把「预载」设置架空、也白白吃带宽，后面的页仍按原有懒加载/预载走。
+  // 本话图片的真实加载进度：整话预拉（并发 4），拉完一张算一张。
+  // 失败也算完成，否则提示条永远退不掉；正文仍按 ComicView 的懒加载渲染。
   const [comicPrep, setComicPrep] = useState<{ done: number; total: number } | null>(null);
   const comicPrepRef = useRef<HTMLImageElement[]>([]);
   useEffect(() => {
@@ -121,8 +128,7 @@ export default function Reader() {
       setComicPrep(null);
       return;
     }
-    // 首批 6 页足够铺满第一屏；其余交给 ComicView 自己的预载和懒加载
-    const srcs = comicImages.slice(0, 6).map(comicSrc);
+    const srcs = comicImages.map(comicSrc);
     let alive = true;
     let next = 0;
     let active = 0;
@@ -1095,12 +1101,12 @@ export default function Reader() {
     };
   }, [isComic]);
 
-  // 工具栏露出后 2.6 秒自动收起；鼠标停在栏上时不计时
+  // 工具栏露出后 2.6 秒自动收起；鼠标停在工具栏、听书条或其弹层上时不计时
   useEffect(() => {
-    if (!chromeVisible || chromeHover) return;
+    if (!chromeVisible || chromeHover || audioHold) return;
     const t = window.setTimeout(() => setChromeVisible(false), 2600);
     return () => window.clearTimeout(t);
-  }, [chromeVisible, chromeHover]);
+  }, [chromeVisible, chromeHover, audioHold]);
 
   // 目录里给已缓存的章打勾，换书或缓存变化时重拉
   const refreshCached = useCallback(() => {
@@ -1115,7 +1121,7 @@ export default function Reader() {
   const fontStack = fontStackOf(settings.fontFamily, fontsReady);
   const readerThemeStyle = useMemo(() => readerThemeVars(settings.theme, appDark), [settings.theme, appDark]);
   const readerAntd = useMemo(() => readerAntdTheme(readerThemeStyle), [readerThemeStyle]);
-  const showChrome = chromeVisible || settingsOpen || tocOpen || cacheOpen || preview !== null;
+  const showChrome = chromeVisible || chromeHover || audioHold || settingsOpen || tocOpen || cacheOpen || preview !== null;
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];
   const curReady = segments.some((g) => g.chapter.id === currentId && g.status === 'ready');
@@ -1147,7 +1153,7 @@ export default function Reader() {
   const navLoading = isComic ? comicLoading : !curReady;
   const navPageLabel = navLoading
     ? (comicLoading
-      ? `正在加载首屏 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
+      ? `正在加载本话 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
       : '正在加载本章…')
     : isComic
       ? (comicPages.length ? `第 ${comicIndex + 1} / ${comicPages.length} 页` : '暂无页面')
@@ -1173,7 +1179,7 @@ export default function Reader() {
           // 只有双击正文空白处才唤出/收起工具栏；按钮、浮层、选择器不算
           if (e.ctrlKey || e.metaKey) return; // 留给「Ctrl + 双击从这段听书」
           const t = e.target as HTMLElement;
-          if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
+          if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-select-dropdown, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
           // 听书时双击正文段落 = 跳到该段；双击空白才收/放工具栏
           if (t.closest('.reader-para, .reader-chapter-title')) {
             const p = t.closest<HTMLElement>('.reader-para, .reader-chapter-title');
@@ -1284,10 +1290,17 @@ export default function Reader() {
                   重新加载
                 </button>
               </>
+            ) : curSeg?.status === 'ready' && !comicImages.length ? (
+              <>
+                <span>这一章没有可显示的图片</span>
+                <button className="comic-retry" onClick={() => retry(currentId)}>
+                  重新加载
+                </button>
+              </>
             ) : (
               <>
-                <InlineLoading text="正在加载本话…" />
-                <ProgressBar />
+                <InlineLoading text={`正在加载本话 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`} />
+                <ProgressBar value={comicPrep && comicPrep.total ? comicPrep.done / comicPrep.total : undefined} />
               </>
             )}
           </div>
@@ -1462,7 +1475,7 @@ export default function Reader() {
         )}
 
         <ZoomHint value={zoomHint} />
-        {bookId && listening && <AudioBar hidden={!showChrome} />}
+        {bookId && listening && <AudioBar hidden={!showChrome} onHoldChange={setAudioHold} />}
 
         {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现） */}
         {!isComic && bookId && (
@@ -1472,7 +1485,6 @@ export default function Reader() {
               title={listening ? '关闭听书' : '开始听书'}
               onClick={() => (listening ? useAudio.getState().close() : startListen())}
             >
-              <PlayCircleOutlined />
               <span>听</span>
             </button>
             {!!dramaSeriesId && (
@@ -1519,6 +1531,7 @@ export default function Reader() {
             bookId={bookId}
             bookTitle={bookTitle || curChapter?.title || ''}
             cover={shelfBook?.cover || ''}
+            comicLayout={comicInfo?.layout}
             chapters={chapters}
             onCachedChange={refreshCached}
           />

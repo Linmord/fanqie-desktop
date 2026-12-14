@@ -3,6 +3,7 @@ import { CommentOutlined } from '@ant-design/icons';
 import type { Segment } from '@/stores/reader';
 import { splitParagraphs } from './text';
 import { isShortContent } from './text';
+import { comicSrc } from './ComicView';
 
 export type CommentPara = { chapterId: string; index: number; text: string; count: number };
 
@@ -29,6 +30,9 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
 }) {
   const { chapter, status, content, fontCss, paraIdx, commentStats, images } = seg;
   const font = fontCss ? scopeFont(fontCss, chapter.id) : null;
+  // 分卷导览页只有章名（后端把标题当正文返回），标题已经由 h2 渲染，
+  // 正文里这行不再重复，也不要因为它太短弹「疑似截断」。
+  const headingOnly = !images.length && content.trim() !== '' && content.trim() === chapter.title.trim();
   return (
     <section
       className="reader-seg"
@@ -50,7 +54,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
       {font && <style dangerouslySetInnerHTML={{ __html: font.css }} />}
       {status === 'loading' && <div className="reader-seg-status">加载中…</div>}
       {/* 疑似截断的半章：正文明显偏少，给用户一个手动重拉入口 */}
-      {status === 'ready' && !images.length && isShortContent(content) && (
+      {status === 'ready' && !headingOnly && !images.length && isShortContent(content) && (
         <div className="reader-seg-status error">
           <p>本章内容似乎不完整（疑似被截断）</p>
           <div className="reader-seg-actions">
@@ -68,7 +72,7 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
         </div>
       )}
       {/* data-para 用原始行号：清洗掉空行后，段评段号和记住的位置仍能对上 */}
-      {status === 'ready' && splitParagraphs(content).map(({ text, line: i }) => {
+      {status === 'ready' && !headingOnly && splitParagraphs(content).map(({ text, line: i }) => {
         const idx = paraIdx[i] ?? -1;
         const count = commentStats[idx] || 0;
         return (
@@ -101,6 +105,16 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
           </p>
         );
       })}
+      {/* 图文混排：正文照常读，章节插图跟在文字后面 */}
+      {status === 'ready' && images.length > 0 && (
+        <div className="reader-figures">
+          {images.map((im, i) => (
+            <figure className="reader-figure" key={`${im.md5 || im.url}:${i}`}>
+              <img src={comicSrc(im)} alt={`插图 ${i + 1}`} loading="lazy" draggable={false} />
+            </figure>
+          ))}
+        </div>
+      )}
     </section>
   );
 });

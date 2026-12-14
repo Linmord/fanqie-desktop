@@ -15,10 +15,14 @@ export interface Book {
   shelfCount?: number;
   /** 是不是漫画书（后端按 comic_book_type / img_number / 每章字数判的） */
   comic?: boolean;
+  /** 后端复核预算外的漫画候选（genre=1），前端先按「漫」展示 */
+  comicCandidate?: boolean;
   /** 漫画排版能力：all=三种模式都能用，vertical=只能上下滚；缺省按图片比例判 */
   comicLayout?: 'all' | 'vertical';
   /** 是有声书（搜索与详情接口的 book_type=1） */
   audio?: boolean;
+  /** 正文版合并进来的有声版 id；音色列表与主播章节映射要用它 */
+  audioBookId?: string;
   /** 上游书目类型；有声书为 "1" */
   bookType?: string;
   /** 这个是短剧不是书（首页「短剧」tab 里的卡片，点开走 /drama/:seriesId） */
@@ -332,6 +336,8 @@ export interface OfflineItem {
   updatedAt: number;
   /** 漫画书，卡片上挂「漫」角标 */
   comic?: boolean;
+  /** 漫画排版能力，离线书架恢复横/竖标识 */
+  comicLayout?: 'all' | 'vertical';
   /** 漫画图总数 / 已下到本地的张数 */
   images?: number;
   imagesDone?: number;

@@ -11,7 +11,11 @@ import * as api from '@/services/api';
 import {
   mergeLocalAudioHistory, readLocalAudioHistory, type LocalAudioRecord,
 } from '@/services/audioLocal';
+import {
+  mergeLocalDramaHistory, readLocalDramaHistory, type LocalDramaRecord,
+} from '@/services/dramaLocal';
 import InlineLoading from '@/components/InlineLoading';
+import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
 import type { Book, BookshelfItem, OfflineItem } from '@/types';
 import GroupBar, { UNGROUPED, useNamePrompt } from './GroupBar';
@@ -92,6 +96,7 @@ export default function Bookshelf() {
   // 否则整页离线段全是白框，看着像没下完
   const [coverErr, setCoverErr] = useState<Record<string, boolean>>({});
   const [localAudio, setLocalAudio] = useState<LocalAudioRecord[]>(readLocalAudioHistory);
+  const [localDrama, setLocalDrama] = useState<LocalDramaRecord[]>(readLocalDramaHistory);
   const [audioStarting, setAudioStarting] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -100,6 +105,7 @@ export default function Bookshelf() {
 
   useEffect(() => {
     if (tab === 'history' || tab === 'offline') setLocalAudio(readLocalAudioHistory());
+    if (tab === 'history') setLocalDrama(readLocalDramaHistory());
   }, [tab]);
 
   // ---- 书架分组 ----
@@ -128,7 +134,10 @@ export default function Bookshelf() {
     : group
       ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group)
       : items;
-  const histAll = useMemo(() => mergeLocalAudioHistory(hist, localAudio), [hist, localAudio]);
+  const histAll = useMemo(
+    () => mergeLocalDramaHistory(mergeLocalAudioHistory(hist, localAudio), localDrama),
+    [hist, localAudio, localDrama],
+  );
   const audioOffline = useMemo(
     () => localAudio.filter((record) => record.cachedChapterIds.length > 0),
     [localAudio],
@@ -280,10 +289,6 @@ export default function Bookshelf() {
       nav(`/drama/${book.seriesId}`);
       return;
     }
-    if (book.audio) {
-      nav(`/book/${book.id}`);
-      return;
-    }
     nav(chapterId ? `/reader/${book.id}/${chapterId}` : `/book/${book.id}`);
   };
 
@@ -314,6 +319,8 @@ export default function Bookshelf() {
         para: 0,
       });
       if (useAudio.getState().error) throw new Error(useAudio.getState().error);
+      // 听书是正文的子功能：起播后回到这本书的正文页
+      nav(`/reader/${bookId}/${chapter.id}`);
     } catch {
       nav(`/book/${bookId}`);
     } finally {
@@ -322,34 +329,7 @@ export default function Bookshelf() {
   };
 
   // 书架/历史/离线共用的类型角标，样式与全局搜索卡保持一致
-  const bookBadges = (book: {
-    audio?: boolean;
-    comic?: boolean;
-    comicLayout?: 'all' | 'vertical';
-    drama?: boolean;
-  }) => {
-    const badges: string[] = [];
-    if (book.drama) badges.push('剧');
-    if (book.audio) badges.push('听');
-    if (book.comic) {
-      if (book.comicLayout === 'vertical') badges.push('竖');
-      else if (book.comicLayout === 'all') badges.push('横', '竖');
-      else badges.push('漫');
-    }
-    if (!badges.length) return null;
-    return (
-      <div className="book-badges">
-        {badges.map((label) => (
-          <span
-            key={label}
-            className={`book-badge${label === '剧' ? ' drama' : label === '听' ? ' listen' : ' comic'}`}
-          >
-            {label}
-          </span>
-        ))}
-      </div>
-    );
-  };
+  const bookBadges = (book: Pick<Book, 'audio' | 'comic' | 'comicLayout' | 'drama'>) => <BookBadges book={book} />;
 
   // 卡片右上角的离线角标：下载中显示百分比，下完显示「离线」
   const offlineBadge = (bookId: string) => {
@@ -514,7 +494,7 @@ export default function Bookshelf() {
                       <div
                         key={bookId}
                         className="book-card bookshelf-card offline-card"
-                        onClick={() => void continueAudio(record)}
+                        onClick={() => openBook(record.book, record.chapterId)}
                       >
                         <div className="offline-cover">
                           {record.book.cover && !coverErr[bookId] ? (
@@ -586,7 +566,7 @@ export default function Bookshelf() {
                         ) : (
                           <span>{it.title.slice(0, 1) || '书'}</span>
                         )}
-                        {bookBadges({ comic: it.comic })}
+                        {bookBadges({ comic: it.comic, comicLayout: it.comicLayout })}
                       </div>
                       <div className="book-title" title={it.title}>{it.title}</div>
                       <div className="book-author">

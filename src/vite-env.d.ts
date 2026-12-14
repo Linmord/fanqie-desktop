@@ -17,6 +17,15 @@ interface NativeAPI {
   audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
+  /** 按章节逐文件核对听书音频缓存 */
+  audioCacheStats?(bookId: string, chapterIds: string[], toneId: string): Promise<import('./services/audioLocal').AudioCacheStats>;
+  /** 只清指定书籍/音色的音频文件，正在播放的章节由后端跳过 */
+  audioCacheClear?(
+    bookId: string,
+    chapterIds: string[],
+    toneId: string,
+    keepItemId?: string,
+  ): Promise<import('./services/audioLocal').AudioCacheClearResult>;
   categories(): Promise<{ id: string; name: string; children: { id: string; name: string }[] }[]>;
   ranking(rankId?: string, page?: number): Promise<import('./types').SearchResult>;
   recommend(): Promise<{ title: string; books: import('./types').Book[] }[]>;
@@ -47,6 +56,8 @@ interface NativeAPI {
   getCloudShelf(): Promise<import('./types').BookshelfItem[]>;
   addToCloudShelf(bookId: string): Promise<void>;
   removeFromCloudShelf(bookId: string): Promise<void>;
+  addVideoToCloudShelf(seriesId: string): Promise<void>;
+  removeVideoFromCloudShelf(seriesId: string): Promise<void>;
   updateCloudProgress(bookId: string, itemId: string, index: number, progress: number): Promise<void>;
 
   /** 离线下载：整本书正文落盘，断网也能读（旧服务端没有时保持可选） */

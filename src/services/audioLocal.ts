@@ -8,8 +8,29 @@ export interface LocalAudioRecord {
   chapterIndex: number;
   chapters: number;
   updatedAt: string;
-  /** 已经通过本客户端 TTS 播放并落到 audio 缓存目录的章节 */
+  /** 后端按文件实际核对过的已缓存章节 */
   cachedChapterIds: string[];
+}
+
+/** 后端逐章 stat 后的音频缓存结果 */
+export interface AudioCacheItem {
+  chapterId: string;
+  exists: boolean;
+  bytes: number;
+}
+
+export interface AudioCacheStats {
+  toneId: string;
+  total: number;
+  cached: number;
+  bytes: number;
+  items: AudioCacheItem[];
+}
+
+export interface AudioCacheClearResult {
+  removed: number;
+  bytes: number;
+  skipped: string[];
 }
 
 interface RememberAudio {
@@ -20,8 +41,6 @@ interface RememberAudio {
   chapterIndex: number;
   chapters: number;
   book?: Book | null;
-  /** 真人主播走直链，不在本地 audio 缓存里 */
-  cached?: boolean;
 }
 
 const KEY = 'fanqie.audio.local.v1';
@@ -65,7 +84,6 @@ function writeLocalAudioHistory(items: LocalAudioRecord[]) {
 export function rememberAudioListen(input: RememberAudio) {
   const old = readLocalAudioHistory().find((it) => it.book.id === input.bookId);
   const cached = new Set(old?.cachedChapterIds || []);
-  if (input.cached && input.chapterId) cached.add(input.chapterId);
   const cachedChapterIds = [...cached].slice(-MAX_CACHED_CHAPTERS);
   const record: LocalAudioRecord = {
     book: fallbackBook(input.bookId, input.bookTitle, input.book || old?.book),
@@ -111,6 +129,20 @@ export function rememberAudioDownload(input: {
     cachedChapterIds: [...cached].slice(-MAX_CACHED_CHAPTERS),
   };
   writeLocalAudioHistory([record, ...all.filter((it) => it.book.id !== input.bookId)]);
+}
+
+/** 用后端真实文件统计覆盖旧记录，清缓存或换设备后不会继续误报。 */
+export function syncAudioDownloads(bookId: string, chapterIds: string[]) {
+  const all = readLocalAudioHistory();
+  const index = all.findIndex((it) => it.book.id === bookId);
+  if (index < 0) return;
+  const record: LocalAudioRecord = {
+    ...all[index],
+    cachedChapterIds: [...new Set(chapterIds)].slice(-MAX_CACHED_CHAPTERS),
+  };
+  const next = [...all];
+  next[index] = record;
+  writeLocalAudioHistory(next);
 }
 
 export function mergeLocalAudioHistory(
