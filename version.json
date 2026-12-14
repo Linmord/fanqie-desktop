@@ -1,1 +1,1 @@
-{"version":"1.5.13","notes":"- 1.5.8 给 ffmpeg/ffprobe 加隐藏控制台时，把 Windows 专用的 `SysProcAttr` 字段写进了跨平台文件，导致 Linux/macOS 编译失败、Release 只出了 Windows。 - 现已把 `hideCmd` 拆到 `hide_windows.go` / `hide_other.go`，六个平台（Linux x64/arm64、macOS Intel"}
+{"version":"1.5.14","notes":"**听书与正文** - 综合搜索的听书结果合并回同书正文版：展示封面，点击进入正文，不再跳独立空播放器。 - 正文右下角听书入口改为纯文字；听书下载移入正文离线缓存设置，小说缓存与音频缓存分栏，可看本书已缓存章节、音频占用并逐项清理。 - 主播音轨不可用时自动切换 AI 音色并提示「已切换为 AI 音色」；同书切换音色不再重新起播。 "}
