@@ -222,6 +222,14 @@ export const ws: NativeAPI = {
   rankBoards: () => call<RankBoardMeta[]>('rankBoards'),
   rankBoard: (id, limit = 0) => call<RankBoardResult>('rankBoard', { id, limit }),
   dramaPlay: (seriesId, videoId = '') => call<DramaPlay>('dramaPlay', { seriesId, videoId }),
+  dramaDanmaku: (videoId, seriesId, startOffsetTime = 0, durationSeconds = 0, cursor = '') =>
+    call<{ items: unknown[]; cursor?: string; hasMore?: boolean }>('dramaDanmaku', {
+      videoId,
+      seriesId,
+      startOffsetTime,
+      durationSeconds,
+      cursor,
+    }),
 
   getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
   addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),

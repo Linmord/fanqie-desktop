@@ -1,39 +1,302 @@
-import { useEffect, useState } from 'react';
-import { Popover } from 'antd';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Popover, Slider } from 'antd';
 import {
-  CaretRightOutlined, FullscreenOutlined, PauseOutlined, SoundOutlined, StepBackwardOutlined,
-  StepForwardOutlined, SwapOutlined,
+  CaretRightOutlined,
+  CommentOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  MobileOutlined,
+  MutedOutlined,
+  PauseOutlined,
+  SoundOutlined,
+  StepBackwardOutlined,
+  StepForwardOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
+import * as api from '@/services/api';
 import type { DramaPlay } from '@/types';
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const RATIOS = ['contain', 'cover'] as const;
 const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
+const DANMAKU_TRAVEL_MS = 8000;
+const DANMAKU_LANES = 6;
+
+type DanmakuItem = {
+  id: string;
+  time: number;
+  text: string;
+  color: string;
+};
+
+type ActiveDanmaku = DanmakuItem & {
+  key: string;
+  lane: number;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function firstText(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return '';
+}
+
+function parseTime(value: unknown): number | null {
+  let seconds: number | null = null;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    seconds = value;
+  } else if (typeof value === 'string') {
+    const text = value.trim();
+    const clock = text.match(/^(\d+):(\d{1,2})(?:\.(\d+))?$/);
+    if (clock) {
+      seconds = Number(clock[1]) * 60 + Number(clock[2]) + Number(`0.${clock[3] || 0}`);
+    } else {
+      const parsed = Number(text.replace(',', '.'));
+      if (Number.isFinite(parsed)) seconds = parsed;
+    }
+  }
+  if (seconds == null || seconds < 0) return null;
+  // 后端若把毫秒当时间传，短剧的单集时长不会超过一万秒，按毫秒归一。
+  return seconds > 10000 ? seconds / 1000 : seconds;
+}
+
+function parseColor(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const hex = Math.trunc(value).toString(16).slice(-6).padStart(6, '0');
+    return `#${hex}`;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(text)) return text;
+    if (/^[0-9a-f]{6}$/i.test(text)) return `#${text}`;
+    if (/^(0x)?\d+$/i.test(text)) {
+      const numeric = Number(text.replace(/^0x/i, '0x'));
+      if (Number.isFinite(numeric) && numeric >= 0) {
+        return `#${Math.trunc(numeric).toString(16).slice(-6).padStart(6, '0')}`;
+      }
+    }
+  }
+  return '#fff';
+}
+
+function normalizeDanmaku(raw: unknown): DanmakuItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: DanmakuItem[] = [];
+  raw.forEach((value, index) => {
+    const tuple = Array.isArray(value) ? value : null;
+    const item = tuple ? null : asRecord(value);
+    const time = parseTime(
+      tuple
+        ? tuple[0]
+        : item?.time ?? item?.t ?? item?.showTime ?? item?.show_time ?? item?.progress
+          ?? item?.offset ?? item?.start ?? item?.startTime ?? item?.start_time ?? item?.timestamp,
+    );
+    const text = tuple
+      ? firstText(tuple[1])
+      : firstText(item?.text, item?.content, item?.message, item?.msg, item?.body, item?.danmaku);
+    if (time == null || !text) return;
+    const id = tuple
+      ? `${time}-${index}-${text}`
+      : firstText(item?.id, item?.danmakuId, item?.danmaku_id) || `${time}-${index}-${text}`;
+    items.push({
+      id,
+      time,
+      text,
+      color: parseColor(tuple ? tuple[2] : item?.color ?? item?.fontColor ?? item?.font_color),
+    });
+  });
+  return items.sort((a, b) => a.time - b.time);
+}
+
+function DanmakuLayer({
+  videoRef,
+  videoId,
+  items,
+  loading,
+  error,
+  enabled,
+}: {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  videoId: string;
+  items: DanmakuItem[];
+  loading: boolean;
+  error: boolean;
+  enabled: boolean;
+}) {
+  const [active, setActive] = useState<ActiveDanmaku[]>([]);
+  const [playing, setPlaying] = useState(false);
+  const lastTime = useRef(0);
+  const lane = useRef(0);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    if (!enabled) {
+      setActive([]);
+      setPlaying(false);
+      return;
+    }
+    const el = videoRef.current;
+    if (!el) return;
+
+    let raf = 0;
+    setActive([]);
+    setPlaying(!el.paused);
+    lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
+
+    const add = (item: DanmakuItem) => {
+      const key = `${item.id}-${seq.current++}`;
+      const next: ActiveDanmaku = {
+        ...item,
+        key,
+        lane: lane.current++ % DANMAKU_LANES,
+      };
+      setActive((list) => [...list, next]);
+    };
+
+    const tick = () => {
+      const now = el.currentTime;
+      const from = lastTime.current;
+      if (now < from - 0.25) {
+        setActive([]);
+      } else if (now - from < 1.5) {
+        const upper = now + 0.08;
+        for (const item of items) {
+          if (item.time > from && item.time <= upper) add(item);
+        }
+      }
+      lastTime.current = now;
+      raf = requestAnimationFrame(tick);
+    };
+
+    const stop = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const start = () => {
+      stop();
+      raf = requestAnimationFrame(tick);
+    };
+    const onPlay = () => {
+      setPlaying(true);
+      start();
+    };
+    const onPause = () => {
+      setPlaying(false);
+      stop();
+    };
+    const onSeeking = () => {
+      stop();
+      setActive([]);
+      lastTime.current = Math.max(-0.001, el.currentTime - 0.25);
+    };
+    const onSeeked = () => {
+      setActive([]);
+      lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
+      if (!el.paused) start();
+    };
+    const onEnded = () => {
+      stop();
+      setPlaying(false);
+      setActive([]);
+    };
+
+    el.addEventListener('play', onPlay);
+    el.addEventListener('pause', onPause);
+    el.addEventListener('seeking', onSeeking);
+    el.addEventListener('seeked', onSeeked);
+    el.addEventListener('ended', onEnded);
+    if (!el.paused) start();
+
+    return () => {
+      stop();
+      el.removeEventListener('play', onPlay);
+      el.removeEventListener('pause', onPause);
+      el.removeEventListener('seeking', onSeeking);
+      el.removeEventListener('seeked', onSeeked);
+      el.removeEventListener('ended', onEnded);
+    };
+  }, [enabled, items, videoId, videoRef]);
+
+  if (!enabled) return null;
+  const message = loading ? '弹幕加载中…' : error ? '弹幕加载失败' : items.length === 0 ? '暂无弹幕' : '';
+
+  return (
+    <div className={`drama-danmaku-layer${playing ? '' : ' paused'}`} aria-hidden>
+      {active.map((item) => (
+        <span
+          key={item.key}
+          className="drama-danmaku-item"
+          style={{
+            '--lane': item.lane,
+            '--danmaku-duration': `${DANMAKU_TRAVEL_MS}ms`,
+            color: item.color,
+          } as CSSProperties}
+          onAnimationEnd={() => setActive((list) => list.filter((one) => one.key !== item.key))}
+        >
+          {item.text}
+        </span>
+      ))}
+      {message && <span className="drama-danmaku-empty">{message}</span>}
+    </div>
+  );
+}
 
 interface Props {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   data: DramaPlay;
+  portrait: boolean;
+  onTogglePortrait: () => void;
   onSwitch: (videoId: string) => void;
 }
 
-/** 自绘播放器控制条：播放/暂停、进度、倍速、分辨率、音量、全屏、弹幕开关。 */
-export default function DramaControls({ videoRef, data, onSwitch }: Props) {
+/** 自绘播放器控制条：播放/进度、倍速、画面、分辨率、弹幕、音量、竖屏与全屏。 */
+export default function DramaControls({
+  videoRef,
+  data,
+  portrait,
+  onTogglePortrait,
+  onSwitch,
+}: Props) {
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
   const [total, setTotal] = useState(0);
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
+  const [volumeOpen, setVolumeOpen] = useState(false);
   const [ratio, setRatio] = useState<(typeof RATIOS)[number]>('contain');
-  const [res, setRes] = useState<(typeof RESOLUTIONS)[number]>('自动');
+  const [resOpen, setResOpen] = useState(false);
   const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
+  const [danmakuLoading, setDanmakuLoading] = useState(true);
+  const [danmakuError, setDanmakuError] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const lastAudible = useRef(1);
+  const episodeDuration = Math.max(
+    0,
+    Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
+  );
 
-  // 数据变化时重置进度/倍速
+  // 换集时重置进度/倍速；音量是用户偏好，跨集保留。
   useEffect(() => {
     setPlaying(false);
     setCur(0);
     setTotal(0);
     setRate(1);
-    setVolume(1);
+    setRatio('contain');
+    const el = videoRef.current;
+    if (el) {
+      el.playbackRate = 1;
+      el.volume = volume;
+      el.muted = volume <= 0;
+      el.style.objectFit = 'contain';
+    }
   }, [data.videoId]);
 
   useEffect(() => {
@@ -43,17 +306,61 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
     const onPause = () => setPlaying(false);
     const onTime = () => {
       setCur(el.currentTime);
-      if (el.duration) setTotal(el.duration);
+      setTotal(el.duration || 0);
     };
+    const onVolume = () => {
+      const next = el.muted ? 0 : el.volume;
+      setVolume(next);
+      if (next > 0) lastAudible.current = next;
+    };
+    setPlaying(!el.paused);
+    setCur(el.currentTime);
+    setTotal(el.duration || 0);
+    setVolume(el.muted ? 0 : el.volume);
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('timeupdate', onTime);
+    el.addEventListener('durationchange', onTime);
+    el.addEventListener('volumechange', onVolume);
     return () => {
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
       el.removeEventListener('timeupdate', onTime);
+      el.removeEventListener('durationchange', onTime);
+      el.removeEventListener('volumechange', onVolume);
     };
   }, [videoRef, data.videoId]);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  // 弹幕接口按当前集拉取，归一化后驱动覆盖层。
+  useEffect(() => {
+    let alive = true;
+    setDanmakuItems([]);
+    setDanmakuLoading(true);
+    setDanmakuError(false);
+    api
+      .dramaDanmaku(data.videoId, data.seriesId, 0, episodeDuration)
+      .then((res) => {
+        if (!alive) return;
+        setDanmakuItems(normalizeDanmaku(res?.items));
+      })
+      .catch(() => {
+        if (!alive) return;
+        setDanmakuItems([]);
+        setDanmakuError(true);
+      })
+      .finally(() => {
+        if (alive) setDanmakuLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [data.videoId, data.seriesId, episodeDuration]);
 
   const togglePlay = () => {
     const el = videoRef.current;
@@ -64,7 +371,7 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
 
   const seek = (sec: number) => {
     const el = videoRef.current;
-    if (!el || !isFinite(sec)) return;
+    if (!el || !Number.isFinite(sec)) return;
     el.currentTime = Math.min(el.duration || 0, Math.max(0, sec));
   };
 
@@ -78,81 +385,192 @@ export default function DramaControls({ videoRef, data, onSwitch }: Props) {
   const cycleRatio = () => {
     const next = ratio === 'contain' ? 'cover' : 'contain';
     setRatio(next);
-    const el = videoRef.current;
-    if (el) el.style.objectFit = next;
+    if (videoRef.current) videoRef.current.style.objectFit = next;
   };
 
-  const toggleDanmaku = () => setDanmakuOn((x) => !x);
+  const setVolumeValue = (percent: number) => {
+    const next = Math.min(100, Math.max(0, percent)) / 100;
+    const el = videoRef.current;
+    if (el) {
+      el.muted = next <= 0;
+      el.volume = next;
+    }
+    setVolume(next);
+    if (next > 0) lastAudible.current = next;
+  };
 
   const stepEpisode = (dir: number) => {
-    const eps = data.episodes;
-    const i = eps.findIndex((e) => e.videoId === data.videoId);
-    const next = eps[i + dir];
-    if (next && !next.needUnlock) onSwitch(next.videoId);
+    const at = data.episodes.findIndex((e) => e.videoId === data.videoId);
+    const target = data.episodes[at + dir];
+    if (target && !target.needUnlock) onSwitch(target.videoId);
   };
 
-  const clock = (s: number) => {
-    if (!isFinite(s)) return '--:--';
-    const m = Math.floor(s / 60);
-    return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const clock = (seconds: number) => {
+    if (!Number.isFinite(seconds)) return '--:--';
+    const m = Math.floor(seconds / 60);
+    return `${m}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  };
+
+  const volumePercent = Math.round(volume * 100);
+  const prevEpisode = data.episodes.find((e) => e.index === data.index - 1);
+  const nextEpisode = data.episodes.find((e) => e.index === data.index + 1);
+
+  const toggleFullscreen = async () => {
+    const el = videoRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await (el.parentElement || el).requestFullscreen();
+    } catch {
+      /* 浏览器或外壳不允许全屏时保持当前状态 */
+    }
   };
 
   return (
-    <div className="drama-controls">
-      <div className="drama-controls-progress" onClick={(e) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        seek(((e.clientX - r.left) / r.width) * (total || 0));
-      }}>
-        <i style={{ width: total ? `${(cur / total) * 100}%` : '0%' }} />
-      </div>
-      <div className="drama-controls-bar">
-        <button className="drama-ctrl" title="上一集" onClick={() => stepEpisode(-1)} disabled={!data.episodes.some((e) => e.index === data.index - 1)}>
-          <StepBackwardOutlined />
-        </button>
-        <button className="drama-ctrl drama-play" title={playing ? '暂停' : '播放'} onClick={togglePlay}>
-          {playing ? <PauseOutlined /> : <CaretRightOutlined />}
-        </button>
-        <button className="drama-ctrl" title="下一集" onClick={() => stepEpisode(1)} disabled={!data.episodes.some((e) => e.index === data.index + 1)}>
-          <StepForwardOutlined />
-        </button>
-        <span className="drama-ctrl-time">{clock(cur)} / {clock(total)}</span>
-        <div className="drama-ctrl-spacer" />
-        <button className="drama-ctrl" title={`倍速 ${rate}x`} onClick={cycleRate}>
-          {rate}x
-        </button>
-        <button className="drama-ctrl" title={`画面比例 ${ratio === 'contain' ? '填充' : '裁切'}`} onClick={cycleRatio}>
-          <SwapOutlined />
-        </button>
-        <Popover title="分辨率" content={RESOLUTIONS.map((r) => (
-          <button key={r} className={res === r ? ' active' : ''} onClick={() => setRes(r)}>{r}</button>
-        ))} trigger="click" placement="top">
-          <button className="drama-ctrl" title="分辨率">{res}</button>
-        </Popover>
-        <button className="drama-ctrl" title="弹幕开关" onClick={toggleDanmaku}>
-          {danmakuOn ? '弹' : '弹关'}
-        </button>
-        <button
-          className="drama-ctrl"
-          title="音量"
-          onClick={() => {
-            const el = videoRef.current;
-            if (!el) return;
-            const next = volume > 0 ? 0 : 1;
-            setVolume(next);
-            el.volume = next;
+    <>
+      <DanmakuLayer
+        videoRef={videoRef}
+        videoId={data.videoId}
+        items={danmakuItems}
+        loading={danmakuLoading}
+        error={danmakuError}
+        enabled={danmakuOn}
+      />
+      <div className={`drama-controls${volumeOpen || resOpen ? ' show' : ''}`}>
+        <div
+          className="drama-controls-progress"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            seek(((event.clientX - rect.left) / rect.width) * (total || 0));
           }}
         >
-          <SoundOutlined />
-        </button>
-        <button className="drama-ctrl" title="全屏" onClick={() => {
-          const el = videoRef.current;
-          if (!el) return;
-          if (document.fullscreenElement) document.exitFullscreen();
-          else el.parentElement?.requestFullscreen?.();
-        }}>
-          <FullscreenOutlined />
-        </button>
+          <i style={{ width: total ? `${(cur / total) * 100}%` : '0%' }} />
+        </div>
+        <div className="drama-controls-bar">
+          <button
+            className="drama-ctrl"
+            title="上一集"
+            aria-label="上一集"
+            onClick={() => stepEpisode(-1)}
+            disabled={!prevEpisode || prevEpisode.needUnlock}
+          >
+            <StepBackwardOutlined />
+          </button>
+          <button className="drama-ctrl drama-play" title={playing ? '暂停' : '播放'} onClick={togglePlay}>
+            {playing ? <PauseOutlined /> : <CaretRightOutlined />}
+          </button>
+          <button
+            className="drama-ctrl"
+            title="下一集"
+            aria-label="下一集"
+            onClick={() => stepEpisode(1)}
+            disabled={!nextEpisode || nextEpisode.needUnlock}
+          >
+            <StepForwardOutlined />
+          </button>
+          <span className="drama-ctrl-time">{clock(cur)} / {clock(total)}</span>
+          <div className="drama-ctrl-spacer" />
+          <button className="drama-ctrl" title={`倍速 ${rate}x`} onClick={cycleRate}>
+            {rate}x
+          </button>
+          <button
+            className="drama-ctrl"
+            title={`画面比例 ${ratio === 'contain' ? '填满' : '裁切'}`}
+            aria-label="画面比例"
+            onClick={cycleRatio}
+          >
+            <SwapOutlined />
+          </button>
+          <Popover
+            title="分辨率"
+            trigger="click"
+            placement="top"
+            open={resOpen}
+            onOpenChange={setResOpen}
+            content={(
+              <div className="drama-res-pop">
+                {RESOLUTIONS.map((resolution) => (
+                  <button
+                    key={resolution}
+                    type="button"
+                    className={resolution === '自动' ? 'active' : ''}
+                    disabled={resolution !== '自动'}
+                  >
+                    <span>{resolution}</span>
+                    {resolution !== '自动' && <em>暂未提供</em>}
+                  </button>
+                ))}
+                <p>网关暂未提供，自动为当前片源</p>
+              </div>
+            )}
+          >
+            <button className="drama-ctrl drama-ctrl-text" title="分辨率：自动（当前片源）">
+              自动
+            </button>
+          </Popover>
+          <button
+            className={`drama-ctrl${danmakuOn ? ' active' : ''}`}
+            title={danmakuOn ? '关闭弹幕' : '打开弹幕'}
+            aria-label={danmakuOn ? '关闭弹幕' : '打开弹幕'}
+            aria-pressed={danmakuOn}
+            onClick={() => setDanmakuOn((value) => !value)}
+          >
+            <CommentOutlined />
+          </button>
+          <Popover
+            title="音量"
+            trigger="click"
+            placement="top"
+            open={volumeOpen}
+            onOpenChange={setVolumeOpen}
+            content={(
+              <div className="drama-volume-pop">
+                <div className="drama-volume-head">
+                  <span>{volumePercent}%</span>
+                  <button
+                    type="button"
+                    onClick={() => setVolumeValue(volumePercent > 0 ? 0 : lastAudible.current * 100 || 100)}
+                  >
+                    {volumePercent > 0 ? '静音' : '取消静音'}
+                  </button>
+                </div>
+                <Slider
+                  min={0}
+                  max={100}
+                  value={volumePercent}
+                  onChange={setVolumeValue}
+                  tooltip={{ formatter: (value) => `${value ?? 0}%` }}
+                />
+              </div>
+            )}
+          >
+            <button
+              className="drama-ctrl"
+              title={volumePercent > 0 ? `音量 ${volumePercent}%（点击调节）` : '已静音（点击调节）'}
+              aria-label="音量"
+            >
+              {volumePercent > 0 ? <SoundOutlined /> : <MutedOutlined />}
+            </button>
+          </Popover>
+          <button
+            className={`drama-ctrl${portrait ? ' active' : ''}`}
+            title={portrait ? '恢复横屏比例' : '竖屏 9:16'}
+            aria-label={portrait ? '恢复横屏比例' : '竖屏 9:16'}
+            aria-pressed={portrait}
+            onClick={onTogglePortrait}
+          >
+            <MobileOutlined />
+          </button>
+          <button
+            className="drama-ctrl"
+            title={fullscreen ? '退出全屏' : '全屏'}
+            aria-label={fullscreen ? '退出全屏' : '全屏'}
+            onClick={() => void toggleFullscreen()}
+          >
+            {fullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+          </button>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

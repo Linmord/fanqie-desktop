@@ -304,12 +304,48 @@ body {
 }
 
 .chapter-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   font-size: 14px;
   color: var(--text-secondary);
   transition: color 0.15s;
+}
+
+.chapter-name {
+  min-width: 0;
+}
+
+.chapter-listen {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.chapter-listen:hover,
+.chapter-listen.active {
+  color: var(--accent);
+  background: var(--hover-bg);
+}
+
+.chapter-listen:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .chapter-item:hover {
@@ -860,45 +896,6 @@ body {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.toc-mode {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-}
-
-.toc-mode-label {
-  flex: none;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.toc-mode-seg {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  background: var(--bg-secondary);
-  border-radius: 8px;
-}
-
-.toc-mode-seg button {
-  padding: 3px 12px;
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.toc-mode-seg button.active {
-  background: var(--bg-primary);
-  color: var(--accent);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
 /* 绔犲唴鎼滅储鏉★細娴湪鍙充笂瑙掞紝涓嶈窡鐫€宸ュ叿鏍忔敹璧?*/
 .reader-search {
   position: absolute;
@@ -1262,6 +1259,16 @@ body {
   border-radius: 10px;
   flex-shrink: 0;
   background: var(--bg-card);
+}
+
+.detail-cover-wrap {
+  position: relative;
+  flex: none;
+  width: 180px;
+}
+
+.detail-cover-wrap .detail-cover {
+  width: 100%;
 }
 
 /* 灏侀潰鐨勫崰浣嶏細涔﹀悕鍓嶄袱涓瓧锛屽眳涓紝鍒璇︽儏椤靛乏杈圭┖涓€鍧楃牬鍥?*/
@@ -2744,6 +2751,35 @@ body {
 
 .offline-card {
   position: relative;
+}
+
+.offline-section + .offline-section {
+  margin-top: 28px;
+}
+
+.offline-section > .section-title {
+  margin: 4px 0 12px;
+}
+
+.offline-listen-btn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.offline-listen-btn:hover {
+  background: var(--hover-bg);
+}
+
+.offline-listen-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .offline-cover-img {

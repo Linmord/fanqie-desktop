@@ -201,11 +201,16 @@ export default function Settings() {
         okText="迁移"
         cancelText="取消"
         onOk={migrateDir}
+        onCancel={() => setDirModal(false)}
+        maskClosable={busy !== 'dir'}
+        keyboard={busy !== 'dir'}
+        closable={busy !== 'dir'}
+        cancelButtonProps={{ disabled: busy === 'dir' }}
         confirmLoading={busy === 'dir'}
         okButtonProps={{ disabled: !dirInput.trim() }}
       >
         <p className="settings-modal-hint">
-          把现有缓存整体复制到新目录后切换；旧目录保留，重启后新目录生效。
+          把现有缓存合并复制到新目录，成功后立即切换并清理旧缓存；配置与小文件保存在用户配置目录，不受影响。
         </p>
         <input
           className="settings-dir-input"
@@ -221,6 +226,11 @@ export default function Settings() {
         okText="保存"
         cancelText="取消"
         onOk={saveFfmpeg}
+        onCancel={() => setFfmpegModal(false)}
+        maskClosable={busy !== 'ffmpeg'}
+        keyboard={busy !== 'ffmpeg'}
+        closable={busy !== 'ffmpeg'}
+        cancelButtonProps={{ disabled: busy === 'ffmpeg' }}
         confirmLoading={busy === 'ffmpeg'}
         okButtonProps={{ disabled: !ffmpegInput.trim() }}
       >

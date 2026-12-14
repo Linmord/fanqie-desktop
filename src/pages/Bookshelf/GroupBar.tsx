@@ -47,7 +47,7 @@ interface Props {
   /** 当前选中的分组：'' 全部，UNGROUPED 未分组，其余为分组 id */
   active: string;
   onSelect: (group: string) => void;
-  /** 按类型筛选（小说 / 漫画 / 短剧），空串是全部 */
+  /** 按类型筛选（小说 / 听书 / 漫画 / 短剧），空串是全部 */
   kind: '' | ShelfKind;
   kindCounts: Record<ShelfKind, number>;
   onKind: (kind: '' | ShelfKind) => void;

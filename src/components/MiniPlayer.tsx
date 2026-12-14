@@ -288,7 +288,8 @@ export default function MiniPlayer() {
           <Popover
             trigger="click"
             placement="topRight"
-            overlayInnerStyle={popupStyle}
+            getPopupContainer={() => document.body}
+            styles={{ body: popupStyle }}
             content={(
               <div className="mini-tone-list">
                 {toneItems.map((t) => (
@@ -335,7 +336,8 @@ export default function MiniPlayer() {
           onOpenChange={setSleepOpen}
           trigger="click"
           placement="topRight"
-          overlayInnerStyle={popupStyle}
+          getPopupContainer={() => document.body}
+          styles={{ body: popupStyle }}
           content={(
             <div className="audio-sleep">
               <button
@@ -371,7 +373,7 @@ export default function MiniPlayer() {
             </div>
           )}
         >
-          <button className="mini-icon-btn" title="定时关闭" onClick={() => setSleepOpen((v) => !v)}>
+          <button className="mini-icon-btn" title="定时关闭">
             <ClockCircleOutlined />
           </button>
         </Popover>

@@ -23,7 +23,8 @@ const loggedIn = () => !!useAccount.getState().user;
 /** 云端书架为准；同一本书本地读得更新时保留本地进度 */
 function merge(cloud: BookshelfItem[], local: BookshelfItem[]): BookshelfItem[] {
   const localMap = new Map(local.map((i) => [i.book.id, i]));
-  return cloud.map((c) => {
+  const cloudIds = new Set(cloud.map((i) => i.book.id));
+  const merged = cloud.map((c) => {
     const l = localMap.get(c.book.id);
     if (!l) return c;
     const book = { ...l.book, ...Object.fromEntries(Object.entries(c.book).filter(([, v]) => v !== '' && v !== 0)) } as Book;
@@ -33,6 +34,10 @@ function merge(cloud: BookshelfItem[], local: BookshelfItem[]): BookshelfItem[] 
       ? { ...c, book, lastReadChapterId: l.lastReadChapterId, lastReadChapterTitle: l.lastReadChapterTitle, lastReadParaIndex: l.lastReadParaIndex, progress: l.progress, updatedAt: l.updatedAt }
       : { ...c, book, lastReadChapterTitle: c.lastReadChapterTitle || (sameChapter ? l.lastReadChapterTitle : ''), lastReadParaIndex: sameChapter ? l.lastReadParaIndex : undefined };
   });
+  const localOnly = local
+    .filter((l) => !cloudIds.has(l.book.id) && (l.book.drama || l.book.audio))
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+  return [...merged, ...localOnly];
 }
 
 export const useBookshelf = create<BookshelfState>((set, get) => ({
@@ -78,12 +83,12 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
   },
 
   add: async (book) => {
+    let cloudError: unknown;
     if (loggedIn()) {
       try {
         await api.addToCloudShelf(book.id);
       } catch (err) {
-        toastError(err, '加入番茄书架失败');
-        return;
+        cloudError = err;
       }
     }
     const now = new Date().toISOString();
@@ -96,19 +101,21 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
       updatedAt: now,
     });
     set({ items });
+    if (cloudError) toastError(cloudError, '云端书架添加失败，已保存到本机书架');
   },
 
   remove: async (bookId) => {
+    let cloudError: unknown;
     if (loggedIn()) {
       try {
         await api.removeFromCloudShelf(bookId);
       } catch (err) {
-        toastError(err, '从番茄书架移除失败');
-        return;
+        cloudError = err;
       }
     }
     const items = await api.removeFromBookshelf(bookId);
     set({ items });
+    if (cloudError) toastError(cloudError, '云端书架移除失败，已从本机书架移除');
   },
 
   updateProgress: async (bookId, chapterId, chapterTitle, index, total) => {

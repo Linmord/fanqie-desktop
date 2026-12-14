@@ -40,6 +40,12 @@
   background: rgba(0, 0, 0, .45);
   color: #fff;
 }
+
+.book-badge.comic {
+  background: #2f9e6e;
+  color: #fff;
+}
+
 .book-badge.drama {
   background: #7c5cff;
 }

@@ -1200,7 +1200,9 @@ export default function Reader() {
           <button className="reader-tool" title="目录（T）" onClick={() => setTocOpen(true)}>
             <UnorderedListOutlined />
           </button>
-          <span className="reader-title">{curChapter?.title || ''}</span>
+          <span className="reader-title">
+            {curChapter?.title || ''}
+          </span>
           <div className="reader-tools">
             <button
               className={`reader-tool${marked ? ' marked' : ''}`}
@@ -1460,7 +1462,7 @@ export default function Reader() {
         )}
 
         <ZoomHint value={zoomHint} />
-        {bookId && listening && <AudioBar hidden={!showChrome} bookId={bookId} title={bookTitle} />}
+        {bookId && listening && <AudioBar hidden={!showChrome} />}
 
         {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现） */}
         {!isComic && bookId && (
@@ -1508,8 +1510,6 @@ export default function Reader() {
           onRemoveBookmark={removeBookmark}
           topInset={isMac && !fullScreen}
           cachedIds={cachedIds}
-          comicMode={isComic ? comicMode : undefined}
-          onComicModeChange={(m) => useReader.getState().updateSettings({ comicMode: m })}
         />
 
         {api.canOffline && bookId && (

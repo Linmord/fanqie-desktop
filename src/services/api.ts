@@ -182,5 +182,13 @@ export const setDataDir = (dir: string) =>
 export const setFFmpeg = (path: string) =>
   api.setFFmpeg ? api.setFFmpeg(path) : Promise.reject(new Error('当前客户端不支持设置外部组件'));
 export const getExternal = () => api.getExternal?.() ?? Promise.resolve({});
-export const dramaDanmaku = (videoId: string) =>
-  api.dramaDanmaku ? api.dramaDanmaku(videoId) : Promise.resolve({ items: [] });
+export const dramaDanmaku = (
+  videoId: string,
+  seriesId: string,
+  startOffsetTime = 0,
+  durationSeconds = 0,
+  cursor = '',
+) =>
+  api.dramaDanmaku
+    ? api.dramaDanmaku(videoId, seriesId, startOffsetTime, durationSeconds, cursor)
+    : Promise.resolve({ items: [] });

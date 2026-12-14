@@ -5,7 +5,7 @@ import * as api from '@/services/api';
 import type { Book } from '@/types';
 
 // 从搜索结果点进书再退回来时，关键词和结果都还在（页面切走会卸载组件）
-const SEARCH_CACHE_KEY = 'fanqie.search.v1';
+const SEARCH_CACHE_KEY = 'fanqie.search.v2';
 
 type SearchCache = { query: string; books: Book[] };
 
@@ -53,18 +53,21 @@ export default function Search() {
     writeCache(q, res.books);
   }, [query]);
 
-  // 按类型分组：短剧 / 漫画 / 书籍（听书提示挂在书籍卡片上）
+  // 按类型分组：短剧 / 听书 / 漫画 / 书籍
   const groups = useMemo(() => {
     const drama: Book[] = [];
+    const audio: Book[] = [];
     const comic: Book[] = [];
     const plain: Book[] = [];
     for (const b of books) {
       if (b.drama) drama.push(b);
+      else if (b.audio) audio.push(b);
       else if (b.comic) comic.push(b);
       else plain.push(b);
     }
     return [
       { key: 'drama', label: '短剧', items: drama },
+      { key: 'audio', label: '听书', items: audio },
       { key: 'comic', label: '漫画', items: comic },
       { key: 'book', label: '书籍', items: plain },
     ].filter((g) => g.items.length > 0);

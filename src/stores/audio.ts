@@ -1,9 +1,11 @@
 import { create } from 'zustand';
-import type { AudioTimepoint, AudioTone, Chapter } from '@/types';
+import type { AudioTimepoint, AudioTone, Book, Chapter } from '@/types';
 import * as api from '@/services/api';
+import { peekCatalog } from '@/services/catalog';
+import { rememberAudioListen } from '@/services/audioLocal';
 import { useReader } from '@/stores/reader';
 import { splitParagraphs } from '@/components/Reader/text';
-import { humanizeError, toastOk } from '@/utils/toast';
+import { humanizeError, toastInfo, toastOk } from '@/utils/toast';
 
 export const TITLE_PARA = 10000;
 export const AUDIO_RATES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
@@ -75,6 +77,53 @@ let token = 0;
 let pollTimer = 0;
 let points: AudioTimepoint[] = [];
 let backup = '';
+let activeBook: Book | null = null;
+let activeBookId = '';
+const shelfJobs = new Map<string, Promise<Book | null>>();
+
+/**
+ * 听书起播时把书补进书架。动态 import bookshelf，避免 audio <-> bookshelf 的循环依赖。
+ * 失败不阻断播放；已有书籍对象时不再多拉一次详情。
+ */
+function ensureAudioShelf(bookId: string): Promise<Book | null> {
+  const cached = peekCatalog(bookId)?.book;
+  if (cached && activeBookId === bookId) activeBook = { ...cached, audio: true };
+  const running = shelfJobs.get(bookId);
+  if (running) return running;
+
+  const job = (async () => {
+    try {
+      const { useBookshelf } = await import('@/stores/bookshelf');
+      const shelf = useBookshelf.getState();
+      const existing = shelf.items.find((it) => it.book.id === bookId)?.book;
+      let book = existing
+        ? { ...existing, audio: true }
+        : cached
+          ? { ...cached, audio: true }
+          : null;
+      if (!book) {
+        const detail = await api.bookDetail(bookId).catch(() => null);
+        if (detail) book = { ...detail, audio: true };
+      }
+      if (!book) return null;
+      if (activeBookId === bookId) activeBook = book;
+      if (!useBookshelf.getState().isInShelf(bookId)) {
+        try {
+          await useBookshelf.getState().add(book);
+        } catch (err) {
+          console.warn('听书自动加入书架失败', err);
+        }
+      }
+      return book;
+    } catch (err) {
+      console.warn('听书自动加入书架失败', err);
+      return null;
+    }
+  })();
+  shelfJobs.set(bookId, job);
+  void job.finally(() => shelfJobs.delete(bookId));
+  return job;
+}
 
 type PreviewData = { content: string; paraIdx: number[] };
 const PREVIEW_CACHE_SIZE = 4;
@@ -140,7 +189,41 @@ export const useAudio = create<AudioState>((set, get) => {
     }, 350);
   };
 
-  const playChapter = async (chId: string, para: number, tone: string) => {
+  const syncProgress = async (tk: number, chId: string, tone: string) => {
+    const st = get();
+    if (tk !== token || !st.bookId) return;
+    const bookId = st.bookId;
+    const chapter = st.chapters.find((c) => c.id === chId);
+    const chapterTitle = chapter?.title || st.chapterTitle;
+    const index = st.chapters.findIndex((c) => c.id === chId);
+    const total = st.chapters.length;
+    rememberAudioListen({
+      bookId,
+      bookTitle: st.bookTitle,
+      chapterId: chId,
+      chapterTitle,
+      chapterIndex: index,
+      chapters: total,
+      book: activeBook?.id === bookId ? activeBook : null,
+      cached: !tone.startsWith('abook:'),
+    });
+    if (index < 0) return;
+
+    await ensureAudioShelf(bookId);
+    if (tk !== token || get().bookId !== bookId) return;
+    const progress = total > 0 ? Math.min(1, (index + 1) / total) : 0;
+    const { useBookshelf } = await import('@/stores/bookshelf');
+    void useBookshelf
+      .getState()
+      .updateProgress(bookId, chId, chapterTitle, index, total)
+      .catch(() => undefined);
+    // updateProgress 内部也会同步云端；这里再直连一次，兼顾书架尚未载入的情况。
+    void api.updateCloudProgress(bookId, chId, index, progress).catch(() => undefined);
+  };
+
+  const playChapter = async (
+    chId: string, para: number, tone: string, allowFallback = true, tried: string[] = [],
+  ) => {
     const tk = ++token;
     el.pause();
     stopPoll();
@@ -156,6 +239,16 @@ export const useAudio = create<AudioState>((set, get) => {
       prep: null,
       time: { cur: 0, total: NaN },
     });
+    const fallbackToTts = () => {
+      if (!allowFallback || !tone.startsWith('abook:') || tk !== token) return false;
+      const tts = get().tones.find((t) => t.kind === 'tts' && !tried.includes(t.key));
+      if (!tts) return false;
+      set({ toneKey: tts.key });
+      keep(TONE_KEY, tts.key);
+      toastInfo('主播音轨不可用，已切 AI 音色');
+      void playChapter(chId, para, tts.key, true, [...tried, tts.key]);
+      return true;
+    };
     try {
       const info = tone.startsWith('abook:')
         ? await api.audioNarration(get().bookId, chId, tone.slice(6))
@@ -173,10 +266,12 @@ export const useAudio = create<AudioState>((set, get) => {
         : undefined;
       el.onerror = () => {
         if (tk !== token) return;
-        if (backup) {
+        if (!tone.startsWith('abook:') && backup) {
           el.src = backup;
           backup = '';
           el.play().catch(() => {});
+        } else if (fallbackToTts()) {
+          return;
         } else {
           stopPoll();
           set({ loading: false, playing: false, error: '音频加载失败' });
@@ -189,10 +284,12 @@ export const useAudio = create<AudioState>((set, get) => {
       el.src = url;
       el.playbackRate = get().rate;
       await el.play();
+      if (tk === token) void syncProgress(tk, chId, tone).catch(() => undefined);
     } catch (e) {
       if (tk !== token) return;
+      if (fallbackToTts()) return;
       stopPoll();
-      set({ loading: false });
+      set({ loading: false, playing: false });
       if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'NotSupportedError')) return;
       set({ error: humanizeError(e, '播放失败') });
     }
@@ -220,6 +317,14 @@ export const useAudio = create<AudioState>((set, get) => {
 
     start: async ({ bookId, bookTitle, chapterId, para }) => {
       const chapters = useReader.getState().chapters;
+      activeBookId = bookId;
+      const cachedBook = peekCatalog(bookId)?.book;
+      activeBook = cachedBook
+        ? { ...cachedBook, audio: true }
+        : activeBook?.id === bookId
+          ? activeBook
+          : null;
+      void ensureAudioShelf(bookId);
       // 已经在听另一本书时切过来：音色列表要按新书重新拉，不能沿用旧书的 key
       const freshBook = get().open && get().bookId !== bookId;
       set({
@@ -257,6 +362,8 @@ export const useAudio = create<AudioState>((set, get) => {
     close: () => {
       token++;
       previewToken++;
+      activeBookId = '';
+      activeBook = null;
       stopPoll();
       el.pause();
       el.removeAttribute('src');

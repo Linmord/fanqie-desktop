@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeftOutlined, CloudDownloadOutlined, DeleteOutlined } from '@ant-design/icons';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeftOutlined, CloudDownloadOutlined, CustomerServiceOutlined, DeleteOutlined,
+} from '@ant-design/icons';
 import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
 import * as api from '@/services/api';
 import { loadCatalog, peekCatalog } from '@/services/catalog';
 import { useBookshelf } from '@/stores/bookshelf';
+import { useReader } from '@/stores/reader';
+import { useAudio } from '@/stores/audio';
 import type { Book, Chapter, OfflineItem } from '@/types';
 
 // 统一走 humanizeError：不把接口地址和 tcp 细节甩给用户
@@ -24,6 +28,7 @@ const scrollMemo = new Map<string, number>();
 export default function BookDetail() {
   const { id } = useParams<{ id: string }>();
   const nav = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { isInShelf, add, remove } = useBookshelf();
 
   const [book, setBook] = useState<Book | null>(null);
@@ -34,15 +39,29 @@ export default function BookDetail() {
   const [offline, setOffline] = useState<OfflineItem | null>(null);
   const [offlineErr, setOfflineErr] = useState('');
   const [starting, setStarting] = useState(false);
+  const [listenErr, setListenErr] = useState('');
+  const [chapterHint, setChapterHint] = useState('');
+  const [listenStarting, setListenStarting] = useState(false);
   // 下载在网关后台跑，这里靠轮询拿进度，页面关掉也不影响下载
   const timer = useRef<number>(0);
+  const autoListenRef = useRef('');
 
   const inShelf = id ? isInShelf(id) : false;
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const listening = useAudio((s) => !!id && s.open && s.bookId === id);
+  const audioPlaying = useAudio((s) => !!id && s.open && s.bookId === id && s.playing);
+  const audioLoading = useAudio((s) => !!id && s.open && s.bookId === id && s.loading);
+  const audioChapterId = useAudio((s) => (id && s.open && s.bookId === id ? s.chapterId : ''));
+  const audioError = useAudio((s) => (id && s.open && s.bookId === id ? s.error : ''));
+  const autoListen = searchParams.get('listen') === '1';
 
   useEffect(() => {
     if (!id) return;
     let alive = true;
+    autoListenRef.current = '';
+    setListenErr('');
+    setChapterHint('');
+    setListenStarting(false);
 
     // 缓存命中就直接铺出来，不再进 loading 态（阅读页也会往同一个缓存里写）
     const hit = peekCatalog(id);
@@ -75,6 +94,47 @@ export default function BookDetail() {
       alive = false;
     };
   }, [id]);
+
+  const startListeningAt = useCallback(async (chapterId: string) => {
+    if (!book?.audio || book.id !== id) return;
+    setListenErr('');
+    setChapterHint('');
+    setListenStarting(true);
+    try {
+      // useAudio.start() 会从 reader store 拷贝目录快照，不能只等详情页自己的 chapters。
+      await useReader.getState().loadChapters(book.id);
+      const ready = useReader.getState().chapters.some((c) => c.id === chapterId);
+      if (!ready) {
+        setListenErr(useReader.getState().loadError || '章节列表还未准备好');
+        return;
+      }
+      const audio = useAudio.getState();
+      if (audio.open && audio.bookId === book.id) {
+        if (audio.chapterId !== chapterId) audio.seekPara(chapterId, 0);
+        return;
+      }
+      await audio.start({
+        bookId: book.id,
+        bookTitle: book.title,
+        chapterId,
+        para: 0,
+      });
+    } catch (e) {
+      setListenErr(errText(e));
+    } finally {
+      setListenStarting(false);
+    }
+  }, [book, id]);
+
+  useEffect(() => {
+    if (!book?.audio || book.id !== id || !autoListen || chapters.length === 0) return;
+    if (autoListenRef.current === book.id) return;
+    autoListenRef.current = book.id;
+    const next = new URLSearchParams(searchParams);
+    next.delete('listen');
+    setSearchParams(next, { replace: true });
+    void startListeningAt(chapters[0].id);
+  }, [autoListen, book, chapters, id, searchParams, setSearchParams, startListeningAt]);
 
   // 记住滚动位置：.content 才是滚动容器（整个 #root 不滚），回来时还原
   useEffect(() => {
@@ -256,40 +316,92 @@ export default function BookDetail() {
     <div ref={contentRef}>
       {backBar}
       <div className="detail-header">
-        {coverErr || !book.cover ? (
-          // 断网时封面地址取不回来，给个占位，别留一个破图框
-          <div className="detail-cover detail-cover-empty">{book.title.slice(0, 2)}</div>
-        ) : (
-          <img
-            className="detail-cover"
-            src={book.cover}
-            alt={book.title}
-            onError={() => setCoverErr(true)}
-          />
-        )}
+        <div className="detail-cover-wrap">
+          {coverErr || !book.cover ? (
+            // 断网时封面地址取不回来，给个占位，别留一个破图框
+            <div className="detail-cover detail-cover-empty">{book.title.slice(0, 2)}</div>
+          ) : (
+            <img
+              className="detail-cover"
+              src={book.cover}
+              alt={book.title}
+              onError={() => setCoverErr(true)}
+            />
+          )}
+          {book.comic && (
+            <div className="book-badges">
+              {book.comicLayout === 'vertical' ? (
+                <span className="book-badge">竖</span>
+              ) : book.comicLayout === 'all' ? (
+                <>
+                  <span className="book-badge">横</span>
+                  <span className="book-badge">竖</span>
+                </>
+              ) : (
+                <span className="book-badge">漫</span>
+              )}
+            </div>
+          )}
+        </div>
         <div className="detail-info">
           <h1 className="detail-title">{book.title}</h1>
           <div className="detail-meta">
             <span>{book.author}</span>
             <span>{book.category}</span>
             <span>{book.status}</span>
+            {book.audio && <span>有声书</span>}
             {book.wordCount > 0 && (
               <span>{(book.wordCount / 10000).toFixed(1)}万字</span>
             )}
           </div>
           <p className="detail-desc">{book.description}</p>
           <div className="detail-actions">
-            <button className="btn-primary" onClick={startReading}>
-              开始阅读
-            </button>
+            {book.audio ? (
+              <button
+                className="btn-primary"
+                disabled={listenStarting || audioLoading || chapters.length === 0}
+                onClick={() => {
+                  if (listening) {
+                    useAudio.getState().toggle();
+                    return;
+                  }
+                  const first = chapters[0];
+                  if (first) void startListeningAt(first.id);
+                }}
+              >
+                <CustomerServiceOutlined />{' '}
+                {listenStarting || audioLoading
+                  ? '准备中…'
+                  : audioError
+                    ? '重试听书'
+                    : listening
+                      ? audioPlaying ? '暂停听书' : '继续听书'
+                      : '开始听书'}
+              </button>
+            ) : (
+              <button className="btn-primary" onClick={startReading}>
+                开始阅读
+              </button>
+            )}
+            {book.audio && (
+              <button className="btn-secondary" onClick={startReading}>
+                阅读正文
+              </button>
+            )}
             <button
               className="btn-secondary"
               onClick={() => inShelf ? remove(book.id) : add(book)}
             >
               {inShelf ? '移出书架' : '加入书架'}
             </button>
-            {offlineButton}
+            {!book.audio && offlineButton}
           </div>
+          {book.audio && (listenErr || audioError) && (
+            <p className="offline-hint error">听书失败：{listenErr || audioError}</p>
+          )}
+          {book.audio && chapterHint && (
+            <p className="offline-hint">{chapterHint}</p>
+          )}
           {offline?.state === 'done' && offline.failed > 0 && (
             <p className="offline-hint">
               {offline.failed} 章没取到正文（多半是会员章节），其余已保存在本地
@@ -312,11 +424,29 @@ export default function BookDetail() {
         {chapters.map((ch) => (
           <li
             key={ch.id}
-            className="chapter-item"
-            onClick={() => nav(`/reader/${book.id}/${ch.id}`)}
+            className={`chapter-item${book.audio && audioChapterId === ch.id ? ' active' : ''}`}
+            onClick={() => {
+              nav(`/reader/${book.id}/${ch.id}`);
+            }}
           >
-            {ch.title}
-            {ch.isVip && <span style={{ color: 'var(--accent)', marginLeft: 6, fontSize: 11 }}>VIP</span>}
+            <span className="chapter-name">
+              {ch.title}
+              {ch.isVip && <span style={{ color: 'var(--accent)', marginLeft: 6, fontSize: 11 }}>VIP</span>}
+            </span>
+            {book.audio && (
+              <button
+                className={`chapter-listen${audioChapterId === ch.id ? ' active' : ''}`}
+                title="从这一章开始听书"
+                aria-label={`从${ch.title}开始听书`}
+                disabled={listenStarting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void startListeningAt(ch.id);
+                }}
+              >
+                <CustomerServiceOutlined />
+              </button>
+            )}
           </li>
         ))}
       </ul>

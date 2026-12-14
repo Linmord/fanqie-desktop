@@ -96,8 +96,14 @@ interface NativeAPI {
   setFFmpeg?(path: string): Promise<{ ok: boolean }>;
   /** 读取外部组件路径配置（ffmpeg / ffprobe） */
   getExternal?(): Promise<Record<string, string>>;
-  /** 某集的弹幕列表（网关侧当前为占位：返回空列表） */
-  dramaDanmaku?(videoId: string): Promise<{ items: unknown[] }>;
+  /** 某集的弹幕列表；startOffsetTime 毫秒，durationSeconds 秒 */
+  dramaDanmaku?(
+    videoId: string,
+    seriesId: string,
+    startOffsetTime?: number,
+    durationSeconds?: number,
+    cursor?: string,
+  ): Promise<{ items: unknown[]; cursor?: string; hasMore?: boolean }>;
 }
 
 /** package.json 里的版本号，由 vite.config.ts 注入 */

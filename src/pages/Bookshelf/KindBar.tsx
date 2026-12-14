@@ -1,7 +1,7 @@
 import { KIND_LABELS, KIND_ORDER, type ShelfKind } from './kinds';
 
 /**
- * 历史 / 离线的分类筛选条：全部 + 小说 / 漫画 / 短剧。
+ * 历史 / 离线的分类筛选条：全部 + 小说 / 听书 / 漫画 / 短剧。
  * 书架那边把同样的分类并进了分组栏，避免一行「全部」出现两次。
  */
 export default function KindBar({ counts, total, active, onSelect }: {

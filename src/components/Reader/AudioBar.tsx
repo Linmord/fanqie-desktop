@@ -9,6 +9,8 @@ import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import ProgressBar from '@/components/ProgressBar';
+import { rememberAudioDownload } from '@/services/audioLocal';
+import { toastError, toastInfo, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
 
 const clock = (s: number) => {
@@ -17,8 +19,28 @@ const clock = (s: number) => {
   return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 };
 
+/** 等服务端把某一章音频准备好；缓存命中时 /audio-progress 会直接返回 done。 */
+const waitAudioReady = async (itemId: string, tone: string, cancelled: () => boolean) => {
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    if (cancelled()) return false;
+    try {
+      const r = await fetch(
+        `/audio-progress?item=${encodeURIComponent(itemId)}&tone=${encodeURIComponent(tone)}`,
+      );
+      if (r.ok) {
+        const p = (await r.json()) as { stage?: string; percent?: number };
+        if (p.stage === 'error') return false;
+        if (p.stage === 'done' || (typeof p.percent === 'number' && p.percent >= 100)) return true;
+      }
+    } catch { /* 进度拿不到就继续等 */ }
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  }
+  return false;
+};
+
 /** 阅读页的听书条：只负责显示和控制，音频元素与状态在全局 store 里，离开正文也不停 */
-export default function AudioBar({ hidden, bookId, title }: { hidden?: boolean; bookId: string; title: string }) {
+export default function AudioBar({ hidden }: { hidden?: boolean }) {
   const readerTheme = useReader((s) => s.settings.theme);
   const appDark = useTheme((s) => s.dark);
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
@@ -30,24 +52,67 @@ export default function AudioBar({ hidden, bookId, title }: { hidden?: boolean; 
     sleepTimer,
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
-  const downloadingRef = useRef(false);
+  const [offlineJob, setOfflineJob] = useState<{ done: number; total: number; failed: number; running: boolean } | null>(null);
+  const offlineCancel = useRef(false);
 
   const sleepLabel = (() => {
     if (!sleepTimer) return '定时';
     return sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`;
   })();
 
-  const download = async () => {
-    if (downloadingRef.current || !api.canOffline) return;
-    downloadingRef.current = true;
-    try {
-      await api.offlineDownload(bookId, title, { cover: '' });
-    } catch { /* 离线下载失败不打断听书 */ } finally {
-      downloadingRef.current = false;
-    }
-  };
-
   const idx = chapters.findIndex((c) => c.id === chapterId);
+
+  const download = async (wholeBook = false) => {
+    if (!api.canOffline || !chapters.length) return;
+    if (offlineJob?.running) {
+      offlineCancel.current = true;
+      return;
+    }
+    if (!toneKey || toneKey.startsWith('abook:')) {
+      toastInfo('真人主播音色暂不支持离线，请先切到 AI 朗读');
+      return;
+    }
+    const start = wholeBook ? 0 : Math.max(0, idx);
+    const queue = chapters.slice(start);
+    if (!queue.length) {
+      toastInfo('当前章之后没有可下载章节');
+      return;
+    }
+    offlineCancel.current = false;
+    const owner = useAudio.getState();
+    const downloadBookId = owner.bookId;
+    const downloadBookTitle = owner.bookTitle;
+    setOfflineJob({ done: 0, total: queue.length, failed: 0, running: true });
+    let done = 0;
+    let failed = 0;
+    for (const ch of queue) {
+      if (offlineCancel.current) break;
+      try {
+        await api.audioPlayInfo(ch.id, Number(toneKey));
+        if (await waitAudioReady(ch.id, toneKey, () => offlineCancel.current)) {
+          rememberAudioDownload({
+            bookId: downloadBookId,
+            bookTitle: downloadBookTitle,
+            chapterId: ch.id,
+            chapterTitle: ch.title,
+            chapterIndex: chapters.findIndex((c) => c.id === ch.id),
+            chapters: chapters.length,
+          });
+        } else {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+      done += 1;
+      setOfflineJob({ done, total: queue.length, failed, running: true });
+    }
+    const stopped = offlineCancel.current;
+    setOfflineJob({ done, total: queue.length, failed, running: false });
+    if (stopped) toastInfo(`已停止：完成 ${done - failed} 章，失败 ${failed} 章`);
+    else if (failed) toastError(`离线完成 ${done - failed} 章，${failed} 章失败`);
+    else toastOk(`已离线 ${done} 章音频`);
+  };
 
   const toneGroups = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
     .map(([kind, label]) => ({
@@ -119,8 +184,17 @@ export default function AudioBar({ hidden, bookId, title }: { hidden?: boolean; 
         <CloseOutlined />
       </button>
       {api.canOffline && (
-        <button className="audio-btn" title="离线下载本书" onClick={download} disabled={downloadingRef.current}>
-          <DownloadOutlined />
+        <button
+          className="audio-btn"
+          title={offlineJob?.running
+            ? `正在离线 ${offlineJob.done}/${offlineJob.total} 章，点击停止`
+            : '离线下载：从当前章到全书末（Shift+点击从第一章开始）'}
+          onClick={(e) => download(e.shiftKey)}
+        >
+          {offlineJob?.running ? <LoadingOutlined /> : <DownloadOutlined />}
+          {offlineJob?.running && (
+            <span className="audio-sleep-label">{offlineJob.done}/{offlineJob.total}</span>
+          )}
         </button>
       )}
       <Popover
@@ -128,7 +202,8 @@ export default function AudioBar({ hidden, bookId, title }: { hidden?: boolean; 
         onOpenChange={setSleepOpen}
         trigger="click"
         placement="topRight"
-        overlayInnerStyle={popupStyle}
+        getPopupContainer={() => document.body}
+        styles={{ body: popupStyle }}
         content={(
           <div className="audio-sleep">
             <button
@@ -164,7 +239,7 @@ export default function AudioBar({ hidden, bookId, title }: { hidden?: boolean; 
           </div>
         )}
       >
-        <button className="audio-btn" title="定时关闭" onClick={() => setSleepOpen((v) => !v)}>
+        <button className="audio-btn" title="定时关闭">
           <ClockCircleOutlined />
           <span className="audio-sleep-label">{sleepLabel}</span>
         </button>

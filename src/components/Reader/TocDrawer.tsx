@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfigProvider, Drawer, Input, theme as antdTheme } from 'antd';
 import { CheckCircleFilled, CloseOutlined, LockOutlined } from '@ant-design/icons';
-import type { Bookmark, Chapter, ComicMode } from '@/types';
+import type { Bookmark, Chapter } from '@/types';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import { readerThemeVars } from './readerTheme';
@@ -20,9 +20,6 @@ interface Props {
   onRemoveBookmark: (b: Bookmark) => void;
   /** 正文已在本地缓存的章节 id，行尾打勾提示（离线也能读的章） */
   cachedIds?: Set<string>;
-  /** 当前漫画阅读模式（vertical=竖 / manga=横 / normal=普通），目录页展示与切换 */
-  comicMode?: ComicMode;
-  onComicModeChange?: (m: ComicMode) => void;
 }
 
 const ROW = 40;
@@ -30,9 +27,8 @@ const ROW = 40;
 /** 阅读页左侧目录与书签。几千章的书只渲染视口附近的行 */
 export default function TocDrawer({
   open, onClose, bookTitle, chapters, currentId, onSelect, topInset, bookmarks, onSelectBookmark, onRemoveBookmark,
-  cachedIds, comicMode, onComicModeChange,
+  cachedIds,
 }: Props) {
-  const isComic = !!comicMode;
   const [tab, setTab] = useState<'toc' | 'marks'>('toc');
   const [query, setQuery] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
@@ -168,26 +164,6 @@ export default function TocDrawer({
             }}
             onPressEnter={() => list[0] && pick(list[0].c)}
           />
-          {isComic && (
-            <div className="toc-mode">
-              <span className="toc-mode-label">阅读模式</span>
-              <div className="toc-mode-seg">
-                {([
-                  { value: 'vertical', label: '竖' },
-                  { value: 'manga', label: '横' },
-                  { value: 'normal', label: '普通' },
-                ] as { value: ComicMode; label: string }[]).map((m) => (
-                  <button
-                    key={m.value}
-                    className={comicMode === m.value ? ' active' : ''}
-                    onClick={() => onComicModeChange?.(m.value)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
         <div className="toc-list" ref={listRef} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
           {list.length === 0 ? (
