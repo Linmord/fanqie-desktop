@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Avatar, Dropdown, Tooltip, type MenuProps } from 'antd';
 import {
   HomeOutlined,
@@ -11,14 +11,28 @@ import {
   MoonOutlined,
   GithubOutlined,
   SettingOutlined,
+  HistoryOutlined,
+  DownOutlined,
 } from '@ant-design/icons';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
 import { useReader } from '@/stores/reader';
+import { useRecentHistory } from '@/stores/recent';
 import { THEMES } from '@/components/Reader/options';
 import type { ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
+import { readLocalAudioHistory } from '@/services/audioLocal';
+import { readLocalDramaHistory } from '@/services/dramaLocal';
+import {
+  collectRecent,
+  RECENT_KINDS,
+  RECENT_LABELS,
+  recentProgressText,
+  recentHref,
+  recentTimeText,
+  type RecentEntry,
+} from '@/services/recent';
 
 const appearanceIcon = {
   system: <DesktopOutlined />,
@@ -37,8 +51,33 @@ export default function Layout() {
   const { user, ready, init, openLogin, logout } = useAccount();
   const { appearance } = useTheme();
   const readerTheme = useReader((s) => s.settings.theme);
+  const shelfItems = useBookshelf((s) => s.items);
+  const history = useRecentHistory((s) => s.history);
+  const historyLoading = useRecentHistory((s) => s.loading);
+  const historyError = useRecentHistory((s) => s.error);
+  const refreshHistory = useRecentHistory((s) => s.refresh);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
   const nav = useNavigate();
+  const location = useLocation();
+
+  // 短剧/听书进度本来就在本地清单里，切回主框架时重读一次，侧栏才看得到最新进度
+  const localDrama = useMemo(() => readLocalDramaHistory(), [location.pathname, recentOpen]);
+  const localAudio = useMemo(() => readLocalAudioHistory(), [location.pathname, recentOpen]);
+  const recent = useMemo(
+    () => collectRecent(history, shelfItems, localDrama, localAudio),
+    [history, shelfItems, localDrama, localAudio],
+  );
+  const recentTotal = RECENT_KINDS.reduce((sum, kind) => sum + recent[kind].length, 0);
+
+  useEffect(() => {
+    if (recentOpen) void refreshHistory();
+  }, [recentOpen, refreshHistory, user]);
+
+  const openRecent = (entry: RecentEntry) => {
+    nav(recentHref(entry));
+    if (window.matchMedia('(max-width: 820px)').matches) setRecentOpen(false);
+  };
 
   const appearanceMenu: MenuProps = {
     selectable: true,
@@ -99,6 +138,79 @@ export default function Layout() {
             </NavLink>
           ))}
         </nav>
+
+        <section className={`sidebar-recent${recentOpen ? ' open' : ''}`} aria-label="最近在看">
+          <button
+            type="button"
+            className="sidebar-recent-toggle"
+            aria-expanded={recentOpen}
+            title="最近在看"
+            onClick={() => setRecentOpen((open) => !open)}
+          >
+            <HistoryOutlined />
+            <span>最近在看</span>
+            {recentTotal > 0 && <span className="sidebar-recent-count">{recentTotal}</span>}
+            <DownOutlined className="sidebar-recent-arrow" />
+          </button>
+          {recentOpen && (
+            <div className="sidebar-recent-body">
+              {RECENT_KINDS.map((kind) => {
+                const items = recent[kind];
+                return (
+                  <section className="sidebar-recent-group" key={kind}>
+                    <h3 className="sidebar-recent-title">
+                      {RECENT_LABELS[kind]}
+                      <span>{items.length}</span>
+                    </h3>
+                    {items.length > 0 ? items.slice(0, 5).map((entry) => (
+                      <button
+                        type="button"
+                        className="sidebar-recent-item"
+                        key={entry.item.book.id}
+                        title={`${entry.item.book.title} · ${recentProgressText(entry)}`}
+                        onClick={() => openRecent(entry)}
+                      >
+                        <span className="sidebar-recent-cover" aria-hidden>
+                          <span>{entry.item.book.title.slice(0, 1) || '书'}</span>
+                          {entry.item.book.cover && (
+                            <img
+                              src={entry.item.book.cover}
+                              alt=""
+                              loading="lazy"
+                              draggable={false}
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span className="sidebar-recent-meta">
+                          <span className="sidebar-recent-name">{entry.item.book.title}</span>
+                          <span className="sidebar-recent-sub">
+                            {recentProgressText(entry)}
+                            {entry.at > 0 && ` · ${recentTimeText(entry.item.updatedAt)}`}
+                          </span>
+                        </span>
+                      </button>
+                    )) : (
+                      <div className="sidebar-recent-empty">
+                        {historyLoading ? '读取中…' : `暂无${RECENT_LABELS[kind]}记录`}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+              {historyError && <div className="sidebar-recent-error">{historyError}</div>}
+              <button
+                type="button"
+                className="sidebar-recent-all"
+                onClick={() => nav('/bookshelf?tab=history')}
+              >
+                查看全部历史
+              </button>
+            </div>
+          )}
+        </section>
 
         <div className="sidebar-account">
           {ready && (user ? (

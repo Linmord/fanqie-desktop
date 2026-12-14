@@ -474,6 +474,29 @@
   font-size: 14px;
 }
 
+.drama-download-meter {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.drama-download-meter i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.drama-download-notice {
+  margin: 0;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .drama-download-actions {
   display: flex;
   flex-wrap: wrap;
@@ -551,15 +574,33 @@
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .drama-ep.selected::after {
   position: absolute;
-  top: 1px;
-  right: 4px;
-  content: '✓';
-  font-size: 9px;
-  font-weight: 700;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-top: 10px solid var(--accent);
+  border-left: 10px solid transparent;
+  content: '';
+}
+
+.drama-ep.downloaded {
+  border-color: var(--accent);
+}
+
+.drama-ep-cache {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .drama-ep.locked,

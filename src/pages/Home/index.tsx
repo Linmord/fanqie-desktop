@@ -113,7 +113,7 @@ export default function Home() {
     inflight.current.add(key);
     setLoadingSet((s) => ({ ...s, [key]: true }));
     api
-      .rankBoard(active, active === 'random' ? 24 : 0)
+      .rankBoard(active, active === 'random' || active === 'drama' ? 24 : 0)
       .then((res) => {
         if (cancelled) return;
         const desc = res.desc || board?.desc || '';

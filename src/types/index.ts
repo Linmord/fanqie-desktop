@@ -115,6 +115,24 @@ export interface DramaPlay {
   height: number;
 }
 
+/** 已在应用数据目录中的短剧文件 */
+export interface DramaCachedFile {
+  videoId: string;
+  cached: boolean;
+  bytes: number;
+}
+
+/** 网关静默下载任务的当前状态 */
+export interface DramaDownloadState {
+  videoId: string;
+  state: 'idle' | 'queued' | 'downloading' | 'transcoding' | 'done' | 'error';
+  stage: string;
+  percent: number;
+  cached: boolean;
+  bytes: number;
+  error?: string;
+}
+
 /** 书架条目 */
 export interface BookshelfItem {
   book: Book;
@@ -277,6 +295,10 @@ export interface AudioTimepoint {
 export interface AudioNarration {
   url: string;
   backupUrl: string;
+  /** 真人音轨走本地 /audio/ 代理时返回的地址 */
+  proxyUrl?: string;
+  /** 有声书里实际对应的一章；离线缓存按它和 tone=0 落盘 */
+  audioItemId?: string;
   points: AudioTimepoint[];
 }
 

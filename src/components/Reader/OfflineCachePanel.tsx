@@ -121,7 +121,6 @@ export default function OfflineCachePanel({
   const [audioJob, setAudioJob] = useState<AudioJob | null>(null);
   const audioCancel = useRef(false);
   const chapterIds = useMemo(() => chapters.map((c) => c.id), [chapters]);
-  const aiTones = useMemo(() => audioTones.filter((tone) => tone.kind === 'tts'), [audioTones]);
 
   const refresh = useCallback(() => {
     api.offlineStatus(bookId).then(setOffline).catch(() => undefined);
@@ -190,19 +189,19 @@ export default function OfflineCachePanel({
   }, [open, bookId, audioBookId, audioEditionId, liveTones]);
 
   useEffect(() => {
-    if (!aiTones.length) {
+    if (!audioTones.length) {
       setDownloadTone('');
       return;
     }
     setDownloadTone((prev) => {
-      if (prev && aiTones.some((tone) => tone.key === prev)) return prev;
+      if (prev && audioTones.some((tone) => tone.key === prev)) return prev;
       const current = audioBookId === bookId
-        ? aiTones.find((tone) => tone.key === audioToneKey)
+        ? audioTones.find((tone) => tone.key === audioToneKey)
         : undefined;
-      const saved = aiTones.find((tone) => tone.key === savedToneForBook(bookId));
-      return current?.key || saved?.key || aiTones[0].key;
+      const saved = audioTones.find((tone) => tone.key === savedToneForBook(bookId));
+      return current?.key || saved?.key || audioTones[0].key;
     });
-  }, [aiTones, audioBookId, bookId, audioToneKey]);
+  }, [audioTones, audioBookId, bookId, audioToneKey]);
 
   useEffect(() => {
     if (!open || !downloadTone) return;
@@ -258,7 +257,7 @@ export default function OfflineCachePanel({
   const currentAudioLabel = audioBookId === bookId
     ? currentAudioTone?.title || audioToneKey || '未选择'
     : '未开始听书';
-  const downloadToneLabel = aiTones.find((tone) => tone.key === downloadTone)?.title || downloadTone;
+  const downloadToneLabel = audioTones.find((tone) => tone.key === downloadTone)?.title || downloadTone;
   const audioStartIndex = (() => {
     if (fromFirst) return 0;
     const id = audioBookId === bookId && audioChapterId ? audioChapterId : readerCurrentId;
@@ -267,16 +266,13 @@ export default function OfflineCachePanel({
   })();
 
   const runAudioDownload = async () => {
-    if (!api.canAudioCache || !downloadTone || aiTones.length === 0) return;
+    if (!api.canAudioCache || !downloadTone || audioTones.length === 0) return;
     if (audioJob?.running) {
       audioCancel.current = true;
       return;
     }
-    const toneNumber = Number(downloadTone);
-    if (!Number.isFinite(toneNumber)) {
-      toastInfo('当前音色不支持离线下载');
-      return;
-    }
+    const tone = audioTones.find((it) => it.key === downloadTone);
+    if (!tone) return;
     const queue = chapters.slice(audioStartIndex);
     if (!queue.length) {
       toastInfo('当前章之后没有可下载章节');
@@ -290,8 +286,21 @@ export default function OfflineCachePanel({
       if (audioCancel.current) break;
       setAudioJob((job) => job && { ...job, current: chapter.title });
       try {
-        await api.audioPlayInfo(chapter.id, toneNumber);
-        const ready = await waitAudioReady(chapter.id, downloadTone, () => audioCancel.current);
+        let cacheItemId = chapter.id;
+        let cacheTone = downloadTone;
+        if (tone.kind === 'narrator') {
+          const abookId = downloadTone.slice('abook:'.length) || audioEditionId;
+          if (!abookId) throw new Error('主播音色缺少有声书 id');
+          const narration = await api.audioNarration(bookId, chapter.id, abookId);
+          cacheItemId = narration.audioItemId || '';
+          cacheTone = '0';
+          if (!cacheItemId) throw new Error('没有找到这一章的主播音轨');
+        } else {
+          const toneNumber = Number(downloadTone);
+          if (!Number.isFinite(toneNumber)) throw new Error('AI 音色 id 不合法');
+          await api.audioPlayInfo(chapter.id, toneNumber);
+        }
+        const ready = await waitAudioReady(cacheItemId, cacheTone, () => audioCancel.current);
         if (audioCancel.current) break;
         if (!ready) {
           failed++;
@@ -447,7 +456,7 @@ export default function OfflineCachePanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, marginBottom: 8 }}>
             <AudioOutlined /> 听书音频
           </div>
-          <p className="cache-tip">AI 朗读音频会逐章落到本地；真人主播仍走在线音轨，不支持离线。</p>
+          <p className="cache-tip">AI 朗读和真人主播都会逐章落到本地；断网后可继续播放已缓存章节。</p>
 
           <div className="cache-stat">
             当前音色：{currentAudioLabel}
@@ -459,11 +468,14 @@ export default function OfflineCachePanel({
               optionFilterProp="label"
               value={downloadTone || undefined}
               onChange={setDownloadTone}
-              disabled={!aiTones.length || audioJob?.running}
-              options={aiTones.map((tone) => ({ value: tone.key, label: tone.title }))}
+              disabled={!audioTones.length || audioJob?.running}
+              options={audioTones.map((tone) => ({
+                value: tone.key,
+                label: tone.kind === 'narrator' ? `真人主播 · ${tone.title}` : `AI 朗读 · ${tone.title}`,
+              }))}
               popupClassName="reader-select-popup"
               styles={{ popup: { root: popupStyle } }}
-              placeholder={audioLoading ? '读取音色…' : '暂无 AI 音色'}
+              placeholder={audioLoading ? '读取音色…' : '暂无可用音色'}
             />
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0', cursor: 'pointer' }}>

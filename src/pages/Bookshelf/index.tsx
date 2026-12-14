@@ -14,6 +14,7 @@ import {
 import {
   mergeLocalDramaHistory, readLocalDramaHistory, type LocalDramaRecord,
 } from '@/services/dramaLocal';
+import { readHistoryCache, writeHistoryCache } from '@/services/historyCache';
 import InlineLoading from '@/components/InlineLoading';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
@@ -24,35 +25,11 @@ import { bookKind, countKinds, offlineKind, parseKind } from './kinds';
 
 type Tab = 'shelf' | 'history' | 'offline';
 
-// 历史数据缓存在本地，刷新页面先出旧数据再后台更新，不再白屏等几秒
-const HIST_CACHE_KEY = 'fanqie.history.v1';
-const HIST_CACHE_LIMIT = 600;
 // 估算一次全量同步的耗时，用来推动进度条
 const ESTIMATED_SYNC_MS = 3500;
 
 // 统一走 humanizeError：不把接口地址和 tcp 细节甩给用户
 const errText = (e: unknown) => humanizeError(e, '操作失败');
-
-function readHistCache(): { items: BookshelfItem[]; at: number } {
-  try {
-    const raw = JSON.parse(localStorage.getItem(HIST_CACHE_KEY) || 'null');
-    if (!raw || !Array.isArray(raw.items) || raw.items.length === 0) return { items: [], at: 0 };
-    return { items: raw.items as BookshelfItem[], at: Number(raw.at) || 0 };
-  } catch {
-    return { items: [], at: 0 };
-  }
-}
-
-function writeHistCache(items: BookshelfItem[]) {
-  try {
-    localStorage.setItem(
-      HIST_CACHE_KEY,
-      JSON.stringify({ at: Date.now(), items: items.slice(0, HIST_CACHE_LIMIT) }),
-    );
-  } catch {
-    /* 存不下就算了，只是少了秒开 */
-  }
-}
 
 /** 2026-11-29T18:29:14Z → 今天 18:29 / 昨天 18:29 / 11-27 18:29 / 2025-11-27 */
 function whenText(iso: string): string {
@@ -210,7 +187,7 @@ export default function Bookshelf() {
 
   // 进页面先用本地缓存顶上，避免每次刷新都空白等三五秒
   useEffect(() => {
-    const { items: cached, at } = readHistCache();
+    const { items: cached, at } = readHistoryCache();
     if (!cached.length) return;
     setHist(cached);
     setHistReady(true);
@@ -247,7 +224,7 @@ export default function Bookshelf() {
         setHistReady(true);
         setHistProgress([list.length, list.length]);
         histFreshAt.current = Date.now();
-        writeHistCache(list);
+        writeHistoryCache(list);
       })
       .catch((e) => setHistErr(errText(e)))
       .finally(() => {

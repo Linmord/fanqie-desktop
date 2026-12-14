@@ -87,6 +87,8 @@ export default function MiniPlayer() {
 
   const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
     .flatMap(([kind]) => tones.filter((t) => t.kind === kind).map((t) => ({ key: t.key, label: t.title })));
+  const sleepActive = (mode: 'chapters' | 'minutes', n: number) =>
+    sleepTimer?.mode === mode && sleepTimer.n === n;
 
   const [pos, setPos] = useState<Point | null>(() => readPos());
   const [dragging, setDragging] = useState(false);
@@ -347,28 +349,28 @@ export default function MiniPlayer() {
                 关闭
               </button>
               <button
-                className={sleepTimer?.mode === 'chapters' ? ' active' : ''}
+                className={sleepActive('chapters', 3) ? ' active' : ''}
                 onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 3 }); setSleepOpen(false); }}
               >
                 3 章后
               </button>
               <button
-                className={sleepTimer?.mode === 'minutes' ? ' active' : ''}
+                className={sleepActive('minutes', 30) ? ' active' : ''}
                 onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 30 }); setSleepOpen(false); }}
               >
                 30 分钟后
               </button>
               <div className="audio-sleep-custom">
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 }); setSleepOpen(false); }}>1 章</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 }); setSleepOpen(false); }}>5 章</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 }); setSleepOpen(false); }}>10 章</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 }); setSleepOpen(false); }}>20 章</button>
+                <button className={sleepActive('chapters', 1) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 }); setSleepOpen(false); }}>1 章</button>
+                <button className={sleepActive('chapters', 5) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 }); setSleepOpen(false); }}>5 章</button>
+                <button className={sleepActive('chapters', 10) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 }); setSleepOpen(false); }}>10 章</button>
+                <button className={sleepActive('chapters', 20) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 }); setSleepOpen(false); }}>20 章</button>
               </div>
               <div className="audio-sleep-custom">
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 }); setSleepOpen(false); }}>10 分</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 }); setSleepOpen(false); }}>60 分</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 }); setSleepOpen(false); }}>90 分</button>
-                <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 }); setSleepOpen(false); }}>120 分</button>
+                <button className={sleepActive('minutes', 10) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 }); setSleepOpen(false); }}>10 分</button>
+                <button className={sleepActive('minutes', 60) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 }); setSleepOpen(false); }}>60 分</button>
+                <button className={sleepActive('minutes', 90) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 }); setSleepOpen(false); }}>90 分</button>
+                <button className={sleepActive('minutes', 120) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 }); setSleepOpen(false); }}>120 分</button>
               </div>
             </div>
           )}

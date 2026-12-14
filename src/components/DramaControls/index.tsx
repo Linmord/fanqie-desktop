@@ -132,9 +132,11 @@ function normalizeDanmaku(raw: unknown): DanmakuItem[] {
         : item?.time ?? item?.t ?? item?.showTime ?? item?.show_time ?? item?.progress
           ?? item?.offset ?? item?.start ?? item?.startTime ?? item?.start_time ?? item?.timestamp,
     );
-    const text = tuple
-      ? firstText(tuple[1])
-      : firstText(item?.text, item?.content, item?.message, item?.msg, item?.body, item?.danmaku);
+    const text = firstText(
+      tuple
+        ? tuple[1]
+        : item?.text ?? item?.content ?? item?.message ?? item?.msg ?? item?.body ?? item?.danmaku,
+    ).replace(/\s+/g, ' ').trim();
     if (time == null || !text) return;
     const id = tuple
       ? `${time}-${index}-${text}`
@@ -146,7 +148,20 @@ function normalizeDanmaku(raw: unknown): DanmakuItem[] {
       color: parseColor(tuple ? tuple[2] : item?.color ?? item?.fontColor ?? item?.font_color),
     });
   });
-  return items.sort((a, b) => a.time - b.time);
+  const sorted = items.sort((a, b) => a.time - b.time);
+  const seenIds = new Set<string>();
+  const kept: DanmakuItem[] = [];
+  for (const item of sorted) {
+    if (seenIds.has(item.id)) continue;
+    const nearDuplicate = kept.some((one) => (
+      one.text === item.text
+      && Math.abs(one.time - item.time) <= 1.8
+    ));
+    if (nearDuplicate) continue;
+    seenIds.add(item.id);
+    kept.push(item);
+  }
+  return kept;
 }
 
 function DanmakuLayer({
@@ -169,6 +184,7 @@ function DanmakuLayer({
   const lastTime = useRef(0);
   const lane = useRef(0);
   const seq = useRef(0);
+  const recentText = useRef(new Map<string, number>());
 
   useEffect(() => {
     if (!enabled) {
@@ -181,10 +197,20 @@ function DanmakuLayer({
 
     let raf = 0;
     setActive([]);
+    recentText.current.clear();
     setPlaying(!el.paused);
     lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
 
     const add = (item: DanmakuItem) => {
+      const now = videoRef.current?.currentTime ?? item.time;
+      const previous = recentText.current.get(item.text);
+      if (previous != null && Math.abs(now - previous) <= 2.2) return;
+      recentText.current.set(item.text, now);
+      if (recentText.current.size > 120) {
+        for (const [text, at] of recentText.current) {
+          if (now - at > 12) recentText.current.delete(text);
+        }
+      }
       const key = `${item.id}-${seq.current++}`;
       const next: ActiveDanmaku = {
         ...item,
@@ -228,10 +254,12 @@ function DanmakuLayer({
     const onSeeking = () => {
       stop();
       setActive([]);
+      recentText.current.clear();
       lastTime.current = Math.max(-0.001, el.currentTime - 0.25);
     };
     const onSeeked = () => {
       setActive([]);
+      recentText.current.clear();
       lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
       if (!el.paused) start();
     };

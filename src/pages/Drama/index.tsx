@@ -25,6 +25,7 @@ type Progress = { videoId: string; index: number; time: number };
 type DownloadProgress = {
   done: number;
   failed: number;
+  skipped: number;
   total: number;
   index: number;
   percent: number;
@@ -69,63 +70,22 @@ function writePortrait(seriesId: string, portrait: boolean) {
   }
 }
 
-function safeFileName(text: string) {
-  return text.replace(/[\\/:*?"<>|\r\n]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || '短剧';
-}
-
-function videoExt(url: URL, contentType: string) {
-  const fromPath = url.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
-  if (fromPath && ['mp4', 'm4v', 'webm', 'mov', 'mkv'].includes(fromPath)) return fromPath;
-  if (contentType.includes('webm')) return 'webm';
-  if (contentType.includes('quicktime')) return 'mov';
-  if (contentType.includes('matroska')) return 'mkv';
-  return 'mp4';
-}
-
-async function readVideoBlob(
-  response: Response,
-  signal: AbortSignal,
-  onProgress: (percent: number) => void,
-) {
-  const total = Number(response.headers.get('content-length') || 0);
-  if (!response.body) return response.blob();
-  const reader = response.body.getReader();
-  const chunks: BlobPart[] = [];
-  let loaded = 0;
-  let lastPercent = -1;
-  try {
-    while (true) {
-      if (signal.aborted) throw new DOMException('下载已停止', 'AbortError');
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      chunks.push(value as BlobPart);
-      loaded += value.byteLength;
-      if (total > 0) {
-        const percent = Math.min(100, Math.round((loaded / total) * 100));
-        if (percent !== lastPercent) {
-          lastPercent = percent;
-          onProgress(percent);
-        }
-      }
+function waitForDownload(signal: AbortSignal, ms = 400) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('下载已停止', 'AbortError'));
+      return;
     }
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  }
-  return new Blob(chunks, { type: response.headers.get('content-type') || 'video/mp4' });
-}
-
-function saveVideoBlob(blob: Blob, filename: string) {
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('下载已停止', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export default function Drama() {
@@ -145,8 +105,10 @@ export default function Drama() {
   const [downloading, setDownloading] = useState(false);
   const [downloadMode, setDownloadMode] = useState(false);
   const [downloadSelected, setDownloadSelected] = useState<Set<string>>(() => new Set());
+  const [downloaded, setDownloaded] = useState<Set<string>>(() => new Set());
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState('');
+  const [downloadNotice, setDownloadNotice] = useState('');
   const [retryKey, setRetryKey] = useState(0);
   const savedRef = useRef<Progress | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -164,6 +126,17 @@ export default function Drama() {
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
+
+  const refreshDownloaded = useCallback(async (videoIds: string[]) => {
+    if (!videoIds.length) {
+      setDownloaded(new Set());
+      return new Set<string>();
+    }
+    const result = await api.dramaCached(videoIds);
+    const next = new Set(result.items.filter((item) => item.cached).map((item) => item.videoId));
+    setDownloaded(next);
+    return next;
+  }, []);
 
   useEffect(() => {
     if (useBookshelf.getState().items.length) return;
@@ -194,14 +167,17 @@ export default function Drama() {
     setPortrait(readPortrait(seriesId) === true);
     setDownloadMode(false);
     setDownloadSelected(new Set());
+    setDownloaded(new Set());
     setDownloadProgress(null);
     setDownloading(false);
     setDownloadError('');
+    setDownloadNotice('');
     api
       .dramaPlay(seriesId, saved?.videoId)
       .then((res) => {
         if (cancelled) return;
         setData(res);
+        void refreshDownloaded(res.episodes.map((episode) => episode.videoId)).catch(() => undefined);
         if (readPortrait(seriesId) == null) {
           setPortrait(res.height > 0 && res.height >= res.width);
         }
@@ -215,7 +191,7 @@ export default function Drama() {
     return () => {
       cancelled = true;
     };
-  }, [seriesId, retryKey]);
+  }, [refreshDownloaded, seriesId, retryKey]);
 
   // 选集面板自己滚，切集后把当前集滚回可见区域
   useEffect(() => {
@@ -405,9 +381,14 @@ export default function Drama() {
     setDownloadMode(true);
     setDownloadProgress(null);
     setDownloadError('');
+    setDownloadNotice('');
     setDownloadSelected(new Set(
       data.episodes
-        .filter((episode) => episode.index >= data.index && !episode.needUnlock)
+        .filter((episode) => (
+          episode.index >= data.index
+          && !episode.needUnlock
+          && !downloaded.has(episode.videoId)
+        ))
         .map((episode) => episode.videoId),
     ));
   };
@@ -418,10 +399,11 @@ export default function Drama() {
     setDownloadSelected(new Set());
     setDownloadProgress(null);
     setDownloadError('');
+    setDownloadNotice('');
   };
 
   const toggleDownloadEpisode = (videoId: string) => {
-    if (downloading) return;
+    if (downloading || downloaded.has(videoId)) return;
     setDownloadSelected((current) => {
       const next = new Set(current);
       if (next.has(videoId)) next.delete(videoId);
@@ -436,70 +418,98 @@ export default function Drama() {
 
   const startDownloads = async () => {
     if (!data || downloading || selectedDownloadEpisodes.length === 0) return;
-    const currentData = data;
     const episodes = selectedDownloadEpisodes;
     const runId = ++downloadRunRef.current;
     const controller = new AbortController();
     downloadAbortRef.current = controller;
     setDownloading(true);
     setDownloadError('');
+    setDownloadNotice('');
     setDownloadProgress({
       done: 0,
       failed: 0,
+      skipped: 0,
       total: episodes.length,
       index: episodes[0].index,
       percent: 0,
     });
     let done = 0;
     let failed = 0;
+    let skipped = 0;
     const failures: string[] = [];
+    const publish = (index: number, percent: number) => {
+      if (runId !== downloadRunRef.current) return;
+      setDownloadProgress({
+        done,
+        failed,
+        skipped,
+        total: episodes.length,
+        index,
+        percent,
+      });
+    };
     try {
-      for (const episode of episodes) {
+      const checked = await refreshDownloaded(episodes.map((episode) => episode.videoId));
+      if (controller.signal.aborted) return;
+      const pending = episodes.filter((episode) => !checked.has(episode.videoId));
+      skipped = episodes.length - pending.length;
+      publish(pending[0]?.index ?? episodes[0].index, 0);
+
+      for (const episode of pending) {
         if (controller.signal.aborted || runId !== downloadRunRef.current) break;
-        setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent: 0 });
+        publish(episode.index, 0);
         try {
-          const play = episode.videoId === currentData.videoId
-            ? currentData
-            : await api.dramaPlay(seriesId, episode.videoId);
-          if (controller.signal.aborted) break;
-          const url = new URL(play.playUrl, window.location.href);
-          const response = await fetch(url.href, { signal: controller.signal });
-          if (!response.ok) throw new Error(`片源返回 HTTP ${response.status}`);
-          const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (contentType.includes('text/html') || contentType.includes('application/json')) {
-            throw new Error('片源地址返回的不是视频文件');
+          let status = await api.dramaDownload(episode.videoId);
+          while (status.state !== 'done' && status.state !== 'error') {
+            if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+            publish(episode.index, Math.max(1, Math.min(99, status.percent || 0)));
+            await waitForDownload(controller.signal);
+            if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+            status = await api.dramaDownloadStatus(episode.videoId);
           }
-          const blob = await readVideoBlob(response, controller.signal, (percent) => {
-            if (runId === downloadRunRef.current) {
-              setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent });
-            }
-          });
-          if (!blob.size) throw new Error('片源文件为空');
-          if (controller.signal.aborted) break;
-          const ext = videoExt(url, contentType);
-          saveVideoBlob(blob, `${safeFileName(currentData.title)}_第${episode.index}集.${ext}`);
+          if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+          if (status.state === 'error') {
+            throw new Error(status.error || '应用内下载失败');
+          }
+          if (status.state !== 'done') {
+            break;
+          }
           done += 1;
+          setDownloaded((current) => {
+            const next = new Set(current);
+            next.add(episode.videoId);
+            return next;
+          });
+          publish(episode.index, 100);
         } catch (error) {
           if (controller.signal.aborted || runId !== downloadRunRef.current) break;
+          if (error instanceof DOMException && error.name === 'AbortError') break;
           failed += 1;
           const reason = error instanceof Error ? error.message : '未知错误';
           failures.push(`第 ${episode.index} 集：${reason}`);
         }
-        if (runId === downloadRunRef.current) {
-          setDownloadProgress({ done, failed, total: episodes.length, index: episode.index, percent: 100 });
-        }
-        if (controller.signal.aborted) break;
-        await new Promise((resolve) => window.setTimeout(resolve, 180));
+        publish(episode.index, 100);
       }
       if (runId !== downloadRunRef.current) return;
       if (controller.signal.aborted) {
-        toastOk(`已停止下载，本次完成 ${done} 集`);
-      } else if (failed > 0) {
-        const summary = `下载结束：成功 ${done} 集，失败 ${failed} 集。${failures.slice(0, 2).join('；')}`;
+        toastOk(`已停止后续下载，本次完成 ${done} 集`);
+      } else {
+        await refreshDownloaded(episodes.map((episode) => episode.videoId)).catch(() => undefined);
+        if (failed > 0) {
+          const summary = `下载结束：成功 ${done} 集，跳过 ${skipped} 集，失败 ${failed} 集。${failures.slice(0, 2).join('；')}`;
+          setDownloadError(summary);
+          toastError(summary);
+        } else {
+          const summary = `下载完成：新增 ${done} 集${skipped ? `，跳过已下载 ${skipped} 集` : ''}`;
+          setDownloadNotice(summary);
+          toastOk(summary);
+        }
+      }
+    } catch (error) {
+      if (runId === downloadRunRef.current && !controller.signal.aborted) {
+        const summary = error instanceof Error ? error.message : '下载失败';
         setDownloadError(summary);
         toastError(summary);
-      } else {
-        toastOk(`已下载 ${done} 集`);
       }
     } finally {
       if (runId === downloadRunRef.current) {
@@ -524,6 +534,15 @@ export default function Drama() {
       .filter(Boolean)
       .join(' · ')
     : '';
+  const downloadOverall = downloadProgress
+    ? Math.min(100, Math.round(
+      ((downloadProgress.done + downloadProgress.failed + downloadProgress.skipped)
+        + (downloading && downloadProgress.percent > 0 && downloadProgress.percent < 100
+          ? downloadProgress.percent / 100
+          : 0))
+      / Math.max(1, downloadProgress.total) * 100,
+    ))
+    : 0;
 
   return (
     <div className="drama-page">
@@ -635,6 +654,7 @@ export default function Drama() {
               )}
             </div>
 
+            {downloadNotice && <p className="drama-download-notice">{downloadNotice}</p>}
             {downloadError && <p className="drama-warn">{downloadError}</p>}
             {(error || videoError) && <p className="drama-warn">{videoError || error}</p>}
 
@@ -657,20 +677,28 @@ export default function Drama() {
                   <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
                   {downloadProgress && (
                     <span>
-                      {downloadProgress.done + downloadProgress.failed}/{downloadProgress.total}
+                      {downloadProgress.done + downloadProgress.failed + downloadProgress.skipped}/{downloadProgress.total}
+                      {downloadProgress.skipped ? ` · 跳过 ${downloadProgress.skipped}` : ''}
                       {downloading ? ` · 第 ${downloadProgress.index} 集 ${downloadProgress.percent}%` : ''}
                     </span>
                   )}
                 </div>
+                {downloadProgress && (
+                  <div className="drama-download-meter" aria-label={`下载进度 ${downloadOverall}%`}>
+                    <i style={{ width: `${downloadOverall}%` }} />
+                  </div>
+                )}
                 <div className="drama-download-actions">
                   {downloading ? (
-                    <button type="button" className="danger" onClick={stopDownloads}>停止</button>
+                    <button type="button" className="danger" onClick={stopDownloads}>停止后续</button>
                   ) : (
                     <>
                       <button
                         type="button"
                         onClick={() => setDownloadSelected(new Set(
-                          data.episodes.filter((episode) => !episode.needUnlock).map((episode) => episode.videoId),
+                          data.episodes
+                            .filter((episode) => !episode.needUnlock && !downloaded.has(episode.videoId))
+                            .map((episode) => episode.videoId),
                         ))}
                       >
                         全选
@@ -700,15 +728,19 @@ export default function Drama() {
                     + (e.index === data.index ? ' active' : '')
                     + (e.needUnlock ? ' locked' : '')
                     + (downloadMode && downloadSelected.has(e.videoId) ? ' selected' : '')
+                    + (downloaded.has(e.videoId) ? ' downloaded' : '')
                   }
                   disabled={e.needUnlock}
                   title={
                     e.needUnlock
                       ? '这一集要解锁才能看'
+                      : downloaded.has(e.videoId)
+                        ? '已下载到应用数据目录'
                       : downloadMode
                         ? (downloadSelected.has(e.videoId) ? '取消选择这一集' : '选择这一集下载')
                         : e.title
                   }
+                  aria-label={`第 ${e.index} 集${downloaded.has(e.videoId) ? '，已下载' : ''}`}
                   aria-pressed={downloadMode ? downloadSelected.has(e.videoId) : undefined}
                   onClick={() => {
                     if (downloadMode) toggleDownloadEpisode(e.videoId);
@@ -716,6 +748,7 @@ export default function Drama() {
                   }}
                 >
                   {e.index}
+                  {downloaded.has(e.videoId) && <span className="drama-ep-cache" aria-hidden />}
                 </button>
               ))}
             </div>

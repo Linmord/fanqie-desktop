@@ -35,6 +35,12 @@ interface NativeAPI {
   rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
   /** 短剧：拿分集与直连播放地址；videoId 为空时后端挑第一集能看的 */
   dramaPlay(seriesId: string, videoId?: string): Promise<import('./types').DramaPlay>;
+  /** 按文件系统实际结果核对哪些集已下载 */
+  dramaCached?(videoIds: string[]): Promise<{ items: import('./types').DramaCachedFile[] }>;
+  /** 在应用数据目录后台下载一集，立即返回任务状态 */
+  dramaDownload?(videoId: string): Promise<import('./types').DramaDownloadState>;
+  /** 查询一集的静默下载状态 */
+  dramaDownloadStatus?(videoId: string): Promise<import('./types').DramaDownloadState>;
 
   getBookshelf(): Promise<import('./types').BookshelfItem[]>;
   addToBookshelf(item: import('./types').BookshelfItem): Promise<import('./types').BookshelfItem[]>;

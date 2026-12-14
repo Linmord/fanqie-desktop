@@ -193,6 +193,21 @@ export const toggleFullScreen = api.toggleFullScreen.bind(api);
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
+export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
+  api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
+export const dramaDownload = (videoId: string): Promise<import('@/types').DramaDownloadState> =>
+  api.dramaDownload?.(videoId) ??
+  Promise.reject(new Error('当前客户端不支持应用内短剧下载'));
+export const dramaDownloadStatus = (videoId: string): Promise<import('@/types').DramaDownloadState> =>
+  api.dramaDownloadStatus?.(videoId) ??
+  Promise.resolve({
+    videoId,
+    state: 'idle' as const,
+    stage: '',
+    percent: 0,
+    cached: false,
+    bytes: 0,
+  });
 
 // 设置页：应用路径 / 缓存占用 / 清理 / 数据目录迁移 / 外部组件 / 弹幕（旧服务端没有时保持可选）
 export const appPaths = () => api.appPaths?.() ?? Promise.reject(new Error('当前客户端不支持应用路径'));

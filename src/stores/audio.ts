@@ -86,6 +86,7 @@ let points: AudioTimepoint[] = [];
 let backup = '';
 let activeBook: Book | null = null;
 let activeBookId = '';
+let sleepPaused = false;
 const shelfJobs = new Map<string, Promise<Book | null>>();
 
 /**
@@ -231,6 +232,7 @@ export const useAudio = create<AudioState>((set, get) => {
     chId: string, para: number, tone: string, allowFallback = true, tried: string[] = [],
   ) => {
     const tk = ++token;
+    sleepPaused = false;
     el.pause();
     stopPoll();
     points = [];
@@ -256,7 +258,7 @@ export const useAudio = create<AudioState>((set, get) => {
     };
     try {
       const info = tone.startsWith('abook:')
-        ? await api.audioNarration(get().bookId, chId, get().audioBookId || tone.slice(6))
+        ? await api.audioNarration(get().bookId, chId, tone.slice(6) || get().audioBookId)
         : await Promise.all([
           api.audioPlayInfo(chId, Number(tone)),
           api.audioTimepoints(get().bookId, chId, Number(tone)).catch(() => [] as AudioTimepoint[]),
@@ -370,6 +372,8 @@ export const useAudio = create<AudioState>((set, get) => {
       previewToken++;
       activeBookId = '';
       activeBook = null;
+      sleepPaused = false;
+      clearSleepTimer();
       stopPoll();
       el.pause();
       el.removeAttribute('src');
@@ -388,15 +392,21 @@ export const useAudio = create<AudioState>((set, get) => {
         tones: [],
         toneKey: '',
         fallbackFrom: '',
+        sleepTimer: null,
         time: { cur: 0, total: NaN },
       });
     },
 
     toggle: () => {
-      if (get().error) {
+      if (get().error || sleepPaused) {
+        sleepPaused = false;
+        clearSleepTimer();
+        useAudio.setState({ sleepTimer: null, error: '' });
         playChapter(get().chapterId, get().para, get().toneKey);
       } else if (el.paused) {
-        el.play().catch(() => {});
+        clearSleepTimer();
+        useAudio.setState({ sleepTimer: null });
+        el.play().catch(() => useAudio.setState({ playing: false, loading: false }));
       } else {
         el.pause();
       }
@@ -575,8 +585,24 @@ const clearSleepTimer = () => {
 
 const pauseAndNotify = () => {
   clearSleepTimer();
+  sleepChaptersPlayed = 0;
+  sleepStartMs = 0;
+  token++;
+  stopPoll();
+  el.onerror = null;
+  el.onloadedmetadata = null;
   el.pause();
-  useAudio.setState({ sleepTimer: null, playing: false });
+  el.removeAttribute('src');
+  el.load();
+  sleepPaused = true;
+  useAudio.setState({
+    sleepTimer: null,
+    playing: false,
+    loading: false,
+    prep: null,
+    error: '',
+    time: { cur: 0, total: NaN },
+  });
   toastOk('已按计划暂停播放');
 };
 
@@ -594,6 +620,7 @@ useAudio.subscribe((s, prev) => {
 /** 公开入口：设置页/播放栏的 Popover 调它来设定或取消定时。 */
 export const applySleepTimer = (t: { mode: 'chapters' | 'minutes'; n: number } | null) => {
   clearSleepTimer();
+  sleepPaused = false;
   useAudio.setState({ sleepTimer: t });
   if (!t) return;
   sleepChaptersPlayed = 0;

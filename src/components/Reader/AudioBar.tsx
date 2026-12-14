@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ConfigProvider, Popover, Select } from 'antd';
+import { ConfigProvider, Popover, Select, Tooltip } from 'antd';
 import {
-  CaretRightFilled, ClockCircleOutlined, CloseOutlined, LoadingOutlined, PauseOutlined,
+  CaretRightFilled, ClockCircleOutlined, LoadingOutlined, PauseOutlined,
   StepBackwardFilled, StepForwardFilled,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
@@ -25,7 +25,7 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
   const popupStyle = useMemo(() => readerPopupStyle(themeVars), [themeVars]);
   const {
     chapters, chapterId, chapterTitle, tones, toneKey, rate,
-    loading, playing, time, error, prep, toggle, step, changeTone, changeRate, close,
+    loading, playing, time, error, prep, toggle, step, changeTone, changeRate,
     sleepTimer, fallbackFrom,
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
@@ -48,8 +48,11 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
     if (!sleepTimer) return '定时';
     return sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`;
   })();
+  const sleepActive = (mode: 'chapters' | 'minutes', n: number) =>
+    sleepTimer?.mode === mode && sleepTimer.n === n;
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
+  const selectedTone = tones.find((tone) => tone.key === toneKey);
 
   const toneGroups = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
     .map(([kind, label]) => ({
@@ -79,104 +82,115 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
-      <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
-        <StepBackwardFilled />
-      </button>
-      <button className="audio-btn audio-play" title={playing ? '暂停' : '播放'} onClick={toggle} disabled={!tones.length}>
-        {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
-      </button>
-      <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
-        <StepForwardFilled />
-      </button>
+      <div className="audio-transport" role="group" aria-label="播放控制">
+        <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
+          <StepBackwardFilled />
+        </button>
+        <button className="audio-btn audio-play" title={playing ? '暂停' : '播放'} onClick={toggle} disabled={!tones.length}>
+          {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
+        </button>
+        <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
+          <StepForwardFilled />
+        </button>
+      </div>
       <div className="audio-info">
-        <div className="audio-title">{chapterTitle}</div>
+        <div className="audio-title" title={chapterTitle}>{chapterTitle}</div>
         <div className={`audio-sub${error ? ' error' : ''}`}>
           {error || (loading ? (isNaN(time.total) ? prepLabel : '缓冲中…') : `${clock(time.cur)} / ${clock(time.total)}`)}
         </div>
       </div>
-      {!!tones.length && (
+      <div className="audio-controls">
+        {!!tones.length && (
+          <div className="audio-tone-control" title={selectedTone?.title || '音色'}>
+            <Select
+              size="small"
+              variant="borderless"
+              className="audio-select audio-tone-select"
+              aria-label={`音色：${selectedTone?.title || '未选择'}`}
+              popupMatchSelectWidth={280}
+              popupClassName="reader-select-popup"
+              styles={{ popup: { root: popupStyle } }}
+              value={toneKey}
+              onChange={changeTone}
+              onOpenChange={setToneOpen}
+              options={toneGroups}
+              optionRender={(o) => (
+                <div className="audio-tone-option">
+                  <span>{o.label}</span>
+                  {toneDesc[o.value as string] && <span className="audio-tone-desc">{toneDesc[o.value as string]}</span>}
+                </div>
+              )}
+            />
+          </div>
+        )}
         <Select
           size="small"
           variant="borderless"
-          className="audio-select"
-          popupMatchSelectWidth={false}
+          className="audio-select audio-rate-select"
+          aria-label={`播放速度 ${rate} 倍`}
+          popupMatchSelectWidth={88}
           popupClassName="reader-select-popup"
           styles={{ popup: { root: popupStyle } }}
-          value={toneKey}
-          onChange={changeTone}
-          onOpenChange={setToneOpen}
-          options={toneGroups}
-          optionRender={(o) => (
-            <div className="audio-tone-option">
-              <span>{o.label}</span>
-              {toneDesc[o.value as string] && <span className="audio-tone-desc">{toneDesc[o.value as string]}</span>}
+          value={rate}
+          onChange={changeRate}
+          onOpenChange={setRateOpen}
+          options={AUDIO_RATES.map((r) => ({ value: r, label: `${r}x` }))}
+        />
+        <Popover
+          open={sleepOpen}
+          onOpenChange={setSleepOpen}
+          trigger="click"
+          placement="topRight"
+          getPopupContainer={() => document.body}
+          styles={{ body: popupStyle }}
+          content={(
+            <div className="audio-sleep">
+              <button
+                className={!sleepTimer ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer(null); setSleepOpen(false); }}
+              >
+                关闭
+              </button>
+              <button
+                className={sleepActive('chapters', 3) ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 3 }); setSleepOpen(false); }}
+              >
+                3 章后
+              </button>
+              <button
+                className={sleepActive('minutes', 30) ? ' active' : ''}
+                onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 30 }); setSleepOpen(false); }}
+              >
+                30 分钟后
+              </button>
+              <div className="audio-sleep-custom">
+                <button className={sleepActive('chapters', 1) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 }); setSleepOpen(false); }}>1 章</button>
+                <button className={sleepActive('chapters', 5) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 }); setSleepOpen(false); }}>5 章</button>
+                <button className={sleepActive('chapters', 10) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 }); setSleepOpen(false); }}>10 章</button>
+                <button className={sleepActive('chapters', 20) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 }); setSleepOpen(false); }}>20 章</button>
+              </div>
+              <div className="audio-sleep-custom">
+                <button className={sleepActive('minutes', 10) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 }); setSleepOpen(false); }}>10 分</button>
+                <button className={sleepActive('minutes', 60) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 }); setSleepOpen(false); }}>60 分</button>
+                <button className={sleepActive('minutes', 90) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 }); setSleepOpen(false); }}>90 分</button>
+                <button className={sleepActive('minutes', 120) ? ' active' : ''} onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 }); setSleepOpen(false); }}>120 分</button>
+              </div>
             </div>
           )}
-        />
-      )}
-      <Select
-        size="small"
-        variant="borderless"
-        className="audio-select"
-        popupMatchSelectWidth={false}
-        popupClassName="reader-select-popup"
-        styles={{ popup: { root: popupStyle } }}
-        value={rate}
-        onChange={changeRate}
-        onOpenChange={setRateOpen}
-        options={AUDIO_RATES.map((r) => ({ value: r, label: `${r}x` }))}
-      />
-      <button className="audio-btn" title="关闭听书" onClick={close}>
-        <CloseOutlined />
-      </button>
-      <Popover
-        open={sleepOpen}
-        onOpenChange={setSleepOpen}
-        trigger="click"
-        placement="topRight"
-        getPopupContainer={() => document.body}
-        styles={{ body: popupStyle }}
-        content={(
-          <div className="audio-sleep">
+        >
+          <Tooltip title={sleepTimer ? sleepLabel : '定时关闭'} placement="top" mouseEnterDelay={0.45}>
             <button
-              className={!sleepTimer ? ' active' : ''}
-              onClick={() => { useAudio.getState().setSleepTimer(null); setSleepOpen(false); }}
+              className={`audio-btn audio-sleep-trigger${sleepTimer ? ' active' : ''}`}
+              aria-label={sleepTimer ? `定时关闭：${sleepLabel}` : '定时关闭'}
+              title={sleepTimer ? sleepLabel : '定时关闭'}
             >
-              关闭
+              <ClockCircleOutlined />
+              {sleepTimer && <span className="audio-sleep-dot" aria-hidden />}
             </button>
-            <button
-              className={sleepTimer?.mode === 'chapters' ? ' active' : ''}
-              onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 3 }); setSleepOpen(false); }}
-            >
-              3 章后
-            </button>
-            <button
-              className={sleepTimer?.mode === 'minutes' ? ' active' : ''}
-              onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 30 }); setSleepOpen(false); }}
-            >
-              30 分钟后
-            </button>
-            <div className="audio-sleep-custom">
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 }); setSleepOpen(false); }}>1 章</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 }); setSleepOpen(false); }}>5 章</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 }); setSleepOpen(false); }}>10 章</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 }); setSleepOpen(false); }}>20 章</button>
-            </div>
-            <div className="audio-sleep-custom">
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 }); setSleepOpen(false); }}>10 分</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 }); setSleepOpen(false); }}>60 分</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 }); setSleepOpen(false); }}>90 分</button>
-              <button onClick={() => { useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 }); setSleepOpen(false); }}>120 分</button>
-            </div>
-          </div>
-        )}
-      >
-        <button className="audio-btn" title="定时关闭">
-          <ClockCircleOutlined />
-          <span className="audio-sleep-label">{sleepLabel}</span>
-        </button>
-      </Popover>
-      {loading && !error && <ProgressBar value={prepValue} />}
+          </Tooltip>
+        </Popover>
+      </div>
+      {loading && !error && <ProgressBar className="audio-load-progress" value={prepValue} />}
     </div>
   );
 
