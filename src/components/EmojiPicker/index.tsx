@@ -39,7 +39,9 @@ export const FALLBACK_EMOJIS: Record<string, string> = {
 const CACHE_TTL = 24 * 60 * 60 * 1000;
 /** 退化成内置表情时只存 10 分钟，接口恢复后能尽早换成真表情表 */
 const FALLBACK_TTL = 10 * 60 * 1000;
-const KEY_PREFIX = 'fanqie.drama.emojis.v1.';
+// v2：v1 时期数据源取错（拿到 undefined），缓存里存的是 24 个内置兜底，
+// 换键让旧缓存直接失效，否则最长要等 10 分钟才换成真表情表。
+const KEY_PREFIX = 'fanqie.drama.emojis.v2.';
 const memory = new Map<string, Record<string, string>>();
 
 /** 读表情表：内存 -> localStorage（24h）-> 接口 -> 内置兜底 */
@@ -63,7 +65,11 @@ export async function loadEmojiMap(bookId = ''): Promise<Record<string, string>>
   let emojis: Record<string, string> = {};
   try {
     const res = await api.commentEmojis();
-    const raw = res && typeof res === 'object' ? res.emojis : undefined;
+    // commentEmojis 直接回「token -> 图片地址」的映射表；老版本包过一层 { emojis }，
+    // 两种形状都认，否则拿到的是 undefined，界面永远只剩内置那 24 个。
+    const body = res && typeof res === 'object' ? res as Record<string, unknown> : undefined;
+    const nested = body && typeof body.emojis === 'object' && body.emojis ? body.emojis : undefined;
+    const raw = nested ?? body;
     if (raw && typeof raw === 'object') {
       for (const [token, url] of Object.entries(raw)) {
         if (typeof token === 'string' && typeof url === 'string' && url) emojis[token] = url;

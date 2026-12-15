@@ -31,6 +31,14 @@ const SWIPE_MIN_PX = 42;
 
 type Progress = { videoId: string; index: number; time: number };
 
+/** 计数展示：过万折算成「x.x 万」，零值不显示 */
+function countText(n: number | undefined, unit: string): string {
+  const v = Number(n) || 0;
+  if (v <= 0) return '';
+  if (v >= 10000) return `${(v / 10000).toFixed(1).replace(/\.0$/, '')} 万${unit}`;
+  return `${v} ${unit}`;
+}
+
 function readProgress(seriesId: string): Progress | null {
   try {
     const raw = JSON.parse(localStorage.getItem(PROGRESS_KEY + seriesId) || 'null');
@@ -491,8 +499,16 @@ export default function Drama() {
     else nav('/', { replace: true });
   };
 
+  // 播放量与追剧数来自详情接口（series_play_cnt / followed_cnt），
+  // 之前只取到数据没展示，界面上看不到任何统计。
   const sub = data
-    ? [data.rightText || (data.episodeCount ? '共 ' + data.episodeCount + ' 集' : ''), data.status, '第 ' + data.index + ' 集']
+    ? [
+      data.rightText || (data.episodeCount ? '共 ' + data.episodeCount + ' 集' : ''),
+      data.status,
+      '第 ' + data.index + ' 集',
+      countText(data.playCount, '次播放'),
+      countText(data.followCount, '人追剧'),
+    ]
       .filter(Boolean)
       .join(' · ')
     : '';

@@ -80,6 +80,28 @@ function arrOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/**
+ * App 接口有几个方法直接回传 JSON 文本（RawComments / VideoTimePoint / EmoticonList），
+ * 不先解成对象的话，下面所有按字段取值都会落空，界面只剩空列表。
+ */
+function parseJSONValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 列表根节点：兼容 {data:{...}} 包装、纯对象和 JSON 文本三种回包 */
+function payloadRoot(raw: unknown): Rec | null {
+  const rec = asRecord(parseJSONValue(raw));
+  if (!rec) return null;
+  return asRecord(pick(rec, 'data')) ?? rec;
+}
+
 /** 一条短剧评论/回复 -> ParaComment */
 function buildComment(root: unknown, isReply: boolean): ParaComment {
   // 列表项把本体放在 comment（回复放在 reply）下面，也可能直接就是本体
@@ -134,20 +156,25 @@ export interface DramaCommentPage {
 
 /** 评论列表分页 */
 export function parseDramaCommentPage(raw: unknown, pageSize = 100): DramaCommentPage {
-  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw);
+  // 实包：{ common_list_info: {cursor,has_more,total}, data_list: [...] }
+  const root = payloadRoot(raw) ?? {};
+  const info = asRecord(pick(root, 'common_list_info', 'comment_list_info')) ?? root;
+  const flat = parseJSONValue(raw);
   const list = arrOf(
-    pick(root, 'comment_list', 'comments', 'list', 'item_list')
-      ?? (Array.isArray(raw) ? raw : []),
+    pick(root, 'data_list', 'comment_list', 'comments', 'list', 'item_list')
+      ?? (Array.isArray(flat) ? flat : []),
   );
   const comments = list
     .map((item) => buildComment(item, false))
     .filter((c) => c.id || c.text);
-  const cursor = strOf(pick(root, 'cursor', 'next_cursor', 'pagination_cursor'));
+  const cursor = strOf(pick(info, 'cursor', 'next_cursor', 'pagination_cursor'))
+    || strOf(pick(root, 'cursor', 'next_cursor', 'pagination_cursor'));
   const total = numOf(
-    pick(root, 'total', 'total_count', 'comment_count', 'comments_count')
+    pick(info, 'total', 'total_count', 'comment_count', 'comments_count')
+      ?? pick(root, 'total', 'total_count', 'comment_count', 'comments_count')
       ?? pick(pick(root, 'pagination'), 'total'),
   );
-  const explicit = pick(root, 'has_more', 'hasMore');
+  const explicit = pick(info, 'has_more', 'hasMore') ?? pick(root, 'has_more', 'hasMore');
   const hasMore = comments.length === 0
     ? false
     : explicit === undefined
@@ -164,16 +191,19 @@ export interface DramaReplyPage {
 
 /** 楼中楼回复 */
 export function parseDramaReplyPage(raw: unknown): DramaReplyPage {
-  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw);
+  // 实包：{ comment: 父评论, reply_list: [...], comment_list_info: {cursor,has_more,total} }
+  const root = payloadRoot(raw) ?? {};
+  const info = asRecord(pick(root, 'comment_list_info')) ?? root;
+  const flat = parseJSONValue(raw);
   const list = arrOf(
     pick(root, 'reply_list', 'replies', 'list', 'item_list')
-      ?? (Array.isArray(raw) ? raw : []),
+      ?? (Array.isArray(flat) ? flat : []),
   );
   const replies = list
     .map((item) => buildComment(item, true))
     .filter((c) => c.id || c.text);
-  const cursor = strOf(pick(root, 'cursor', 'next_cursor'));
-  const explicit = pick(root, 'has_more', 'hasMore');
+  const cursor = strOf(pick(info, 'cursor', 'next_cursor')) || strOf(pick(root, 'cursor', 'next_cursor'));
+  const explicit = pick(info, 'has_more', 'hasMore') ?? pick(root, 'has_more', 'hasMore');
   const hasMore = replies.length === 0
     ? false
     : explicit === undefined
@@ -267,7 +297,7 @@ function mapOfLists(value: unknown): Record<string, string[]> {
 
 /** dramaTimePoint(bookId) 原始 data -> 归一化映射表 */
 export function parseDramaTimePoint(raw: unknown): DramaTimePointMap {
-  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw) ?? {};
+  const root = payloadRoot(raw) ?? {};
   return {
     hasTtvInfo: boolOf(pick(root, 'has_ttv_info', 'hasTtvInfo')),
     matchVideoId: strOf(pick(root, 'match_video_id', 'matchVideoId')),

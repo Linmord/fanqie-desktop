@@ -24,8 +24,17 @@ interface TimePointBody {
 
 /** 兼容 { code, data } 包装和裸对象两种形态，挑出要跳的视频 id */
 export function pickDramaVideoId(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const body = raw as TimePointBody;
+  // 后端早期把 App 原文当字符串透传，先解一层，否则 typeof 不是 object 直接判空。
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object') return null;
+  const body = value as TimePointBody;
   const data = (body.data && typeof body.data === 'object' ? body.data : body) as TimePointBody;
 
   const matched = typeof data.match_video_id === 'string' ? data.match_video_id.trim() : '';

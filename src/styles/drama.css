@@ -226,6 +226,15 @@
   animation: drama-danmaku-scroll var(--danmaku-duration, 8000ms) linear forwards;
 }
 
+/* 弹幕里的表情图：跟随字号，和文字基线对齐 */
+.drama-danmaku-emoji {
+  width: 1.4em;
+  height: 1.4em;
+  margin: 0 1px;
+  vertical-align: -0.35em;
+  object-fit: contain;
+}
+
 .drama-danmaku-layer.paused .drama-danmaku-item {
   animation-play-state: paused;
 }

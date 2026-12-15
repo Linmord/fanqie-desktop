@@ -14,7 +14,7 @@ import {
   StepForwardOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import EmojiPicker from '@/components/EmojiPicker';
+import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import * as api from '@/services/api';
 import { useAccount } from '@/stores/account';
 import type { DramaPlay } from '@/types';
@@ -212,6 +212,23 @@ function normalizeDanmaku(raw: unknown): DanmakuItem[] {
   return kept;
 }
 
+/** 弹幕正文里的 [笑哭] 这类 token 换成表情图；认不出来的原样保留 */
+function DanmakuText({ text, emojis }: { text: string; emojis: Record<string, string> }) {
+  if (!text.includes('[')) return <>{text}</>;
+  return (
+    <>
+      {text.split(/(\[[^[\]]{1,8}\])/).map((part, i) => {
+        const face = emojis[part];
+        if (!face) return part;
+        const isImage = /^(https?:)?\/\//i.test(face) || face.startsWith('/') || face.startsWith('data:');
+        return isImage
+          ? <img key={i} className="drama-danmaku-emoji" src={face} referrerPolicy="no-referrer" alt={part} title={part} />
+          : <span key={i}>{face}</span>;
+      })}
+    </>
+  );
+}
+
 function DanmakuLayer({
   videoRef,
   videoId,
@@ -219,6 +236,7 @@ function DanmakuLayer({
   loading,
   error,
   enabled,
+  emojis,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoId: string;
@@ -226,6 +244,7 @@ function DanmakuLayer({
   loading: boolean;
   error: boolean;
   enabled: boolean;
+  emojis: Record<string, string>;
 }) {
   const [active, setActive] = useState<ActiveDanmaku[]>([]);
   const [playing, setPlaying] = useState(false);
@@ -350,7 +369,7 @@ function DanmakuLayer({
           } as CSSProperties}
           onAnimationEnd={() => setActive((list) => list.filter((one) => one.key !== item.key))}
         >
-          {item.text}
+          <DanmakuText text={item.text} emojis={emojis} />
         </span>
       ))}
       {message && <span className="drama-danmaku-empty">{message}</span>}
@@ -388,6 +407,8 @@ export default function DramaControls({
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
   const [danmakuLoading, setDanmakuLoading] = useState(true);
   const [danmakuError, setDanmakuError] = useState(false);
+  // 弹幕正文里的表情码要和评论用同一份表情表，否则只显示 [笑哭] 原文
+  const [emojis, setEmojis] = useState<Record<string, string>>({});
   const [fullscreen, setFullscreen] = useState(false);
   const { user } = useAccount();
   const [commentOpen, setCommentOpen] = useState(false);
@@ -430,6 +451,16 @@ export default function DramaControls({
   useEffect(() => {
     writePlayerPrefs({ rate, volume, ratio, danmakuOn });
   }, [danmakuOn, rate, ratio, volume]);
+
+  useEffect(() => {
+    let alive = true;
+    void loadEmojiMap(data.seriesId).then((map) => {
+      if (alive) setEmojis(map);
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [data.seriesId]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -593,6 +624,7 @@ export default function DramaControls({
         loading={danmakuLoading}
         error={danmakuError}
         enabled={danmakuOn}
+        emojis={emojis}
       />
       <style>{COMMENT_CSS}</style>
       <div className={`drama-controls${volumeOpen || resOpen ? ' show' : ''}`}>
