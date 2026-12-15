@@ -8,7 +8,9 @@ import {
   MessageOutlined,
   StarFilled,
   StarOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
+import { Drawer } from 'antd';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import DramaControls from '@/components/DramaControls';
@@ -90,6 +92,20 @@ export default function Drama() {
   const [commentOpen, setCommentOpen] = useState(false);
   // 剧↔原著映射，用来出「本集原著」
   const [novelMap, setNovelMap] = useState<DramaTimePointMap | null>(null);
+  // 切剧抽屉：同一个原著下的其他改编剧，数据来自 timepoint 的 video_cover_map
+  const [switchOpen, setSwitchOpen] = useState(false);
+  // 同一原著下的其他改编剧：timepoint 的 video_cover_map 给出 series_id 与封面。
+  // 这里没有剧名接口，label 用「本剧 / 主改编 / 改编 N」区分，title 里带完整 series_id。
+  const switchOptions = (() => {
+    const cover = novelMap?.videoCover ?? {};
+    const ids = Object.keys(cover);
+    return ids.map((id, i) => ({
+      seriesId: id,
+      cover: cover[id],
+      label: id === seriesId ? '本剧' : id === novelMap?.matchVideoId ? '主改编' : `改编 ${i + 1}`,
+    }));
+  })();
+  const switchCount = switchOptions.length;
   const [novelChapters, setNovelChapters] = useState<Chapter[]>([]);
   const savedRef = useRef<Progress | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -556,6 +572,17 @@ export default function Drama() {
         <div className="drama-head-right">
           {data && (
             <>
+              <button
+                type="button"
+                className={`drama-head-action${switchOpen ? ' active' : ''}`}
+                title="切换其他改编剧"
+                aria-pressed={switchOpen}
+                onClick={() => setSwitchOpen(true)}
+              >
+                <SwapOutlined />
+                <span>{switchCount > 1 ? `切剧 ${switchCount}` : '切剧'}</span>
+              </button>
+
               {novelTarget && (
                 <button
                   type="button"
@@ -775,6 +802,42 @@ export default function Drama() {
       )}
 
       {/* 集评挂当前 vid，剧评挂 seriesId；集评/剧评由面板内 tab 切 */}
+        <Drawer
+        open={switchOpen}
+        placement="bottom"
+        height="auto"
+        closable={false}
+        onClose={() => setSwitchOpen(false)}
+        styles={{ body: { padding: '8px 0 16px' }, content: { borderRadius: '12px 12px 0 0' } }}
+      >
+        <div className="drama-switch-head">
+          <span>改编剧</span>
+          <span className="drama-switch-count">{switchCount} 部</span>
+        </div>
+        <div className="drama-switch-row">
+          {switchOptions.map((it) => (
+            <button
+              key={it.seriesId}
+              type="button"
+              className={`drama-switch-card${it.seriesId === seriesId ? ' current' : ''}`}
+              title={`${it.label} · ${it.seriesId}`}
+              onClick={() => {
+                setSwitchOpen(false);
+                if (it.seriesId !== seriesId) nav(`/drama/${it.seriesId}`);
+              }}
+            >
+              {it.cover ? (
+                <img src={it.cover} alt="" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="drama-switch-cover-empty" />
+              )}
+              <span className="drama-switch-label">{it.label}</span>
+              {it.seriesId === seriesId && <i className="drama-switch-dot" />}
+            </button>
+          ))}
+        </div>
+      </Drawer>
+
       {data && (
         <CommentDrawer
           bookId={novelBookId || seriesKey}

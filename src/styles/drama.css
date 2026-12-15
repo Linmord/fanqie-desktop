@@ -926,3 +926,68 @@
 .drama-novel-link:hover:not(:disabled) {
   color: var(--accent);
 }
+/* 切剧抽屉：同一原著下的其他改编剧 */
+.drama-switch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--reader-text);
+}
+.drama-switch-count {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.6;
+}
+.drama-switch-row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 0 16px 4px;
+  scrollbar-width: thin;
+}
+.drama-switch-card {
+  position: relative;
+  flex: 0 0 96px;
+  width: 96px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.drama-switch-card img,
+.drama-switch-cover-empty {
+  display: block;
+  width: 96px;
+  height: 128px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--reader-border);
+}
+.drama-switch-card.current img,
+.drama-switch-card.current .drama-switch-cover-empty {
+  outline: 2px solid var(--reader-accent);
+  outline-offset: -2px;
+}
+.drama-switch-label {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--reader-text);
+}
+.drama-switch-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--reader-accent);
+}
