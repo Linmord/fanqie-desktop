@@ -98,6 +98,9 @@ export default function Drama() {
   const [retryKey, setRetryKey] = useState(0);
   // 评论面板：集评 / 剧评都由面板内的 tab 切，外层只负责开关
   const [commentOpen, setCommentOpen] = useState(false);
+  // 桌面壳的全屏只改窗口，不会触发 DOM 的 fullscreenchange；播放器要自己
+  // 跟着窗口状态铺满视口，否则会出现「窗体全屏了、播放器还在原位置」。
+  const [fullscreen, setFullscreen] = useState(false);
   // 剧↔原著映射，用来出「本集原著」
   const [novelMap, setNovelMap] = useState<DramaTimePointMap | null>(null);
   // 切剧抽屉：同一个原著下的其他改编剧，数据来自 timepoint 的 video_cover_map
@@ -175,6 +178,29 @@ export default function Drama() {
     window.clearTimeout(prewarmTimerRef.current);
     prewarmGenerationRef.current += 1;
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.isFullScreen().then((on) => {
+      if (alive) setFullscreen(on);
+    });
+    return api.onFullScreenChange((on) => {
+      if (alive) setFullscreen(on);
+    });
+  }, []);
+
+  // 壳层全屏是改窗口样式，浏览器不会自己处理 Esc；不补这一下，用户只能再点按钮才能退出。
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
+      if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
+      event.preventDefault();
+      void api.setFullScreen(false).catch(() => undefined);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullscreen]);
 
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
@@ -747,7 +773,7 @@ export default function Drama() {
           <div className="drama-main">
             <div
               ref={playerRef}
-              className={`drama-player${portrait ? ' portrait' : ''}`}
+              className={`drama-player${portrait ? ' portrait' : ''}${fullscreen ? ' fullscreen' : ''}`}
               onTouchStart={onPlayerTouchStart}
               onTouchEnd={onPlayerTouchEnd}
               onClick={onPlayerClick}

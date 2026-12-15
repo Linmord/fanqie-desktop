@@ -175,18 +175,27 @@
   display: none;
 }
 
-.drama-player:fullscreen {
+.drama-player:fullscreen,
+.drama-player.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   min-height: 0;
   max-width: none;
   max-height: none;
   aspect-ratio: auto;
+  align-self: auto;
+  /* index.css 里老的 .drama-player 带 margin，全屏时必须清掉，否则顶部留 6px 黑边 */
+  margin: 0;
   border-radius: 0;
   box-shadow: none;
 }
 
-.drama-player:fullscreen video {
+.drama-player:fullscreen video,
+.drama-player.fullscreen video {
   width: 100%;
   height: 100%;
   max-height: none;
@@ -496,7 +505,8 @@
   line-height: 1.55;
 }
 
-.drama-player:fullscreen .drama-player-popover {
+.drama-player:fullscreen .drama-player-popover,
+.drama-player.fullscreen .drama-player-popover {
   z-index: 1200;
 }
 
@@ -912,18 +922,30 @@
   .drama-player.portrait {
     height: min(66dvh, 560px);
   }
+
+  /* 竖屏是 9:16 的小窗；进全屏后按显示器来，别被上面这条高度锁死 */
+  .drama-player.portrait.fullscreen {
+    width: 100vw;
+    height: 100dvh;
+    min-height: 0;
+    max-width: none;
+    aspect-ratio: auto;
+  }
 }
 
 @media (min-width: 1200px) {
-  .drama-player:fullscreen .drama-controls {
+  .drama-player:fullscreen .drama-controls,
+  .drama-player.fullscreen .drama-controls {
     padding: 48px max(22px, calc((100vw - 1680px) / 2)) 18px;
   }
 
-  .drama-player:fullscreen .drama-controls-bar {
+  .drama-player:fullscreen .drama-controls-bar,
+  .drama-player.fullscreen .drama-controls-bar {
     gap: 8px;
   }
 
-  .drama-player:fullscreen .drama-ctrl {
+  .drama-player:fullscreen .drama-ctrl,
+  .drama-player.fullscreen .drama-ctrl {
     min-width: 38px;
     height: 34px;
     font-size: 14px;
