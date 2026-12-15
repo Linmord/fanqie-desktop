@@ -110,9 +110,11 @@ export function canTurnPages(images: ComicImage[], layout?: string): boolean {
  * 几章的图在同一条流里，所以换章不再把滚动位置推回顶部：内容在上下两头增删时，
  * 靠「视口顶部那张图离容器顶多远」这个锚点把 scrollTop 补回去，看起来就没动过。
  */
-function VerticalStrip({ pages, width, index, settled, onIndex, onRetry, bodyRef, advanceRef }: {
+function VerticalStrip({ pages, width, zoom, index, settled, onIndex, onRetry, bodyRef, advanceRef }: {
   pages: ComicPageItem[];
   width: number;
+  /** 阅读缩放：铺满时按百分比收窄，定了宽度时直接乘倍数 */
+  zoom?: number;
   /** 连读条上当前是第几张（父级按章跟踪，这里只用来在裁章后重新定位） */
   index: number;
   /**
@@ -239,7 +241,14 @@ function VerticalStrip({ pages, width, index, settled, onIndex, onRetry, bodyRef
         if (bodyRef) bodyRef.current = el;
       }}
     >
-      <div className="comic-strip-inner" style={width > 0 ? { maxWidth: width } : undefined}>
+      <div
+        className="comic-strip-inner"
+        style={zoom && zoom !== 1
+          ? (width > 0
+            ? { maxWidth: Math.round(width * zoom) }
+            : { width: Math.round(zoom * 100) + '%' })
+          : (width > 0 ? { maxWidth: width } : undefined)}
+      >
         {pages.map((p, i) => (
           <div key={p.key} className="comic-page-block">
             {/* 跨章连读时标一下这是哪一话的开头，不然一路滑下去分不清换没换章 */}
@@ -363,9 +372,11 @@ function pumpPreload() {
  * 连读的图不分章：下一页就是连读条上的下一张，章与章的交界处也一样滑过去，
  * 不会在章末把整话换成下一话的第一张。
  */
-function PagedComic({ pages, width, mode, view, index, onIndex, onMore, onRetry, advanceRef, preload }: {
+function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, onRetry, advanceRef, preload }: {
   pages: ComicPageItem[];
   width: number;
+  /** 阅读缩放：图片的可用高度和自然模式限宽都乘这个倍数 */
+  zoom?: number;
   mode: ComicMode;
   /** 视野：自然 / 双页 / 三页 */
   view?: ComicViewMode;
@@ -743,6 +754,7 @@ function PagedComic({ pages, width, mode, view, index, onIndex, onMore, onRetry,
     <div
       className={'comic-paged' + (perView > 1 ? ' comic-paged-fixed comic-paged-n' + perView : '')}
       ref={boxRef}
+      style={zoom && zoom !== 1 ? ({ '--comic-zoom': zoom } as unknown as React.CSSProperties) : undefined}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
@@ -770,7 +782,7 @@ function PagedComic({ pages, width, mode, view, index, onIndex, onMore, onRetry,
                   onRetry={onRetry}
                   // 自然模式限宽用 maxWidth；固定视野的宽度由容器等分算出来，
                   // 再叠一层 maxWidth 会把整屏撑不满、页面之间露出空隙
-                  width={perView > 1 ? undefined : width}
+                  width={perView > 1 ? undefined : (width > 0 && zoom && zoom !== 1 ? Math.round(width * zoom) : width)}
                   onReady={measure}
                   // 轨道上这几格都先下回来，手指一甩就走，不用等它现下
                   eager
@@ -790,12 +802,14 @@ function PagedComic({ pages, width, mode, view, index, onIndex, onMore, onRetry,
  * pages 是「跨章连读条」——外面把已就绪的几章按顺序拼好传进来，
  * 这里只管把一条连续的内容画出来，翻到章末就自然滑进下一话，不再整章重开。
  */
-const ComicView = memo(function ComicView({ pages, mode, view, width, index, settled, onIndex, onMore, onRetry, bodyRef, advanceRef, preload }: {
+const ComicView = memo(function ComicView({ pages, mode, view, width, zoom, index, settled, onIndex, onMore, onRetry, bodyRef, advanceRef, preload }: {
   pages: ComicPageItem[];
   mode: ComicMode;
   /** 左右排版的视野：自然 / 双页 / 三页（上下模式忽略） */
   view?: ComicViewMode;
   width: number;
+  /** 阅读缩放（Ctrl+滚轮 / ± / 0），漫画跟正文一起缩 */
+  zoom?: number;
   index: number;
   /** index 是否真的落在条上（跳章时目标话还在下载就不算，上下模式靠它决定要不要滚） */
   settled?: boolean;
@@ -815,6 +829,7 @@ const ComicView = memo(function ComicView({ pages, mode, view, width, index, set
       <VerticalStrip
         pages={pages}
         width={width}
+        zoom={zoom}
         index={index}
         settled={!!settled}
         onIndex={onIndex}
@@ -828,6 +843,7 @@ const ComicView = memo(function ComicView({ pages, mode, view, width, index, set
     <PagedComic
       pages={pages}
       width={width}
+      zoom={zoom}
       mode={mode}
       view={view}
       index={index}

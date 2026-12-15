@@ -48,7 +48,7 @@ const Ctx = createContext<{
   onReply: (root: ParaComment, target: ParaComment) => void;
   /** [偷笑] 这类表情代码对应的图片 */
   emojis: Record<string, string>;
-  /** 短剧接口没有点赞/发回复入口，界面上把这两个动作收起来 */
+  /** 短剧接口没有点赞入口，界面上把点赞收起来；回复走 dramaReplyAdd */
   canDigg: boolean;
   canReply: boolean;
   loadReplies: (comment: ParaComment, cursor: string) => Promise<{
@@ -73,15 +73,25 @@ function emojiIsImage(value: string) {
 /** 把正文里认识的表情代码换成图片，不认识的原样保留 */
 function CommentText({ text }: { text: string }) {
   const { emojis } = useContext(Ctx);
+  const [expanded, setExpanded] = useState(false);
+  // 只在明显偏长时才折叠，短评论保持原样（多一行「展开」反而碍眼）
+  const clampable = text.length > 160 || text.split('\n').length > 8;
   return (
     <>
-      {text.split(/(\[[^[\]]{1,8}\])/).map((part, i) => {
-        const face = emojis[part];
-        if (!face) return part;
-        return emojiIsImage(face)
-          ? <img key={i} className="cmt-emoji" src={face} referrerPolicy="no-referrer" alt={part} title={part} />
-          : <span key={i} className="cmt-emoji-text" title={part}>{face}</span>;
-      })}
+      <span className={`cmt-text-body${clampable && !expanded ? ' clamped' : ''}`}>
+        {text.split(/(\[[^[\]]{1,8}\])/).map((part, i) => {
+          const face = emojis[part];
+          if (!face) return part;
+          return emojiIsImage(face)
+            ? <img key={i} className="cmt-emoji" src={face} referrerPolicy="no-referrer" alt={part} title={part} />
+            : <span key={i} className="cmt-emoji-text" title={part}>{face}</span>;
+        })}
+      </span>
+      {clampable && (
+        <button type="button" className="cmt-expand" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? '收起' : '展开'}
+        </button>
+      )}
     </>
   );
 }
@@ -335,6 +345,33 @@ function Composer({
     setSending(true);
     try {
       if (isDrama) {
+        // 短剧回复：group_id 用评论所在的组（集评=vid、剧评=series_id），
+        // book_id 由服务端补成 series_id
+        if (replyTo) {
+          const groupId = kind === 'series' ? (seriesId || itemId) : itemId;
+          const res = await api.dramaReplyAdd(
+            groupId,
+            replyTo.root.id,
+            replyTo.target.userId,
+            replyTo.target.isReply ? replyTo.target.id : '',
+            content,
+          );
+          const parsed = parseSentComment(res);
+          const base = parsed ?? EMPTY_COMMENT;
+          onSent({
+            ...base,
+            id: base.id || `${Date.now()}`,
+            text: base.text || content,
+            time: base.time || Math.floor(Date.now() / 1000),
+            userName: base.userName && base.userName !== '番茄用户' ? base.userName : user.name,
+            avatar: base.avatar || user.avatar,
+            isReply: true,
+            replyTo: base.replyTo || replyTo.target.userName,
+          }, replyTo);
+          setText('');
+          toastOk('回复已发布');
+          return;
+        }
         const res = await api.dramaCommentAdd(itemId, kind, seriesId, content, kind === 'series' ? score : 0);
         const parsed = parseSentComment(res);
         const base = parsed ?? EMPTY_COMMENT;
@@ -559,7 +596,8 @@ export default function CommentDrawer({
     onReply,
     emojis,
     canDigg: !isDrama,
-    canReply: !isDrama,
+    // 短剧回复走 dramaReplyAdd（commit_source=13），跟段评一样能回
+    canReply: true,
     loadReplies,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [bookId, isDrama, emojis, loadReplies]);

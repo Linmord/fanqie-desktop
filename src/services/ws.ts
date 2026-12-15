@@ -36,6 +36,23 @@ interface Boot {
   base?: string;
 }
 
+/** 桌面壳注入的真全屏桥；浏览器里没有，返回 null */
+function shellBridge(): { fullscreen(on: boolean): Promise<boolean>; isFullscreen(): Promise<boolean> } | null {
+  const shell = (window as unknown as {
+    __FANQIE_SHELL__?: {
+      fullscreen?: (on: boolean) => Promise<boolean>;
+      isFullscreen?: () => Promise<boolean>;
+    };
+  }).__FANQIE_SHELL__;
+  if (!shell || typeof shell.fullscreen !== 'function' || typeof shell.isFullscreen !== 'function') {
+    return null;
+  }
+  return {
+    fullscreen: (on: boolean) => Promise.resolve(shell.fullscreen!(on)),
+    isFullscreen: () => Promise.resolve(shell.isFullscreen!()),
+  };
+}
+
 const boot: Boot = (window as unknown as { __FANQIE_WS__?: Boot }).__FANQIE_WS__ ?? {};
 const TOKEN_KEY = 'fanqie.ws.token';
 const BASE_KEY = 'fanqie.ws.base';
@@ -246,10 +263,15 @@ export const ws: NativeAPI = {
   dramaReplyFeed: (commentId, groupId, count = 20, cursor = '') =>
     call<unknown>('dramaReplyFeed', { commentId, groupId, count, cursor }),
   dramaTimePoint: (bookId) => call<unknown>('dramaTimePoint', { bookId }),
+  dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
   dramaCommentAdd: (targetId, kind, seriesId, text, score = 0) =>
     call<unknown>('dramaCommentAdd', { targetId, kind, seriesId, text, score }),
+  dramaDanmakuAdd: (videoId, seriesId, text, offset = 0) =>
+    call<unknown>('dramaDanmakuAdd', { videoId, seriesId, text, offset }),
+  dramaReplyAdd: (groupId, rootId, toUserId, toReplyId, text) =>
+    call<unknown>('dramaReplyAdd', { groupId, rootId, toUserId, toReplyId, text }),
 
   getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
   addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),
@@ -308,14 +330,52 @@ export const ws: NativeAPI = {
   // 网页里没有全局快捷键，界面会据此把老板键显示成不可用
   bossKeyRegistered: () => Promise.resolve(false),
 
-  // 浏览器自带的网页全屏，和桌面端的窗口全屏效果一致
-  isFullScreen: () => Promise.resolve(!!document.fullscreenElement),
-  toggleFullScreen: () =>
-    document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
+  // 桌面壳会把窗口本身切进系统级全屏（去边框铺满显示器），网页全屏只能铺满窗体，
+  // 所以优先走壳注入的桥；浏览器里没有桥时退回 document.requestFullscreen。
+  isFullScreen: async () => {
+    const bridge = shellBridge();
+    if (bridge) {
+      try {
+        return !!(await bridge.isFullscreen());
+      } catch {
+        /* 桥出错就当没全屏 */
+      }
+    }
+    return !!document.fullscreenElement;
+  },
+  toggleFullScreen: async () => {
+    const bridge = shellBridge();
+    if (bridge) {
+      const on = await ws.isFullScreen();
+      await bridge.fullscreen(!on);
+      return;
+    }
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  },
+  // 指定方向而不是切换：播放器要同时管「元素全屏」和「窗口全屏」，
+  // 各自 toggle 很容易一半成功一半失败，最后状态对不上。
+  setFullScreen: async (on: boolean) => {
+    const bridge = shellBridge();
+    if (bridge) {
+      await bridge.fullscreen(on);
+      return;
+    }
+    if (on) {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    }
+  },
   onFullScreenChange: (cb) => {
     const listener = () => cb(!!document.fullscreenElement);
+    const shellListener = (event: Event) => cb(!!(event as CustomEvent).detail);
     document.addEventListener('fullscreenchange', listener);
-    return () => document.removeEventListener('fullscreenchange', listener);
+    window.addEventListener('fanqie:fullscreen', shellListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', listener);
+      window.removeEventListener('fanqie:fullscreen', shellListener);
+    };
   },
 };
 

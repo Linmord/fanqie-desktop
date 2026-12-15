@@ -118,6 +118,14 @@ export default function Drama() {
   const savedRef = useRef<Progress | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * 换集时要不要把画中画接着开起来。
+   *
+   * 以前 <video> 挂了 key={videoId}，换集等于整颗元素重建，画中画窗口必然被关掉。
+   * 现在元素复用、只换 src，但浏览器换源时也可能把画中画收掉，所以再记一下
+   * 「换集前是不是在画中画里」，新片源能播了自动接回去。
+   */
+  const pipWanted = useRef(false);
   const activeEpRef = useRef<HTMLButtonElement | null>(null);
   const lastSave = useRef(0);
   const gestureLock = useRef(0);
@@ -246,6 +254,8 @@ export default function Drama() {
     (videoId: string) => {
       setSwitching(true);
       setError('');
+      // 记下换集前是否在画中画里，新片源 canplay 后自动接回去
+      if (document.pictureInPictureElement) pipWanted.current = true;
       void (async () => {
         try {
           // 本地已有成品时直接换源，断网也能切集，不必再问网关要播放地址。
@@ -288,6 +298,22 @@ export default function Drama() {
     if (saved.time > 3 && total > 0 && saved.time < total - 3) v.currentTime = saved.time;
   };
 
+  /**
+   * 换集前在画中画里的话，新片源能播了就把小窗接回来。
+   *
+   * 只接一次：requestPictureInPicture 必须在用户手势里首次触发，
+   * 但已经处于画中画授权的页面里再调用一般能成；失败就静默放弃，
+   * 用户自己点画中画按钮即可，不要弹错。
+   */
+  const resumePip = () => {
+    const v = videoRef.current;
+    if (!v || !pipWanted.current || document.pictureInPictureElement) return;
+    pipWanted.current = false;
+    const anyVideo = v as HTMLVideoElement & { requestPictureInPicture?: () => Promise<unknown> };
+    if (typeof anyVideo.requestPictureInPicture !== 'function') return;
+    anyVideo.requestPictureInPicture().catch(() => undefined);
+  };
+
   // 进度每 3 秒落一次盘，别给 localStorage 添麻烦
   const onTimeUpdate = () => {
     const v = videoRef.current;
@@ -315,6 +341,19 @@ export default function Drama() {
     setPreparing(true);
     setVideoError('');
   }, [currentVideoId]);
+
+  // <video> 不再按 videoId 重建（那样画中画必被关掉），只换 src。
+  // 但换 src 不会自动重播，这里显式 load + play，保持「换集就接着放」。
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !currentVideoId) return;
+    try {
+      v.load();
+      void v.play().catch(() => undefined);
+    } catch {
+      /* 自动播放被拦时用户点一下播放键即可 */
+    }
+  }, [currentVideoId, useBackup]);
 
   const nextEpisode = data ? data.episodes.find((e) => e.index === data.index + 1) : undefined;
 
@@ -396,6 +435,48 @@ export default function Drama() {
     if (now - gestureLock.current < GESTURE_LOCK_MS) return;
     gestureLock.current = now;
     switchEpisodeByStep(dy > 0 ? -1 : 1);
+  };
+
+  // 单击暂停 / 双击全屏。
+  //
+  // 不用「延时判断单击还是双击」那一套：延时会让单击有 200ms 的迟滞手感，
+  // 而且定时器和第二次点击的时序很难保证。改成 click 立刻生效、dblclick 再把
+  // 那一下撤销掉——双击的第一下切了播放状态，dblclick 里切回去，净效果不变。
+  // MouseEvent.detail 是点击次数，第二下（detail=2）直接忽略，不重复切。
+  const pausedBeforeClick = useRef<boolean | null>(null);
+  const onPlayerClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.detail > 1) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, button, input, .ant-slider')) {
+      return;
+    }
+    // 拖拽选字、双击选词也会走到这里，用选区挡一下
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim()) return;
+
+    const video = videoRef.current;
+    if (!video) return;
+    // 记下这一下之前的播放状态：万一接着来了第二下（双击），要还原成点之前的样子，
+    // 而不是再 toggle 一次——toggle 两次回到原点靠的是状态没被外部改动，不可靠。
+    pausedBeforeClick.current = video.paused;
+    if (video.paused) void video.play().catch(() => undefined);
+    else video.pause();
+  };
+
+  const onPlayerDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, button, input, .ant-slider')) {
+      return;
+    }
+    event.preventDefault();
+    // 把单击那一下切掉的播放状态还原到点之前
+    const video = videoRef.current;
+    const before = pausedBeforeClick.current;
+    if (video && before !== null) {
+      if (before && !video.paused) video.pause();
+      else if (!before && video.paused) void video.play().catch(() => undefined);
+    }
+    void api.isFullScreen().then((on) => api.setFullScreen(!on)).catch(() => undefined);
   };
 
   const toggleFavorite = async () => {
@@ -558,9 +639,11 @@ export default function Drama() {
       // 匿名请求 has_ttv_info 恒为 false，只有 match_video_id / 封面表：跳到该书第 1 章
       ? `/reader/${novelBookId}`
       : '';
-  const novelLabel = novelEntry && novelChapterNo > 0
-    ? `本集原著 · 第 ${novelChapterNo} 章`
-    : '本集原著';
+  // 只有拿到逐集映射（VideoToNovelMap）才敢写「本集」；匿名请求这个表恒为空，
+  // 那时只能落到书的第一章，写「本集原著」就是骗人。
+  const novelLabel = novelEntry
+    ? (novelChapterNo > 0 ? `本集原著 · 第 ${novelChapterNo} 章` : '本集原著')
+    : '查看原著';
 
   const downloadOverall = downloadProgress
     ? Math.min(100, Math.round(
@@ -667,9 +750,10 @@ export default function Drama() {
               className={`drama-player${portrait ? ' portrait' : ''}`}
               onTouchStart={onPlayerTouchStart}
               onTouchEnd={onPlayerTouchEnd}
+              onClick={onPlayerClick}
+              onDoubleClick={onPlayerDoubleClick}
             >
               <video
-                key={data.videoId}
                 ref={videoRef}
                 src={useBackup && data.backupUrl ? data.backupUrl : data.playUrl}
                 controls={false}
@@ -682,6 +766,7 @@ export default function Drama() {
                 onCanPlay={() => {
                   setPreparing(false);
                   schedulePrewarm();
+                  resumePip();
                 }}
                 onTimeUpdate={onTimeUpdate}
                 onEnded={onEnded}

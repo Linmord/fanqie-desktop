@@ -665,9 +665,8 @@ body {
 }
 
 .reader-fab.drama {
-  background: #7c5cff;
-  border-color: #7c5cff;
-  color: #fff;
+  /* 跟「听」同一套圆钮：一样的 44px、一样的边和字，只把字色挑成主题色区分 */
+  color: var(--reader-accent, var(--accent));
 }
 
 .reader-container.listening .reader-fab-group {
@@ -2090,6 +2089,19 @@ body {
   padding: 16px 20px;
 }
 
+/* 抽屉可能被拉宽，正文保持 620px 的阅读宽度并居中，别让一行横穿整屏 */
+.comment-drawer .ant-drawer-body > * {
+  max-width: 620px;
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.comment-drawer .ant-drawer-footer > * {
+  max-width: 620px;
+  margin-right: auto;
+  margin-left: auto;
+}
+
 .cmt-quote {
   margin: 0 0 16px;
   padding: 8px 12px;
@@ -2178,6 +2190,31 @@ body {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 正文包一层 span，折叠加在它身上：.cmt-text 自身还带 pre-wrap，
+   直接对它做 line-clamp 会把换行吃掉 */
+.cmt-text-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 长评论默认折 8 行，想看全文点「展开」；不额外请求数据 */
+.cmt-text-body.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  overflow: hidden;
+}
+
+.cmt-expand {
+  margin-top: 2px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
 }
 
 .cmt-images {
@@ -3144,7 +3181,8 @@ body {
 }
 
 .comic-paged .comic-img {
-  max-height: calc(100vh - 170px);
+  /* 阅读缩放：左右模式本来就顶到视口高度，再放大只会被裁掉，所以只缩不放 */
+  max-height: calc((100vh - 170px) * min(var(--comic-zoom, 1), 1));
   max-width: 100%;
   width: auto;
   height: auto;
@@ -3172,7 +3210,7 @@ body {
 
 .comic-paged-fixed .comic-slide .comic-img {
   max-width: 100%;
-  max-height: calc(100vh - 190px);
+  max-height: calc((100vh - 190px) * min(var(--comic-zoom, 1), 1));
   width: auto;
   height: auto;
   object-fit: contain;
@@ -4290,16 +4328,32 @@ body {
 
 .emoji-picker {
   display: grid;
-  grid-template-columns: repeat(8, 28px);
+  /* 播放器里贴着右边缘弹出，10 列会顶出窗口；8 列 284px 窄窗也放得下 */
+  grid-template-columns: repeat(8, 32px);
   gap: 4px;
+  /* 220 个表情铺满整屏会把输入框顶出可视区，限高后自己滚 */
+  max-height: min(46vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--reader-border, var(--border)) transparent;
+}
+
+.emoji-picker::-webkit-scrollbar {
+  width: 6px;
+}
+
+.emoji-picker::-webkit-scrollbar-thumb {
+  background: var(--reader-border, var(--border));
+  border-radius: 3px;
 }
 
 .emoji-picker-cell {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   font-size: 18px;
   line-height: 1;
@@ -4315,13 +4369,13 @@ body {
 }
 
 .emoji-picker-cell img {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   object-fit: contain;
 }
 
 .emoji-picker-pop .ant-popover-inner {
-  padding: 8px;
+  padding: 8px 6px 8px 8px;
   background: var(--reader-bg, var(--bg-primary));
   border: 1px solid var(--reader-border, var(--border));
 }

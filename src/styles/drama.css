@@ -148,6 +148,33 @@
   max-height: none;
 }
 
+/* 竖屏时播放器只有三百来像素宽，一排十一颗按钮放不下，
+   之前直接溢出，竖屏/全屏两个按钮被挤出可视区，点了竖屏就切不回来。
+   这里让控制条换行，并让出时间文本占的位置。 */
+.drama-player.portrait .drama-controls {
+  padding: 22px 8px 8px;
+}
+
+.drama-player.portrait .drama-controls-bar {
+  flex-wrap: wrap;
+  gap: 4px 2px;
+}
+
+.drama-player.portrait .drama-ctrl {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 5px;
+}
+
+.drama-player.portrait .drama-ctrl-text {
+  min-width: 38px;
+}
+
+.drama-player.portrait .drama-ctrl-time,
+.drama-player.portrait .drama-ctrl-spacer {
+  display: none;
+}
+
 .drama-player:fullscreen {
   width: 100vw;
   height: 100vh;
@@ -228,10 +255,11 @@
 
 /* 弹幕里的表情图：跟随字号，和文字基线对齐 */
 .drama-danmaku-emoji {
-  width: 1.4em;
-  height: 1.4em;
+  /* 高度贴着文字行高（默认字号下约 18px），不和文字一起被拉伸 */
+  width: auto;
+  height: 1.28em;
   margin: 0 1px;
-  vertical-align: -0.35em;
+  vertical-align: middle;
   object-fit: contain;
 }
 
@@ -241,16 +269,30 @@
 
 .drama-danmaku-empty {
   position: absolute;
-  top: 14px;
+  /* 靠下居中：抬到控制条上方，既不压字幕也不会被底部渐变盖住 */
+  bottom: 58px;
   left: 50%;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.45);
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 12px;
-  line-height: 1.5;
+  background: rgba(0, 0, 0, 0.32);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+  line-height: 1.45;
   white-space: nowrap;
   transform: translateX(-50%);
+  pointer-events: none;
+  animation: drama-hint-fade var(--hint-ttl, 2500ms) ease forwards;
+}
+
+/* 提示到点自己淡出，不留下永久浮层 */
+@keyframes drama-hint-fade {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 @keyframes drama-danmaku-scroll {

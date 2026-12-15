@@ -1432,6 +1432,7 @@ export default function Reader() {
             mode={comicMode}
             view={settings.comicView}
             width={comicWidth}
+            zoom={zoom}
             index={comicIndex}
             settled={comicSettled}
             onIndex={comicOnIndex}
@@ -1602,8 +1603,9 @@ export default function Reader() {
         {/* ?para= 定位后的一次性高亮 */}
         <style>{PARA_FLASH_CSS}</style>
 
-        {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现） */}
-        {!isComic && bookId && (
+        {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现）
+            跟底栏一起收：菜单收起时这两个圆钮也一起消失，不再浮在正文上 */}
+        {!isComic && bookId && showChrome && (
           <div className="reader-fab-group">
             <button
               className={`reader-fab listen${listening ? ' active' : ''}`}

@@ -103,6 +103,8 @@ interface NativeAPI {
   bossKeyRegistered(): Promise<boolean>;
   isFullScreen(): Promise<boolean>;
   toggleFullScreen(): Promise<void>;
+  /** 直接指定全屏状态：桌面壳走系统级全屏，浏览器退回网页全屏 */
+  setFullScreen?(on: boolean): Promise<void>;
   /** 返回取消监听的函数 */
   onFullScreenChange(cb: (fullScreen: boolean) => void): () => void;
 
@@ -142,6 +144,8 @@ interface NativeAPI {
   ): Promise<unknown>;
   /** 剧集与原著章节的对应关系 */
   dramaTimePoint?(bookId: string): Promise<unknown>;
+  /** 轻量探活：这部剧还有没有可播放的分集（下架的剧会返回 playable=false） */
+  dramaProbe?(seriesId: string): Promise<unknown>;
   /** App 侧表情包 */
   dramaEmoticon?(bookId?: string): Promise<{ emojis: Record<string, string> }>;
   /** 发短剧评论：kind='series' 剧评（score 10 分制）/ 'ep' 集评 */
@@ -151,6 +155,22 @@ interface NativeAPI {
     seriesId: string,
     text: string,
     score?: number,
+    watchSeconds?: number,
+  ): Promise<unknown>;
+  /** 发短剧弹幕：offset 是当前播放位置（毫秒） */
+  dramaDanmakuAdd?(
+    videoId: string,
+    seriesId: string,
+    text: string,
+    offset?: number,
+  ): Promise<unknown>;
+  /** 回复短剧评论；groupId 是评论所在的组（集评=vid、剧评=series_id），必填 */
+  dramaReplyAdd?(
+    groupId: string,
+    rootId: string,
+    toUserId: string,
+    toReplyId: string,
+    text: string,
   ): Promise<unknown>;
 }
 

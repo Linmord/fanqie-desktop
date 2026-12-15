@@ -21,7 +21,12 @@ import type { DramaPlay } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
-const RATIOS = ['contain', 'cover'] as const;
+const RATIOS = ['contain', 'cover', 'fill'] as const;
+const RATIO_LABEL: Record<(typeof RATIOS)[number], string> = {
+  contain: '完整显示',
+  cover: '裁切铺满',
+  fill: '拉伸铺满',
+};
 const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
 const DANMAKU_TRAVEL_MS = 8000;
 const DANMAKU_LANES = 6;
@@ -106,7 +111,9 @@ function readPlayerPrefs(): PlayerPrefs {
     return {
       rate,
       volume,
-      ratio: raw?.ratio === 'cover' ? 'cover' : 'contain',
+      ratio: RATIOS.includes(raw?.ratio as (typeof RATIOS)[number])
+        ? (raw?.ratio as (typeof RATIOS)[number])
+        : 'contain',
       danmakuOn: raw?.danmakuOn !== false,
     };
   } catch {
@@ -237,6 +244,7 @@ function DanmakuLayer({
   error,
   enabled,
   emojis,
+  self,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   videoId: string;
@@ -245,13 +253,40 @@ function DanmakuLayer({
   error: boolean;
   enabled: boolean;
   emojis: Record<string, string>;
+  /** 自己刚发的一条：不等下一次拉取，立刻上屏 */
+  self: { key: number; text: string } | null;
 }) {
   const [active, setActive] = useState<ActiveDanmaku[]>([]);
   const [playing, setPlaying] = useState(false);
+  // 顶部提示只短暂出现：空列表每集只提一次，加载/失败各自 3 秒后退场
+  const [hint, setHint] = useState('');
+  const emptyHintShown = useRef(false);
   const lastTime = useRef(0);
   const lane = useRef(0);
   const seq = useRef(0);
   const recentText = useRef(new Map<string, number>());
+
+  // 换集后允许再提示一次「暂无弹幕」
+  useEffect(() => {
+    emptyHintShown.current = false;
+    setHint('');
+  }, [videoId]);
+
+  // 自己发的弹幕直接塞进当前这一屏，不参与「按时间轴扫描」那套
+  useEffect(() => {
+    if (!self || !enabled) return;
+    setActive((list) => [
+      ...list,
+      {
+        id: `self-${self.key}`,
+        time: videoRef.current?.currentTime ?? 0,
+        text: self.text,
+        color: '#fff',
+        key: `self-${self.key}-${seq.current++}`,
+        lane: lane.current++ % DANMAKU_LANES,
+      },
+    ]);
+  }, [self, enabled, videoRef]);
 
   useEffect(() => {
     if (!enabled) {
@@ -353,8 +388,32 @@ function DanmakuLayer({
     };
   }, [enabled, items, videoId, videoRef]);
 
+  const message = loading
+    ? '弹幕加载中…'
+    : error
+      ? '弹幕加载失败'
+      : items.length === 0
+        ? '暂无弹幕'
+        : '';
+
+  useEffect(() => {
+    if (!enabled || !message) {
+      setHint('');
+      return;
+    }
+    // 空列表是最吵的那条：一集只出现一次，之后不再打扰
+    const once = message === '暂无弹幕';
+    if (once) {
+      if (emptyHintShown.current) return;
+      emptyHintShown.current = true;
+    }
+    setHint(message);
+    const timer = window.setTimeout(() => setHint(''), once ? 2500 : 3000);
+    return () => window.clearTimeout(timer);
+  }, [enabled, message, videoId]);
+
   if (!enabled) return null;
-  const message = loading ? '弹幕加载中…' : error ? '弹幕加载失败' : items.length === 0 ? '暂无弹幕' : '';
+  const hintTTL = message === '暂无弹幕' ? '2500ms' : '3000ms';
 
   return (
     <div className={`drama-danmaku-layer${playing ? '' : ' paused'}`} aria-hidden>
@@ -372,7 +431,11 @@ function DanmakuLayer({
           <DanmakuText text={item.text} emojis={emojis} />
         </span>
       ))}
-      {message && <span className="drama-danmaku-empty">{message}</span>}
+      {hint && (
+        <span className="drama-danmaku-empty" style={{ '--hint-ttl': hintTTL } as CSSProperties}>
+          {hint}
+        </span>
+      )}
     </div>
   );
 }
@@ -402,6 +465,7 @@ export default function DramaControls({
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
   const [ratio, setRatio] = useState<(typeof RATIOS)[number]>(initialPrefs.ratio);
+  const [ratioOpen, setRatioOpen] = useState(false);
   const [resOpen, setResOpen] = useState(false);
   const [danmakuOn, setDanmakuOn] = useState(initialPrefs.danmakuOn);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
@@ -414,6 +478,8 @@ export default function DramaControls({
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [commentSending, setCommentSending] = useState(false);
+  // 自己刚发的弹幕：加一版 key 触发 DanmakuLayer 立刻上屏
+  const [selfDanmaku, setSelfDanmaku] = useState<{ key: number; text: string } | null>(null);
   const commentRow = useRef<HTMLDivElement | null>(null);
   const commentInput = useRef<HTMLInputElement | null>(null);
   const commentBlurTimer = useRef(0);
@@ -427,6 +493,7 @@ export default function DramaControls({
     setPlaying(false);
     setCur(0);
     setTotal(0);
+    setSelfDanmaku(null);
   }, [data.videoId]);
 
   useEffect(() => {
@@ -494,9 +561,9 @@ export default function DramaControls({
   }, [videoRef, data.videoId]);
 
   useEffect(() => {
-    const onChange = () => setFullscreen(!!document.fullscreenElement);
-    document.addEventListener('fullscreenchange', onChange);
-    return () => document.removeEventListener('fullscreenchange', onChange);
+    // 桌面壳走的是系统级全屏，不触发 fullscreenchange；统一订阅 api 的两种来源
+    void api.isFullScreen().then(setFullscreen);
+    return api.onFullScreenChange(setFullscreen);
   }, []);
 
   // 弹幕接口按当前集拉取，归一化后驱动覆盖层。
@@ -554,7 +621,10 @@ export default function DramaControls({
     if (!text || commentSending) return;
     setCommentSending(true);
     try {
-      await api.dramaCommentAdd(data.videoId, 'ep', data.seriesId, text, 0);
+      const offset = Math.max(0, Math.round((videoRef.current?.currentTime || 0) * 1000));
+      await api.dramaDanmakuAdd(data.videoId, data.seriesId, text, offset);
+      // 不等下一次拉取：交给 DanmakuLayer 直接上屏
+      setSelfDanmaku({ key: Date.now(), text });
       setCommentText('');
       setCommentOpen(false);
       toastOk('弹幕已发送');
@@ -571,10 +641,10 @@ export default function DramaControls({
     el.currentTime = Math.min(el.duration || 0, Math.max(0, sec));
   };
 
-  const cycleRatio = () => {
-    const next = ratio === 'contain' ? 'cover' : 'contain';
+  const applyRatio = (next: (typeof RATIOS)[number]) => {
     setRatio(next);
     if (videoRef.current) videoRef.current.style.objectFit = next;
+    setRatioOpen(false);
   };
 
   const setVolumeValue = (percent: number) => {
@@ -604,16 +674,17 @@ export default function DramaControls({
   const prevEpisode = data.episodes.find((e) => e.index === data.index - 1);
   const nextEpisode = data.episodes.find((e) => e.index === data.index + 1);
 
-  const toggleFullscreen = async () => {
-    const el = videoRef.current;
-    if (!el) return;
+  // 全屏走 api.setFullScreen：桌面壳会同时把窗口切进系统级全屏（去边框铺满显示器），
+  // 只调元素 requestFullscreen 的话窗口边框还在，看起来就只是「占满窗体」。
+  const applyFullscreen = async (on: boolean) => {
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await (el.parentElement || el).requestFullscreen();
+      await api.setFullScreen(on);
     } catch {
-      /* 浏览器或外壳不允许全屏时保持当前状态 */
+      /* 外壳或浏览器不允许全屏时保持当前状态 */
     }
   };
+
+  const toggleFullscreen = () => applyFullscreen(!fullscreen);
 
   return (
     <>
@@ -625,6 +696,7 @@ export default function DramaControls({
         error={danmakuError}
         enabled={danmakuOn}
         emojis={emojis}
+        self={selfDanmaku}
       />
       <style>{COMMENT_CSS}</style>
       <div className={`drama-controls${volumeOpen || resOpen ? ' show' : ''}`}>
@@ -654,7 +726,12 @@ export default function DramaControls({
               }}
               onBlur={handleCommentBlur}
             />
-            <EmojiPicker bookId={data.seriesId} size={16} onPick={appendEmoji} />
+            <EmojiPicker
+              bookId={data.seriesId}
+              size={16}
+              onPick={appendEmoji}
+              getPopupContainer={getPlayerPopupContainer}
+            />
             <button
               type="button"
               className="drama-comment-send"
@@ -721,14 +798,37 @@ export default function DramaControls({
               {rate}x
             </button>
           </Popover>
-          <button
-            className="drama-ctrl"
-            title={`画面比例 ${ratio === 'contain' ? '填满' : '裁切'}`}
-            aria-label="画面比例"
-            onClick={cycleRatio}
+          <Popover
+            title="画面比例"
+            trigger="click"
+            placement="top"
+            rootClassName="drama-player-popover"
+            getPopupContainer={getPlayerPopupContainer}
+            open={ratioOpen}
+            onOpenChange={setRatioOpen}
+            content={(
+              <div className="drama-res-pop">
+                {RATIOS.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={value === ratio ? 'active' : ''}
+                    onClick={() => applyRatio(value)}
+                  >
+                    <span>{RATIO_LABEL[value]}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           >
-            <SwapOutlined />
-          </button>
+            <button
+              className={`drama-ctrl${ratio !== 'contain' ? ' active' : ''}`}
+              title={`画面比例：${RATIO_LABEL[ratio]}`}
+              aria-label="画面比例"
+            >
+              <SwapOutlined />
+            </button>
+          </Popover>
           <Popover
             title="分辨率"
             trigger="click"

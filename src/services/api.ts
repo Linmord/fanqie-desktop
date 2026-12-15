@@ -48,8 +48,11 @@ const fallback: NativeAPI = {
   dramaCommentFeed: () => Promise.resolve({}),
   dramaReplyFeed: () => Promise.resolve({}),
   dramaTimePoint: () => Promise.resolve({}),
+  dramaProbe: () => Promise.resolve({ playable: false }),
   dramaEmoticon: () => Promise.resolve({ emojis: {} }),
   dramaCommentAdd: () => Promise.reject(new Error('请在桌面客户端中发表短剧评论')),
+  dramaDanmakuAdd: () => Promise.reject(new Error('请在桌面客户端中发送弹幕')),
+  dramaReplyAdd: () => Promise.reject(new Error('请在桌面客户端中回复短剧评论')),
   getBookshelf: noopArr,
   addToBookshelf: noopArr as NativeAPI['addToBookshelf'],
   removeFromBookshelf: noopArr as NativeAPI['removeFromBookshelf'],
@@ -83,6 +86,10 @@ const fallback: NativeAPI = {
   isFullScreen: () => Promise.resolve(!!document.fullscreenElement),
   toggleFullScreen: () =>
     document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
+  setFullScreen: (on: boolean) =>
+    on
+      ? (document.fullscreenElement ? Promise.resolve() : document.documentElement.requestFullscreen())
+      : (document.fullscreenElement ? document.exitFullscreen() : Promise.resolve()),
   onFullScreenChange: (cb) => {
     const listener = () => cb(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', listener);
@@ -196,6 +203,8 @@ export const setAppearance = api.setAppearance.bind(api);
 export const bossKeyRegistered = api.bossKeyRegistered.bind(api);
 export const isFullScreen = api.isFullScreen.bind(api);
 export const toggleFullScreen = api.toggleFullScreen.bind(api);
+export const setFullScreen = (on: boolean) =>
+  api.setFullScreen ? api.setFullScreen(on) : api.toggleFullScreen();
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
@@ -219,6 +228,10 @@ export const dramaReplyFeed = ((commentId: string, groupId: string, count = 20, 
 ) => Promise<unknown>;
 export const dramaTimePoint = ((bookId: string) =>
   api.dramaTimePoint ? api.dramaTimePoint(bookId) : Promise.resolve({})) as (bookId: string) => Promise<unknown>;
+export const dramaProbe = ((seriesId: string) =>
+  api.dramaProbe ? api.dramaProbe(seriesId) : Promise.resolve({ playable: false })) as (
+  seriesId: string,
+) => Promise<unknown>;
 export const dramaEmoticon = ((bookId = '') =>
   api.dramaEmoticon ? api.dramaEmoticon(bookId) : Promise.resolve({ emojis: {} })) as (
   bookId?: string,
@@ -229,15 +242,51 @@ export const dramaCommentAdd = ((
   seriesId: string,
   text: string,
   score = 0,
+  watchSeconds = 0,
 ) =>
   api.dramaCommentAdd
-    ? api.dramaCommentAdd(targetId, kind, seriesId, text, score)
+    ? api.dramaCommentAdd(targetId, kind, seriesId, text, score, watchSeconds)
     : Promise.reject(new Error('当前客户端不支持发表短剧评论'))) as (
   targetId: string,
   kind: 'series' | 'ep',
   seriesId: string,
   text: string,
   score?: number,
+  watchSeconds?: number,
+) => Promise<unknown>;
+
+/** 发弹幕：offset 取播放器的 currentTime*1000，服务端按毫秒存 */
+export const dramaDanmakuAdd = ((
+  videoId: string,
+  seriesId: string,
+  text: string,
+  offset = 0,
+) =>
+  api.dramaDanmakuAdd
+    ? api.dramaDanmakuAdd(videoId, seriesId, text, offset)
+    : Promise.reject(new Error('当前客户端不支持发送弹幕'))) as (
+  videoId: string,
+  seriesId: string,
+  text: string,
+  offset?: number,
+) => Promise<unknown>;
+
+/** 回复短剧评论：groupId 是评论所在的组（集评=vid、剧评=series_id），必填且不做回退 */
+export const dramaReplyAdd = ((
+  groupId: string,
+  rootId: string,
+  toUserId: string,
+  toReplyId: string,
+  text: string,
+) =>
+  api.dramaReplyAdd
+    ? api.dramaReplyAdd(groupId, rootId, toUserId, toReplyId, text)
+    : Promise.reject(new Error('当前客户端不支持回复短剧评论'))) as (
+  groupId: string,
+  rootId: string,
+  toUserId: string,
+  toReplyId: string,
+  text: string,
 ) => Promise<unknown>;
 export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
   api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
