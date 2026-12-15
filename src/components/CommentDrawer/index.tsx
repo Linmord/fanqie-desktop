@@ -478,7 +478,9 @@ export default function CommentDrawer({
         alive = false;
       };
     }
-    if (para) api.commentEmojis().then(setEmojis).catch(() => undefined);
+    // 段评与短剧评论共用同一份表情表；短剧模式 para 为 null，不能因此跳过加载，
+    // 否则正文里的 [笑哭] 这类 token 会原样显示成文本。
+    api.commentEmojis().then(setEmojis).catch(() => undefined);
     return undefined;
   }, [para, isDrama, opened, seriesKey, bookId]);
 

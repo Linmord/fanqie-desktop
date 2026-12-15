@@ -5,7 +5,8 @@ import { SmileOutlined } from '@ant-design/icons';
 import * as api from '@/services/api';
 
 /**
- * 表情包：数据来自 dramaEmoticon(bookId)，token 形如 [笑哭]。
+ * 表情包：数据来自 commentEmojis()（与小说段评同一份抖音表情表），token 形如 [笑哭]。
+ * dramaEmoticon 走番茄的评论接口，匿名时 info_list 恒为空，不能用作数据源。
  * 接口拿不到（或返回空）时退到本地这 24 个常用表情，按钮不会消失。
  */
 export const FALLBACK_EMOJIS: Record<string, string> = {
@@ -61,7 +62,7 @@ export async function loadEmojiMap(bookId = ''): Promise<Record<string, string>>
   }
   let emojis: Record<string, string> = {};
   try {
-    const res = await api.dramaEmoticon(bookId);
+    const res = await api.commentEmojis();
     const raw = res && typeof res === 'object' ? res.emojis : undefined;
     if (raw && typeof raw === 'object') {
       for (const [token, url] of Object.entries(raw)) {
