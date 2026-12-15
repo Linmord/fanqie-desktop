@@ -45,6 +45,10 @@ const fallback: NativeAPI = {
   rankBoards: noopArr,
   rankBoard: (id) => Promise.resolve({ id, name: '', desc: '', books: [], total: 0, hasMore: false }),
   dramaPlay: () => Promise.reject(new Error('请在桌面客户端中看短剧')),
+  dramaCommentFeed: () => Promise.resolve({}),
+  dramaReplyFeed: () => Promise.resolve({}),
+  dramaTimePoint: () => Promise.resolve({}),
+  dramaEmoticon: () => Promise.resolve({ emojis: {} }),
   getBookshelf: noopArr,
   addToBookshelf: noopArr as NativeAPI['addToBookshelf'],
   removeFromBookshelf: noopArr as NativeAPI['removeFromBookshelf'],
@@ -194,6 +198,30 @@ export const toggleFullScreen = api.toggleFullScreen.bind(api);
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
+export const dramaCommentFeed = ((targetId: string, kind: 'series' | 'ep', count = 100, cursor = '') =>
+  api.dramaCommentFeed
+    ? api.dramaCommentFeed(targetId, kind, count, cursor)
+    : Promise.reject(new Error('当前客户端不支持短剧评论'))) as (
+  targetId: string,
+  kind: 'series' | 'ep',
+  count?: number,
+  cursor?: string,
+) => Promise<unknown>;
+export const dramaReplyFeed = ((commentId: string, groupId: string, count = 20, cursor = '') =>
+  api.dramaReplyFeed
+    ? api.dramaReplyFeed(commentId, groupId, count, cursor)
+    : Promise.reject(new Error('当前客户端不支持短剧回复'))) as (
+  commentId: string,
+  groupId: string,
+  count?: number,
+  cursor?: string,
+) => Promise<unknown>;
+export const dramaTimePoint = ((bookId: string) =>
+  api.dramaTimePoint ? api.dramaTimePoint(bookId) : Promise.resolve({})) as (bookId: string) => Promise<unknown>;
+export const dramaEmoticon = ((bookId = '') =>
+  api.dramaEmoticon ? api.dramaEmoticon(bookId) : Promise.resolve({ emojis: {} })) as (
+  bookId?: string,
+) => Promise<{ emojis: Record<string, string> }>;
 export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
   api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
 export const dramaDownload = (

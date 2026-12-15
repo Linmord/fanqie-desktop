@@ -1,4 +1,4 @@
-﻿/// <reference types="vite/client" />
+/// <reference types="vite/client" />
 
 /** 后端能力，由 fanqie-server 的 WebSocket 实现（src/services/ws.ts） */
 interface NativeAPI {
@@ -126,6 +126,24 @@ interface NativeAPI {
     durationSeconds?: number,
     cursor?: string,
   ): Promise<{ items: unknown[]; cursor?: string; hasMore?: boolean }>;
+  /** 短剧评论：kind='series' 剧评挂 series_id，kind='ep' 集评挂 vid，单次最多 100 条 */
+  dramaCommentFeed?(
+    targetId: string,
+    kind: 'series' | 'ep',
+    count?: number,
+    cursor?: string,
+  ): Promise<unknown>;
+  /** 短剧评论的楼中楼回复 */
+  dramaReplyFeed?(
+    commentId: string,
+    groupId: string,
+    count?: number,
+    cursor?: string,
+  ): Promise<unknown>;
+  /** 剧集与原著章节的对应关系 */
+  dramaTimePoint?(bookId: string): Promise<unknown>;
+  /** App 侧表情包 */
+  dramaEmoticon?(bookId?: string): Promise<{ emojis: Record<string, string> }>;
 }
 
 /** package.json 里的版本号，由 vite.config.ts 注入 */

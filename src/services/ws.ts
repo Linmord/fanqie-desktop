@@ -241,6 +241,13 @@ export const ws: NativeAPI = {
       durationSeconds,
       cursor,
     }),
+  dramaCommentFeed: (targetId, kind, count = 100, cursor = '') =>
+    call<unknown>('dramaCommentFeed', { targetId, kind, count, cursor }),
+  dramaReplyFeed: (commentId, groupId, count = 20, cursor = '') =>
+    call<unknown>('dramaReplyFeed', { commentId, groupId, count, cursor }),
+  dramaTimePoint: (bookId) => call<unknown>('dramaTimePoint', { bookId }),
+  dramaEmoticon: (bookId = '') =>
+    call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
 
   getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
   addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),
