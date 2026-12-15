@@ -113,6 +113,34 @@ export interface DramaPlay {
   expireAt: number;
   width: number;
   height: number;
+  /** 这部剧对应的原著书 id（详情接口的 related_novel_book_id），没改编就没这个字段 */
+  relatedNovelBookId?: string;
+  /** 详情里带回的书目摘要，同样只在有原著时下发 */
+  book?: Book;
+}
+
+/** 剧↔原著映射的一条：某一集的哪一段时间落在原著第几章第几段 */
+export interface DramaTimePointEntry {
+  /** 原著章节 id */
+  itemId: string;
+  /** 该段在章节里的原始行号 */
+  startPara: number;
+  startTime: number;
+  endTime: number;
+}
+
+/** dramaTimePoint(bookId) 归一化后的结果 */
+export interface DramaTimePointMap {
+  /** 服务端是否给全了映射；匿名请求实测为 false，只有 match_video_id 可用 */
+  hasTtvInfo: boolean;
+  /** 主要改编剧的 series_id */
+  matchVideoId: string;
+  /** {series_id: cover} */
+  videoCover: Record<string, string>;
+  /** {video_id: [{item_id, start_para, start_time, end_time}]} */
+  videoToNovel: Record<string, DramaTimePointEntry[]>;
+  /** {item_id: [video_id]} */
+  novelToVideo: Record<string, string[]>;
 }
 
 /** 已在应用数据目录中的短剧文件 */
@@ -332,6 +360,10 @@ export interface ParaComment {
   replyCount: number;
   authorLiked: boolean;
   replyTo: string;
+  /** 剧评评分，10 分制；段评与集评没有这个字段 */
+  score?: number;
+  /** 评分后缀文案，如「推荐」 */
+  scoreSuffix?: string;
 }
 
 export interface CommentPage {

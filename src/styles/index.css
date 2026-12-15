@@ -4163,3 +4163,223 @@ body {
   }
 }
 
+/* ---------- 短剧评论面板 / 表情选择 / 阅读器浮动按钮（剧↔原著联动） ---------- */
+/* 统一色板：全部走主题变量，四个主题（护眼绿/雾蓝/羊皮纸/墨黑）下都能读 */
+.comment-drawer,
+.reader-container,
+.drama-page,
+.drama-controls,
+.emoji-picker-pop {
+  --reader-accent: var(--accent);
+  --reader-bg: var(--bg-primary);
+  --reader-card: var(--bg-card);
+  --reader-text: var(--text-primary);
+  --reader-border: var(--border);
+}
+
+.comment-drawer .ant-drawer-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.cmt-total {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--reader-text);
+  opacity: 0.68;
+}
+
+.cmt-kind.ant-segmented {
+  font-size: 12px;
+}
+
+.cmt-score {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--reader-accent);
+}
+
+.cmt-score .filled {
+  color: var(--reader-accent);
+}
+
+.cmt-score .empty {
+  color: var(--reader-border);
+}
+
+.cmt-score-suffix {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--reader-text);
+  opacity: 0.72;
+}
+
+.cmt-score-pick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--reader-text);
+  opacity: 0.85;
+}
+
+.cmt-score-pick button {
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--reader-border);
+  background: none;
+  border: none;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.cmt-score-pick button.on,
+.cmt-score-pick button:hover {
+  color: var(--reader-accent);
+}
+
+.cmt-score-pick em {
+  margin-left: 4px;
+  font-style: normal;
+  opacity: 0.72;
+}
+
+.cmt-emoji-text {
+  margin: 0 1px;
+  font-size: 1.15em;
+  line-height: 1;
+  vertical-align: -0.1em;
+}
+
+.cmt-digg.static {
+  cursor: default;
+}
+
+/* 表情按钮：评论区 / 回复框 / 弹幕输入框三处共用同一个尺寸 */
+.cmt-emoji-trigger,
+.emoji-picker-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 18px;
+  color: var(--reader-text, var(--text-primary));
+  background: var(--reader-card, var(--bg-card));
+  border: 1px solid var(--reader-border, var(--border));
+  border-radius: 8px;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.cmt-emoji-trigger:hover,
+.emoji-picker-trigger:hover {
+  color: var(--reader-accent, var(--accent));
+  border-color: var(--reader-accent, var(--accent));
+}
+
+.emoji-picker {
+  display: grid;
+  grid-template-columns: repeat(8, 28px);
+  gap: 4px;
+}
+
+.emoji-picker-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.emoji-picker-cell:hover {
+  background: var(--hover-bg);
+}
+
+.emoji-picker-cell img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.emoji-picker-pop .ant-popover-inner {
+  padding: 8px;
+  background: var(--reader-bg, var(--bg-primary));
+  border: 1px solid var(--reader-border, var(--border));
+}
+
+.emoji-picker-pop .ant-popover-inner-content {
+  color: var(--reader-text, var(--text-primary));
+}
+
+/* 正文右下角：听 / 剧 两个 44px 圆钮，间距 12px */
+.reader-fab-group {
+  gap: 12px;
+}
+
+.reader-fab {
+  width: 44px;
+  height: 44px;
+  font-size: 15px;
+}
+
+.reader-fab span {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+/* 从短剧点过来时，目标段落闪一次高亮，1.5 秒后自己退掉 */
+.reader-para.para-flash {
+  border-radius: 8px;
+  animation: reader-para-flash 1.5s ease-out;
+}
+
+@keyframes reader-para-flash {
+  0% {
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 8px var(--accent-soft);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* 抽屉升起 260ms、列表项入场 180ms：跟短剧评论面板的动效规范对齐 */
+.comment-drawer .ant-drawer-content-wrapper {
+  transition: transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.comment-drawer .cmt-item {
+  animation: cmt-item-in 180ms ease-out both;
+}
+
+@keyframes cmt-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

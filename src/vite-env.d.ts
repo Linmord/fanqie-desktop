@@ -144,6 +144,14 @@ interface NativeAPI {
   dramaTimePoint?(bookId: string): Promise<unknown>;
   /** App 侧表情包 */
   dramaEmoticon?(bookId?: string): Promise<{ emojis: Record<string, string> }>;
+  /** 发短剧评论：kind='series' 剧评（score 10 分制）/ 'ep' 集评 */
+  dramaCommentAdd?(
+    targetId: string,
+    kind: 'series' | 'ep',
+    seriesId: string,
+    text: string,
+    score?: number,
+  ): Promise<unknown>;
 }
 
 /** package.json 里的版本号，由 vite.config.ts 注入 */

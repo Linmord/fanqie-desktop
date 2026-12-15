@@ -5,6 +5,7 @@ import {
   CommentOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
+  MessageOutlined,
   MobileOutlined,
   MutedOutlined,
   PauseOutlined,
@@ -13,8 +14,11 @@ import {
   StepForwardOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
+import EmojiPicker from '@/components/EmojiPicker';
 import * as api from '@/services/api';
+import { useAccount } from '@/stores/account';
 import type { DramaPlay } from '@/types';
+import { toastError, toastOk } from '@/utils/toast';
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
 const RATIOS = ['contain', 'cover'] as const;
@@ -22,6 +26,46 @@ const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
 const DANMAKU_TRAVEL_MS = 8000;
 const DANMAKU_LANES = 6;
 const PLAYER_PREFS_KEY = 'fanqie.drama.player-prefs.v1';
+const COMMENT_MAX_LENGTH = 50;
+
+const COMMENT_CSS = `
+.drama-comment-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.46);
+}
+.drama-comment-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--reader-border, rgba(255, 255, 255, 0.22));
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 13px;
+  outline: none;
+}
+.drama-comment-input::placeholder { color: rgba(255, 255, 255, 0.55); }
+.drama-comment-input:focus { border-color: var(--reader-border, rgba(255, 255, 255, 0.62)); }
+.drama-comment-send {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent, #c96442);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+.drama-comment-send:disabled { opacity: 0.5; cursor: default; }
+`;
 
 function getPlayerPopupContainer() {
   return (document.fullscreenElement as HTMLElement | null) || document.body;
@@ -345,6 +389,13 @@ export default function DramaControls({
   const [danmakuLoading, setDanmakuLoading] = useState(true);
   const [danmakuError, setDanmakuError] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const { user } = useAccount();
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [commentSending, setCommentSending] = useState(false);
+  const commentRow = useRef<HTMLDivElement | null>(null);
+  const commentInput = useRef<HTMLInputElement | null>(null);
+  const commentBlurTimer = useRef(0);
   const lastAudible = useRef(initialPrefs.volume > 0 ? initialPrefs.volume : 1);
   const episodeDuration = Math.max(
     0,
@@ -449,6 +500,40 @@ export default function DramaControls({
     else el.pause();
   };
 
+  useEffect(() => () => window.clearTimeout(commentBlurTimer.current), []);
+
+  const appendEmoji = (token: string) => {
+    setCommentText((prev) => `${prev}${token}`.slice(0, COMMENT_MAX_LENGTH));
+    commentInput.current?.focus();
+  };
+
+  /** 输入框失焦收起；点表情面板或行内按钮导致的失焦不算离开。 */
+  const handleCommentBlur = () => {
+    window.clearTimeout(commentBlurTimer.current);
+    commentBlurTimer.current = window.setTimeout(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (commentRow.current?.contains(active) || active.closest('.ant-popover'))) return;
+      if (document.querySelector('.ant-popover:hover')) return;
+      setCommentOpen(false);
+    }, 150);
+  };
+
+  const submitComment = async () => {
+    const text = commentText.trim();
+    if (!text || commentSending) return;
+    setCommentSending(true);
+    try {
+      await api.dramaCommentAdd(data.videoId, 'ep', data.seriesId, text, 0);
+      setCommentText('');
+      setCommentOpen(false);
+      toastOk('弹幕已发送');
+    } catch (err) {
+      toastError(err, '发送失败');
+    } finally {
+      setCommentSending(false);
+    }
+  };
+
   const seek = (sec: number) => {
     const el = videoRef.current;
     if (!el || !Number.isFinite(sec)) return;
@@ -509,6 +594,7 @@ export default function DramaControls({
         error={danmakuError}
         enabled={danmakuOn}
       />
+      <style>{COMMENT_CSS}</style>
       <div className={`drama-controls${volumeOpen || resOpen ? ' show' : ''}`}>
         <div
           className="drama-controls-progress"
@@ -519,6 +605,35 @@ export default function DramaControls({
         >
           <i style={{ width: total ? `${(cur / total) * 100}%` : '0%' }} />
         </div>
+        {commentOpen && (
+          <div className="drama-comment-row" ref={commentRow}>
+            <input
+              ref={commentInput}
+              className="drama-comment-input"
+              maxLength={COMMENT_MAX_LENGTH}
+              placeholder="发条弹幕…"
+              value={commentText}
+              onChange={(event) => setCommentText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void submitComment();
+                }
+              }}
+              onBlur={handleCommentBlur}
+            />
+            <EmojiPicker bookId={data.seriesId} size={16} onPick={appendEmoji} />
+            <button
+              type="button"
+              className="drama-comment-send"
+              disabled={commentSending || !commentText.trim()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void submitComment()}
+            >
+              {commentSending ? '发送中…' : '发送'}
+            </button>
+          </div>
+        )}
         <div className="drama-controls-bar">
           <button
             className="drama-ctrl"
@@ -619,6 +734,16 @@ export default function DramaControls({
             onClick={() => setDanmakuOn((value) => !value)}
           >
             <CommentOutlined />
+          </button>
+          <button
+            className={`drama-ctrl${commentOpen ? ' active' : ''}`}
+            title={user ? '发弹幕' : '登录后可发弹幕'}
+            aria-label="发弹幕"
+            aria-pressed={commentOpen}
+            disabled={!user}
+            onClick={() => setCommentOpen((value) => !value)}
+          >
+            <MessageOutlined />
           </button>
           <Popover
             title="音量"

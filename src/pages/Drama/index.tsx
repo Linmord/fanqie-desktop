@@ -2,19 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeftOutlined,
+  BookOutlined,
   DownloadOutlined,
   LoadingOutlined,
+  MessageOutlined,
   StarFilled,
   StarOutlined,
 } from '@ant-design/icons';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import DramaControls from '@/components/DramaControls';
+import CommentDrawer from '@/components/CommentDrawer';
 import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { rememberDramaWatch } from '@/services/dramaLocal';
-import type { Book, DramaPlay } from '@/types';
+import { parseDramaTimePoint } from '@/services/dramaParse';
+import type { Book, Chapter, DramaPlay, DramaTimePointMap } from '@/types';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
 
 // 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
@@ -82,6 +86,11 @@ export default function Drama() {
   const [downloadSelected, setDownloadSelected] = useState<Set<string>>(() => new Set());
   const [downloaded, setDownloaded] = useState<Set<string>>(() => new Set());
   const [retryKey, setRetryKey] = useState(0);
+  // 评论面板：集评 / 剧评都由面板内的 tab 切，外层只负责开关
+  const [commentOpen, setCommentOpen] = useState(false);
+  // 剧↔原著映射，用来出「本集原著」
+  const [novelMap, setNovelMap] = useState<DramaTimePointMap | null>(null);
+  const [novelChapters, setNovelChapters] = useState<Chapter[]>([]);
   const savedRef = useRef<Progress | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<HTMLDivElement | null>(null);
@@ -150,6 +159,9 @@ export default function Drama() {
     setDownloadMode(false);
     setDownloadSelected(new Set());
     setDownloaded(new Set());
+    setCommentOpen(false);
+    setNovelMap(null);
+    setNovelChapters([]);
     api
       .dramaPlay(seriesId, saved?.videoId)
       .then((res) => {
@@ -468,6 +480,56 @@ export default function Drama() {
       .filter(Boolean)
       .join(' · ')
     : '';
+
+  // ---- 本集原著 ----
+  // 原著书 id 来自详情接口（related_novel_book_id），映射表按它查。
+  const novelBookId = data?.relatedNovelBookId || data?.book?.id || '';
+  useEffect(() => {
+    setNovelMap(null);
+    setNovelChapters([]);
+    if (!novelBookId) return;
+    let alive = true;
+    api
+      .dramaTimePoint(novelBookId)
+      .then((raw) => {
+        if (alive) setNovelMap(parseDramaTimePoint(raw));
+      })
+      .catch(() => {
+        if (alive) setNovelMap(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [novelBookId]);
+  // 当前这一集落在原著第几章第几段；没命中就是一整集的粗粒度映射
+  const novelEntry = data && novelMap ? novelMap.videoToNovel[data.videoId]?.[0] ?? null : null;
+  useEffect(() => {
+    if (!novelBookId || !novelEntry) return;
+    let alive = true;
+    api
+      .chapters(novelBookId)
+      .then((list) => {
+        if (alive) setNovelChapters(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [novelBookId, novelEntry?.itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 章号只用章节列表里查得到的序号，查不到就退成不带章号的文案，绝不编数字
+  const novelChapterNo = novelEntry
+    ? novelChapters.findIndex((c) => c.id === novelEntry.itemId) + 1
+    : 0;
+  const novelTarget = novelEntry
+    ? `/reader/${novelBookId}?chapter=${encodeURIComponent(novelEntry.itemId)}&para=${novelEntry.startPara}`
+    : novelMap && (novelMap.matchVideoId || Object.keys(novelMap.videoCover).length > 0)
+      // 匿名请求 has_ttv_info 恒为 false，只有 match_video_id / 封面表：跳到该书第 1 章
+      ? `/reader/${novelBookId}`
+      : '';
+  const novelLabel = novelEntry && novelChapterNo > 0
+    ? `本集原著 · 第 ${novelChapterNo} 章`
+    : '本集原著';
+
   const downloadOverall = downloadProgress
     ? Math.min(100, Math.round(
       ((downloadProgress.done + downloadProgress.failed + downloadProgress.skipped)
@@ -494,6 +556,27 @@ export default function Drama() {
         <div className="drama-head-right">
           {data && (
             <>
+              {novelTarget && (
+                <button
+                  type="button"
+                  className="drama-head-action drama-novel-link"
+                  title={`${novelLabel}：看对应的原著章节`}
+                  onClick={() => nav(novelTarget)}
+                >
+                  <BookOutlined />
+                  <span>{novelLabel}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`drama-head-action${commentOpen ? ' active' : ''}`}
+                title="评论：集评与剧评"
+                aria-pressed={commentOpen}
+                onClick={() => setCommentOpen((v) => !v)}
+              >
+                <MessageOutlined />
+                <span>评</span>
+              </button>
               <button
                 type="button"
                 className={`drama-head-action${isFav ? ' active' : ''}`}
@@ -689,6 +772,20 @@ export default function Drama() {
             </div>
           </aside>
         </div>
+      )}
+
+      {/* 集评挂当前 vid，剧评挂 seriesId；集评/剧评由面板内 tab 切 */}
+      {data && (
+        <CommentDrawer
+          bookId={novelBookId || seriesKey}
+          itemId={data.videoId}
+          para={null}
+          open={commentOpen}
+          mode="drama-ep"
+          seriesId={seriesKey}
+          onClose={() => setCommentOpen(false)}
+          onPosted={() => undefined}
+        />
       )}
     </div>
   );

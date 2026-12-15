@@ -49,6 +49,7 @@ const fallback: NativeAPI = {
   dramaReplyFeed: () => Promise.resolve({}),
   dramaTimePoint: () => Promise.resolve({}),
   dramaEmoticon: () => Promise.resolve({ emojis: {} }),
+  dramaCommentAdd: () => Promise.reject(new Error('请在桌面客户端中发表短剧评论')),
   getBookshelf: noopArr,
   addToBookshelf: noopArr as NativeAPI['addToBookshelf'],
   removeFromBookshelf: noopArr as NativeAPI['removeFromBookshelf'],
@@ -222,6 +223,22 @@ export const dramaEmoticon = ((bookId = '') =>
   api.dramaEmoticon ? api.dramaEmoticon(bookId) : Promise.resolve({ emojis: {} })) as (
   bookId?: string,
 ) => Promise<{ emojis: Record<string, string> }>;
+export const dramaCommentAdd = ((
+  targetId: string,
+  kind: 'series' | 'ep',
+  seriesId: string,
+  text: string,
+  score = 0,
+) =>
+  api.dramaCommentAdd
+    ? api.dramaCommentAdd(targetId, kind, seriesId, text, score)
+    : Promise.reject(new Error('当前客户端不支持发表短剧评论'))) as (
+  targetId: string,
+  kind: 'series' | 'ep',
+  seriesId: string,
+  text: string,
+  score?: number,
+) => Promise<unknown>;
 export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
   api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
 export const dramaDownload = (

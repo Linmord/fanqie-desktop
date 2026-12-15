@@ -248,6 +248,8 @@ export const ws: NativeAPI = {
   dramaTimePoint: (bookId) => call<unknown>('dramaTimePoint', { bookId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
+  dramaCommentAdd: (targetId, kind, seriesId, text, score = 0) =>
+    call<unknown>('dramaCommentAdd', { targetId, kind, seriesId, text, score }),
 
   getBookshelf: () => call<BookshelfItem[]>('getBookshelf'),
   addToBookshelf: (item) => call<BookshelfItem[]>('addToBookshelf', { item }),

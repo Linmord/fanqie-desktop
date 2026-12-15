@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useReader, prefetchChapter } from '@/stores/reader';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useAccount } from '@/stores/account';
@@ -8,7 +8,6 @@ import { ConfigProvider, Popover, Slider } from 'antd';
 import {
   CaretRightOutlined, CloudDownloadOutlined, CustomerServiceOutlined, FullscreenExitOutlined,
   FullscreenOutlined, InfoCircleOutlined, PauseOutlined, StarFilled, StarOutlined, UnorderedListOutlined,
-  VideoCameraOutlined,
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
@@ -19,6 +18,7 @@ import SettingsPanel from '@/components/Reader/SettingsPanel';
 import TocDrawer from '@/components/Reader/TocDrawer';
 import OfflineCachePanel from '@/components/Reader/OfflineCachePanel';
 import AudioBar from '@/components/Reader/AudioBar';
+import DramaJumpButton from '@/components/Reader/DramaJumpButton';
 import { fontStackOf } from '@/components/Reader/options';
 import { useAudio, TITLE_PARA } from '@/stores/audio';
 import { useReaderZoom, ZoomHint } from '@/components/Reader/useReaderZoom';
@@ -38,11 +38,23 @@ import { toastError, toastOk } from '@/utils/toast';
 // macOS 隐藏式标题栏的红绿灯压在阅读页左上角，工具栏要让开
 const isMac = navigator.userAgent.includes('Mac');
 
+// ?para= 跳过来时给目标段落打的一次性高亮（1.5s 后由 Reader 摘掉）
+const PARA_FLASH_CSS = `
+.reader-para.para-flash {
+  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--reader-accent, var(--accent)) 15%, transparent);
+  border-radius: 4px;
+  transition: background-color 320ms ease;
+}
+`;
+
 export default function Reader() {
   const { bookId, chapterId } = useParams<{ bookId: string; chapterId: string }>();
   const nav = useNavigate();
   const bodyRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // 深链参数：/reader/<bookId>?chapter=<itemId>&para=<paraIndex>
+  const [searchParams, setSearchParams] = useSearchParams();
   const fontsReady = useFonts((s) => s.ready);
   const appDark = useTheme((s) => s.dark);
   const [commentPara, setCommentPara] = useState<CommentPara | null>(null);
@@ -117,7 +129,6 @@ export default function Reader() {
     cover?: string;
   } | null>(null);
   const currentComicInfo = comicInfo?.bookId === bookId ? comicInfo : null;
-  const dramaSeriesId = currentComicInfo?.dramaSeriesId;
   const curSeg = segments.find((g) => g.chapter.id === currentId);
   const comicImages = curSeg?.images || [];
   // 只认书目详情里的 comic_book_type 结论。插图章节（轻小说、图解读物）也会
@@ -352,6 +363,82 @@ export default function Reader() {
     if (!audio.open || audio.bookId !== bookId || audio.chapterId === chapterId) return;
     audio.seekPara(chapterId, audioPara);
   }, [settings.followAudio, settings.followAudioAuto, bookId]);
+
+  // ---- 深链定位：/reader/<bookId>?chapter=<itemId>&para=<paraIndex> ----
+  // 只认这一次带进来的参数：进页面时锁存一份，处理完把地址清成规范形态，
+  // 之后手动翻章不会被它再拽回去。
+  const deepLinkRef = useRef<{ chapterId: string; para: number | null } | null>(null);
+  const deepSeenRef = useRef('');
+  const deepJumpedRef = useRef('');
+  const deepDoneRef = useRef('');
+  const flashRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
+  const deepKey = `${searchParams.get('chapter') || ''}|${searchParams.get('para') ?? ''}`;
+  if (deepKey !== '|' && deepSeenRef.current !== deepKey) {
+    const rawPara = searchParams.get('para');
+    const n = rawPara === null ? NaN : Number(rawPara);
+    deepLinkRef.current = {
+      chapterId: searchParams.get('chapter') || '',
+      para: Number.isFinite(n) && n >= 0 ? Math.floor(n) : null,
+    };
+    deepSeenRef.current = deepKey;
+  }
+
+  /** 找 ?para= 指向的段落。段落挂的是 data-para（原始行号），顺便兼容 data-para-index */
+  const findParaEl = useCallback((chId: string, para: number) => {
+    const root = bodyRef.current || containerRef.current;
+    if (!root) return null;
+    const scope = root.querySelector<HTMLElement>(`[data-seg="${CSS.escape(chId)}"]`) || root;
+    return scope.querySelector<HTMLElement>(`[data-para-index="${para}"], [data-para="${para}"]`);
+  }, []);
+
+  useEffect(() => {
+    const link = deepLinkRef.current;
+    if (!bookId || !link) return;
+    const key = `${link.chapterId}|${link.para ?? ''}`;
+    // 1) 先切到指定章：目录还没到就等，切过一次就不再切
+    if (link.chapterId && link.chapterId !== currentId) {
+      if (deepJumpedRef.current === key || !chapters.length) return;
+      const ch = chapters.find((c) => c.id === link.chapterId);
+      if (!ch) return;
+      deepJumpedRef.current = key;
+      jump(ch, 0);
+      syncAudioChapter(ch.id);
+      return;
+    }
+    // 2) 章就位、正文到了再定位段落
+    if (link.para === null || isComic || deepDoneRef.current === key) return;
+    const seg = segments.find((g) => g.chapter.id === currentId);
+    if (!seg || seg.status !== 'ready') return;
+    const el = findParaEl(currentId, link.para);
+    if (!el) return;
+    deepDoneRef.current = key;
+
+    // 翻页模式不能 scrollIntoView（会把分栏的平移推翻），直接翻到那一页
+    const pagedView = paged ? pagedRef.current : null;
+    pagedView?.revealEl(el);
+    requestAnimationFrame(() => {
+      if (!pagedView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (flashRef.current) {
+        flashRef.current.el.classList.remove('para-flash');
+        window.clearTimeout(flashRef.current.timer);
+      }
+      el.classList.add('para-flash');
+      const timer = window.setTimeout(() => {
+        el.classList.remove('para-flash');
+        if (flashRef.current?.el === el) flashRef.current = null;
+      }, 1500);
+      flashRef.current = { el, timer };
+    });
+
+    // 3) 地址清成规范形态。刚切过章时路径还是旧的，交给上面「读到哪一章地址栏就换成
+    //    哪一章」的 effect 重写（它写出来的地址本来就不带 query），两边不抢同一次 replace
+    if (chapterId === currentId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('para');
+      next.delete('chapter');
+      setSearchParams(next, { replace: true });
+    }
+  }, [bookId, chapters, currentId, segments, isComic, paged, chapterId, jump, syncAudioChapter, findParaEl, searchParams, setSearchParams]);
 
   // ---- 听书跟读：高亮始终跟随；是否把正文滚/翻过去由 settings.followAudio 决定 ----
   const hlElRef = useRef<HTMLElement | null>(null);
@@ -1512,6 +1599,9 @@ export default function Reader() {
         <ZoomHint value={zoomHint} />
         {bookId && listening && <AudioBar hidden={!showChrome} onHoldChange={setAudioHold} />}
 
+        {/* ?para= 定位后的一次性高亮 */}
+        <style>{PARA_FLASH_CSS}</style>
+
         {/* 正文右下角圆形按钮：听（开始/关闭听书） + 剧（有短剧改编时出现） */}
         {!isComic && bookId && (
           <div className="reader-fab-group">
@@ -1522,16 +1612,7 @@ export default function Reader() {
             >
               <span>听</span>
             </button>
-            {!!dramaSeriesId && (
-              <button
-                className="reader-fab drama"
-                title="观看短剧改编"
-                onClick={() => nav(`/drama/${dramaSeriesId}`)}
-              >
-                <VideoCameraOutlined />
-                <span>剧</span>
-              </button>
-            )}
+            <DramaJumpButton bookId={bookId} />
           </div>
         )}
 

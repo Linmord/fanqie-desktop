@@ -16,6 +16,8 @@ export default function App() {
     <>
       <Routes>
         <Route path="/reader/:bookId/:chapterId" element={<Reader />} />
+        {/* 深链：/reader/<bookId>?chapter=<itemId>&para=<startPara>，短剧「本集原著」跳过来用 */}
+        <Route path="/reader/:bookId" element={<Reader />} />
         <Route element={<Layout />}>
           <Route index element={<Home />} />
           <Route path="/search" element={<Search />} />

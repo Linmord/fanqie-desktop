@@ -1,0 +1,290 @@
+import type { DramaTimePointEntry, DramaTimePointMap, ParaComment } from '@/types';
+
+/**
+ * 短剧接口返回的是 App 原始 JSON（data 节点原样透传），字段层级和段评完全不同，
+ * 这里统一拍平成前端在用的 ParaComment / DramaTimePointMap。
+ *
+ * 原始结构（实测 2026-01，APP 7.3.9.32）：
+ *   列表项：{ comment: { comment_id, common: { content.text, create_timestamp,
+ *            service_id, user_info: { base_info.*, user_tag.* } },
+ *            stat: { digg_count, reply_count }, user_action: { user_digg },
+ *            expand: { score, score_suffix_text } } }
+ *   回复项：{ reply_id, Common: {...}, stat, user_action }
+ * 大小写两种写法都出现过（comment / Common），取值时一并兜住。
+ */
+
+type Rec = Record<string, unknown>;
+
+function asRecord(value: unknown): Rec | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Rec) : null;
+}
+
+/** 按 key 取字段，同时接受首字母大写 / 小写两种写法 */
+function pick(node: unknown, ...keys: string[]): unknown {
+  const rec = asRecord(node);
+  if (!rec) return undefined;
+  for (const key of keys) {
+    for (const name of [key, key.charAt(0).toUpperCase() + key.slice(1), key.charAt(0).toLowerCase() + key.slice(1)]) {
+      const value = rec[name];
+      if (value !== undefined && value !== null && value !== '') return value;
+    }
+  }
+  return undefined;
+}
+
+/** 按路径逐层取值 */
+function deep(node: unknown, ...path: string[]): unknown {
+  let cur: unknown = node;
+  for (const key of path) {
+    cur = pick(cur, key);
+    if (cur === undefined || cur === null) return undefined;
+  }
+  return cur;
+}
+
+function numOf(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Number(value.trim().replace(/,/g, ''));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function strOf(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function boolOf(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    return text === '1' || text === 'true' || text === 'yes';
+  }
+  return false;
+}
+
+/** 头像/封面有时是 //host/path 或 http://，统一补成 https */
+function httpsOf(value: unknown): string {
+  const url = strOf(value);
+  if (!url) return '';
+  if (url.startsWith('//')) return 'https:' + url;
+  if (url.startsWith('http://')) return 'https://' + url.slice(7);
+  return url;
+}
+
+function arrOf(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** 一条短剧评论/回复 -> ParaComment */
+function buildComment(root: unknown, isReply: boolean): ParaComment {
+  // 列表项把本体放在 comment（回复放在 reply）下面，也可能直接就是本体
+  const holder = asRecord(root);
+  const body = pick(holder, 'comment', 'reply') ?? root;
+  const stat = pick(holder, 'stat') ?? pick(body, 'stat');
+  const action = pick(holder, 'user_action') ?? pick(body, 'user_action');
+  const common = pick(body, 'common');
+  const user = pick(common, 'user_info');
+  const base = pick(user, 'base_info');
+  const tag = pick(user, 'user_tag');
+  const expand = pick(body, 'expand');
+  const replyToUser = pick(body, 'reply_to_user_info');
+  const replyToBase = pick(replyToUser, 'base_info') ?? replyToUser;
+
+  const score = numOf(pick(expand, 'score'));
+
+  return {
+    id: strOf(pick(body, 'reply_id')) || strOf(pick(body, 'comment_id')),
+    isReply,
+    userId: strOf(pick(user, 'user_id')) || strOf(pick(base, 'user_id')),
+    serviceId: numOf(pick(common, 'service_id')) || 1,
+    liked: boolOf(pick(action, 'user_digg')),
+    text: strOf(deep(common, 'content', 'text')),
+    images: [],
+    time: numOf(pick(common, 'create_timestamp')),
+    userName: strOf(pick(base, 'user_name')) || '番茄用户',
+    avatar: httpsOf(pick(base, 'user_avatar')),
+    isAuthor: boolOf(pick(tag, 'is_author')),
+    isVip: boolOf(pick(tag, 'is_vip')),
+    titles: [],
+    diggCount: numOf(pick(stat, 'digg_count')),
+    replyCount: numOf(pick(stat, 'reply_count')),
+    authorLiked: boolOf(pick(action, 'author')),
+    replyTo: strOf(pick(replyToBase, 'user_name')),
+    score: score > 0 ? score : undefined,
+    scoreSuffix: strOf(pick(expand, 'score_suffix_text')) || undefined,
+  };
+}
+
+/** 单条评论：给外部直接用的入口 */
+export function parseDramaComment(raw: unknown): ParaComment {
+  return buildComment(raw, false);
+}
+
+export interface DramaCommentPage {
+  comments: ParaComment[];
+  cursor: string;
+  total: number;
+  hasMore: boolean;
+}
+
+/** 评论列表分页 */
+export function parseDramaCommentPage(raw: unknown, pageSize = 100): DramaCommentPage {
+  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw);
+  const list = arrOf(
+    pick(root, 'comment_list', 'comments', 'list', 'item_list')
+      ?? (Array.isArray(raw) ? raw : []),
+  );
+  const comments = list
+    .map((item) => buildComment(item, false))
+    .filter((c) => c.id || c.text);
+  const cursor = strOf(pick(root, 'cursor', 'next_cursor', 'pagination_cursor'));
+  const total = numOf(
+    pick(root, 'total', 'total_count', 'comment_count', 'comments_count')
+      ?? pick(pick(root, 'pagination'), 'total'),
+  );
+  const explicit = pick(root, 'has_more', 'hasMore');
+  const hasMore = comments.length === 0
+    ? false
+    : explicit === undefined
+      ? !!cursor || comments.length >= pageSize
+      : boolOf(explicit);
+  return { comments, cursor, total, hasMore };
+}
+
+export interface DramaReplyPage {
+  replies: ParaComment[];
+  cursor: string;
+  hasMore: boolean;
+}
+
+/** 楼中楼回复 */
+export function parseDramaReplyPage(raw: unknown): DramaReplyPage {
+  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw);
+  const list = arrOf(
+    pick(root, 'reply_list', 'replies', 'list', 'item_list')
+      ?? (Array.isArray(raw) ? raw : []),
+  );
+  const replies = list
+    .map((item) => buildComment(item, true))
+    .filter((c) => c.id || c.text);
+  const cursor = strOf(pick(root, 'cursor', 'next_cursor'));
+  const explicit = pick(root, 'has_more', 'hasMore');
+  const hasMore = replies.length === 0
+    ? false
+    : explicit === undefined
+      ? !!cursor
+      : boolOf(explicit);
+  return { replies, cursor, hasMore };
+}
+
+/** 发表成功后的返回：后端可能已经拍平过一次，也可能下发原始节点 */
+export function parseSentComment(raw: unknown): ParaComment | null {
+  const flat = asRecord(pick(raw, 'data')) ?? asRecord(raw);
+  const isFlat = flat && !pick(flat, 'comment', 'common')
+    && (pick(flat, 'text') !== undefined || pick(flat, 'id') !== undefined);
+  if (flat && isFlat) {
+    const id = strOf(pick(flat, 'id', 'comment_id', 'reply_id'));
+    const text = strOf(pick(flat, 'text'));
+    if (!id && !text) return null;
+    return {
+      id,
+      isReply: boolOf(pick(flat, 'isReply', 'is_reply')),
+      userId: strOf(pick(flat, 'userId', 'user_id')),
+      serviceId: numOf(pick(flat, 'serviceId', 'service_id')) || 1,
+      liked: boolOf(pick(flat, 'liked')),
+      text,
+      images: arrOf(pick(flat, 'images')) as ParaComment['images'],
+      time: numOf(pick(flat, 'time')),
+      userName: strOf(pick(flat, 'userName', 'user_name')),
+      avatar: httpsOf(pick(flat, 'avatar')),
+      isAuthor: boolOf(pick(flat, 'isAuthor', 'is_author')),
+      isVip: boolOf(pick(flat, 'isVip', 'is_vip')),
+      titles: arrOf(pick(flat, 'titles')).map((t) => strOf(t)).filter(Boolean),
+      diggCount: numOf(pick(flat, 'diggCount', 'digg_count')),
+      replyCount: numOf(pick(flat, 'replyCount', 'reply_count')),
+      authorLiked: boolOf(pick(flat, 'authorLiked', 'author_liked')),
+      replyTo: strOf(pick(flat, 'replyTo', 'reply_to')),
+    };
+  }
+  const built = buildComment(raw, false);
+  return built.id || built.text ? built : null;
+}
+
+function recordOfStrings(value: unknown): Record<string, string> {
+  const rec = asRecord(value);
+  const out: Record<string, string> = {};
+  if (!rec) return out;
+  for (const [key, val] of Object.entries(rec)) {
+    const text = strOf(val);
+    if (key.trim() && text) out[key.trim()] = httpsOf(text) || text;
+  }
+  return out;
+}
+
+function entriesOf(value: unknown): DramaTimePointEntry[] {
+  const out: DramaTimePointEntry[] = [];
+  for (const item of arrOf(value)) {
+    const itemId = strOf(pick(item, 'item_id', 'itemId'));
+    if (!itemId) continue;
+    out.push({
+      itemId,
+      startPara: numOf(pick(item, 'start_para', 'startPara')),
+      startTime: numOf(pick(item, 'start_time', 'startTime')),
+      endTime: numOf(pick(item, 'end_time', 'endTime')),
+    });
+  }
+  return out.sort((a, b) => a.startTime - b.startTime || a.startPara - b.startPara);
+}
+
+function mapOfEntries(value: unknown): Record<string, DramaTimePointEntry[]> {
+  const rec = asRecord(value);
+  const out: Record<string, DramaTimePointEntry[]> = {};
+  if (!rec) return out;
+  for (const [key, val] of Object.entries(rec)) {
+    const list = entriesOf(val);
+    if (key.trim() && list.length) out[key.trim()] = list;
+  }
+  return out;
+}
+
+function mapOfLists(value: unknown): Record<string, string[]> {
+  const rec = asRecord(value);
+  const out: Record<string, string[]> = {};
+  if (!rec) return out;
+  for (const [key, val] of Object.entries(rec)) {
+    const list = arrOf(val)
+      .map((item) => strOf(pick(item, 'video_id', 'videoId')) || strOf(item))
+      .filter(Boolean);
+    if (key.trim() && list.length) out[key.trim()] = list;
+  }
+  return out;
+}
+
+/** dramaTimePoint(bookId) 原始 data -> 归一化映射表 */
+export function parseDramaTimePoint(raw: unknown): DramaTimePointMap {
+  const root = asRecord(pick(raw, 'data')) ?? asRecord(raw) ?? {};
+  return {
+    hasTtvInfo: boolOf(pick(root, 'has_ttv_info', 'hasTtvInfo')),
+    matchVideoId: strOf(pick(root, 'match_video_id', 'matchVideoId')),
+    videoCover: recordOfStrings(pick(root, 'video_cover_map', 'videoCoverMap')),
+    videoToNovel: {
+      ...mapOfEntries(pick(root, 'VideoToNovelMap', 'video_to_novel_map')),
+      ...mapOfEntries(pick(root, 'TtvVideoToNovelMap', 'ttv_video_to_novel_map')),
+    },
+    novelToVideo: mapOfLists(pick(root, 'NovelToVideoMap', 'novel_to_video_map')),
+  };
+}
+
+/** 映射表里有没有拿到可跳的剧：match_video_id 或封面表任一条都算 */
+export function dramaSeriesIdOf(map: DramaTimePointMap | null): string {
+  if (!map) return '';
+  if (map.matchVideoId) return map.matchVideoId;
+  const first = Object.keys(map.videoCover)[0];
+  if (first) return first;
+  return Object.keys(map.videoToNovel)[0] || '';
+}
