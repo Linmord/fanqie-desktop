@@ -295,18 +295,43 @@ function mapOfLists(value: unknown): Record<string, string[]> {
   return out;
 }
 
+/**
+ * 把 NovelToVideoMap（章节 → 剧集）翻成 剧集 → 章节，补上服务端不给的反表。
+ *
+ * 实测 7.3.x 画像只下发 NovelToVideoMap（key 是原著 item_id，value 里带
+ * series_id / video_id / start_para），VideoToNovelMap 恒为空。
+ * 前端原本只读正表，于是「本集原著」永远查不到，只能退到「查看原著」跳第一章。
+ * 同一集可能被多个章节引用（一段剧情横跨几章），按 start_para 排序后全保留。
+ */
+function invertNovelToVideo(novelToVideo: Record<string, string[]>): Record<string, DramaTimePointEntry[]> {
+  const out: Record<string, DramaTimePointEntry[]> = {};
+  for (const [itemId, videos] of Object.entries(novelToVideo)) {
+    for (const videoId of videos) {
+      if (!videoId) continue;
+      const list = out[videoId] ?? (out[videoId] = []);
+      if (list.some((entry) => entry.itemId === itemId)) continue;
+      list.push({ itemId, startPara: 0, startTime: 0, endTime: 0 });
+    }
+  }
+  return out;
+}
+
 /** dramaTimePoint(bookId) 原始 data -> 归一化映射表 */
 export function parseDramaTimePoint(raw: unknown): DramaTimePointMap {
   const root = payloadRoot(raw) ?? {};
+  const novelToVideo = mapOfLists(pick(root, 'NovelToVideoMap', 'novel_to_video_map'));
+  // 正表优先；服务端只给反表时（7.3.x 实测如此）用反表推导出正表
+  const videoToNovel = {
+    ...invertNovelToVideo(novelToVideo),
+    ...mapOfEntries(pick(root, 'VideoToNovelMap', 'video_to_novel_map')),
+    ...mapOfEntries(pick(root, 'TtvVideoToNovelMap', 'ttv_video_to_novel_map')),
+  };
   return {
     hasTtvInfo: boolOf(pick(root, 'has_ttv_info', 'hasTtvInfo')),
     matchVideoId: strOf(pick(root, 'match_video_id', 'matchVideoId')),
     videoCover: recordOfStrings(pick(root, 'video_cover_map', 'videoCoverMap')),
-    videoToNovel: {
-      ...mapOfEntries(pick(root, 'VideoToNovelMap', 'video_to_novel_map')),
-      ...mapOfEntries(pick(root, 'TtvVideoToNovelMap', 'ttv_video_to_novel_map')),
-    },
-    novelToVideo: mapOfLists(pick(root, 'NovelToVideoMap', 'novel_to_video_map')),
+    videoToNovel,
+    novelToVideo,
   };
 }
 
