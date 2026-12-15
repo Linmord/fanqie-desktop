@@ -570,8 +570,7 @@ export default function Drama() {
           <p className="drama-sub">{sub || '\u00a0'}</p>
         </div>
         <div className="drama-head-right">
-          {data && (
-            <>
+          <>
               <button
                 type="button"
                 className={`drama-head-action${switchOpen ? ' active' : ''}`}
@@ -629,8 +628,7 @@ export default function Drama() {
                 {downloading ? <LoadingOutlined /> : <DownloadOutlined />}
                 <span>{downloading ? '下载中' : downloadMode ? '取消选择' : '下载'}</span>
               </button>
-            </>
-          )}
+          </>
         </div>
       </header>
 
