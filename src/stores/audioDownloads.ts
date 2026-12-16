@@ -164,6 +164,8 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
     let narrationFailed = job.narrationFailed || 0;
     let index = job.nextIndex;
     patch(key, { state: 'downloading', message: '', error: '' });
+    // 主播分集缓存按「集」算，别把它写成章节
+    const unit = job.scope === 'episodes' ? '集' : '章';
 
     for (; index < job.chapters.length; index += 1) {
       if (flag.aborted) break;
@@ -299,12 +301,12 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
           current: '',
           percent: 0,
           overall: overallOf(job.total, done, failed, 0),
-          message: `已暂停，本次完成 ${done - failed} 章`,
+          message: `已暂停，本次完成 ${done - failed} ${unit}`,
           endedAt: Date.now(),
         });
         return;
       }
-      const message = `已停止：本次完成 ${done - failed} 章${failed ? `，失败 ${failed} 章` : ''}${textNote(narrationPending, narrationFailed)}`;
+      const message = `已停止：本次完成 ${done - failed} ${unit}${failed ? `，失败 ${failed} ${unit}` : ''}${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'canceled',
         current: '',
@@ -318,7 +320,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
     }
 
     if (failed > 0) {
-      const message = `听书缓存结束：成功 ${done - failed} 章，失败 ${failed} 章${textNote(narrationPending, narrationFailed)}`;
+      const message = `听书缓存结束：成功 ${done - failed} ${unit}，失败 ${failed} ${unit}${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'error',
         current: '',
@@ -329,7 +331,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
       });
       toastError(message);
     } else {
-      const message = `已缓存 ${done} 章听书音频${textNote(narrationPending, narrationFailed)}`;
+      const message = `已缓存 ${done} ${unit}听书音频${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'done',
         current: '',

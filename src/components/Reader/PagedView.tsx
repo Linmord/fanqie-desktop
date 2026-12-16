@@ -36,9 +36,8 @@ interface Props {
   onEdge: (dir: 1 | -1) => void;
   marked?: Set<number>;
   /** 双击某段：从该段开始听书，透传给 SegmentView */
-  onStartListen?: (chapterId: string, para: number) => void;
-  /** 听书条占着底部：给正文留出空间，别被播放条压住 */
-  listening?: boolean;
+  /** 正文缩放 */
+  zoom?: number;
 }
 
 /** 两页之间、栏与栏之间的空隙 */
@@ -73,8 +72,10 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   const pageW = Math.max(240, Math.min(pageW0, spread === 2 ? (avail - GAP) / 2 : avail));
   const viewW = spread * pageW + (spread - 1) * GAP;
   const step = viewW + GAP;
-  // 听书时底部有播放条 + 上移的翻页条，留 132px；白天/夜间都不让正文被压住
-  const viewH = Math.max(200, size.h - V_MARGIN - (props.listening ? 132 : V_MARGIN));
+  const zoom = Number.isFinite(props.zoom) && props.zoom ? props.zoom : 1;
+  const figureBaseMax = Math.round(Math.min(pageW, 680));
+  // 正文高度只随窗口和版式变化；听书条显示/隐藏不重新分页
+  const viewH = Math.max(200, size.h - V_MARGIN * 2);
 
   useEffect(() => {
     const el = outerRef.current;
@@ -187,15 +188,6 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
 
   useImperativeHandle(ref, () => ({ next: () => flip(1), prev: () => flip(-1), reveal, revealEl }));
 
-  // 点左右三分之一翻页，点中间切换工具栏；点到按钮或正在选字时不处理
-  const onClick = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button, a') || window.getSelection()?.toString()) return;
-    const w = outerRef.current?.clientWidth || window.innerWidth;
-    const x = e.clientX - (outerRef.current?.getBoundingClientRect().left || 0);
-    if (x < w / 3) flip(-1);
-    else if (x > (w * 2) / 3) flip(1);
-  };
-
   // 滚轮和触控板：一次手势只翻一页，惯性滚动停下 250ms 后才接受下一次
   const wheelLock = useRef(false);
   const wheelTimer = useRef<number>();
@@ -212,7 +204,7 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   };
 
   return (
-    <div className="reader-paged" ref={outerRef} onClick={onClick} onWheel={onWheel}>
+    <div className="reader-paged" ref={outerRef} onWheel={onWheel}>
       <div className="reader-page-view" style={{ width: viewW, height: viewH }}>
         <div
           ref={innerRef}
@@ -226,6 +218,8 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
             fontSize: settings.fontSize,
             lineHeight: settings.lineHeight,
             fontFamily: fontStack,
+            ['--reader-zoom' as string]: zoom,
+            ['--figure-base-max' as string]: `${figureBaseMax}px`,
           }}
         >
           {seg && (
@@ -237,7 +231,6 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
               onRetry={props.onRetry}
               onLogin={props.onLogin}
               marked={props.marked}
-              onStartListen={props.onStartListen}
             />
           )}
         </div>

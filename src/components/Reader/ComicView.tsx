@@ -419,6 +419,7 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
   // 不能从 0 起——从 0 起等于先把画面拽回正中再滑，肉眼就是先跳一下。
   const offsetRef = useRef(0);
   const startRef = useRef<{ x: number; y: number; lock: null | 'x' | 'y' } | null>(null);
+  const suppressClickRef = useRef(false);
   // 位移动画自己用 requestAnimationFrame 逐帧推，不走 CSS transition。
   // 走 CSS 的话，动画期间只要目标值被重算一次（量宽、图片解码、React 重渲染），
   // 浏览器就会「从当前位置以新目标重新起跑 340ms」，快速连翻时叠起来就是重度闪屏。
@@ -653,8 +654,13 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
       // 走 turn（带滑动动画）而不是 flip（瞬切）：瞬切会把整条从「当前页居中」
       // 直接跳到「下一页居中」，屏幕上那一帧是新位置、但新页的图可能还没解码好，
       // 看起来就是闪一下。快速连按时尤其明显。
-      if (e.key === 'ArrowRight') { e.preventDefault(); turn((nextSide === 1 ? 1 : -1) as 1 | -1); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); turn((nextSide === 1 ? -1 : 1) as 1 | -1); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        turn((nextSide === 1 ? 1 : -1) as 1 | -1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        turn((nextSide === 1 ? -1 : 1) as 1 | -1);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -664,6 +670,7 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
     // 动画还在飞的这 340ms 里按住不跟手：截停到半路反而会跳。
     // 短到几乎察觉不到，等它落位再按就是了。
     if (turningRef.current) return;
+    suppressClickRef.current = false;
     startRef.current = { x: e.clientX, y: e.clientY, lock: null };
     // 拖动期间轨道不许自己改基准：手指按在图上时量宽一抖，跟手的图就跳一格
     busyRef.current = true;
@@ -698,6 +705,7 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
       busyRef.current = false;
       return;
     }
+    suppressClickRef.current = true;
     slideTo(e.clientX - s.x);
   };
 
@@ -755,6 +763,12 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
       className={'comic-paged' + (perView > 1 ? ' comic-paged-fixed comic-paged-n' + perView : '')}
       ref={boxRef}
       style={zoom && zoom !== 1 ? ({ '--comic-zoom': zoom } as unknown as React.CSSProperties) : undefined}
+      onClick={(e) => {
+        if (!suppressClickRef.current) return;
+        suppressClickRef.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}

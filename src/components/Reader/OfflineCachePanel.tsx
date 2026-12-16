@@ -120,6 +120,7 @@ export default function OfflineCachePanel({
           toneKey: downloadTone,
           toneLabel: audioTones.find((tone) => tone.key === downloadTone)?.title,
           book: liveBook,
+          episodeTotal: narrationEpisodes.length,
         });
       } else {
         syncAudioDownloads(
@@ -162,10 +163,9 @@ export default function OfflineCachePanel({
       setAudioTones(live);
       return;
     }
-    const toneBookId = audioBookId === bookId && audioEditionId ? audioEditionId : bookId;
     let dropped = false;
     setAudioLoading(true);
-    api.audioTones(toneBookId)
+    api.audioTones(bookId)
       .then((list) => {
         if (!dropped) setAudioTones(list);
       })
@@ -566,7 +566,7 @@ export default function OfflineCachePanel({
                 className="btn-primary"
                 onClick={() => audioJob && resumeAudioJob(audioJob.key)}
               >
-                <CaretRightOutlined /> 继续缓存（剩 {audioJob ? audioJob.total - audioJob.done : 0} 章）
+                <CaretRightOutlined /> 继续缓存（剩 {audioJob ? audioJob.total - audioJob.done : 0} {episodeMode ? '集' : '章'}）
               </button>
             ) : (
               <button
@@ -590,7 +590,7 @@ export default function OfflineCachePanel({
 
           {audioBusy && (
             <p className="cache-tip">
-              正在处理 {audioJob?.done}/{audioJob?.total} 章
+              正在处理 {audioJob?.done}/{audioJob?.total} {episodeMode ? '集' : '章'}
               {audioJob?.current ? ` · ${audioJob.current}` : ''}
               {audioJob?.percent ? ` · ${audioJob.percent}%` : ''}
               {audioJob?.failed ? ` · 失败 ${audioJob.failed}` : ''}
@@ -599,7 +599,7 @@ export default function OfflineCachePanel({
           {audioJob && !audioBusy && audioState !== 'queued' && (
             <p className="cache-tip">
               {audioJob.message || (audioJob.state === 'done' ? '已完成' : '已结束')}
-              {audioJob.failed ? ` · 失败 ${audioJob.failed} 章` : ''}
+              {audioJob.failed ? ` · 失败 ${audioJob.failed} ${episodeMode ? '集' : '章'}` : ''}
             </p>
           )}
           {audioError && <p className="cache-err">{audioError}</p>}
