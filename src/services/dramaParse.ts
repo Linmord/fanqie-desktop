@@ -105,6 +105,61 @@ function parseJSONValue(value: unknown): unknown {
   }
 }
 
+type VipLevel = 'vip' | 'svip';
+
+function vipLevelOfValue(value: unknown): VipLevel | undefined {
+  const text = strOf(value).toLowerCase();
+  if (text === 'svip') return 'svip';
+  if (text === 'vip') return 'vip';
+  return undefined;
+}
+
+function titleVipLevel(raw: unknown): VipLevel | undefined {
+  const title = asRecord(raw);
+  if (!title) return undefined;
+  const intro = asRecord(parseJSONValue(pick(title, 'intro'))) ?? asRecord(pick(title, 'intro'));
+  const values = [
+    pick(title, 'zh_title'),
+    pick(title, 'en_title'),
+    pick(intro, 'title_id'),
+    pick(intro, 'title_name'),
+  ];
+  let vip = false;
+  for (const value of values) {
+    const level = vipLevelOfValue(value);
+    if (level === 'svip') return 'svip';
+    if (level === 'vip') vip = true;
+  }
+  if (vip || boolOf(pick(title, 'is_vip_title'))) return 'vip';
+  return undefined;
+}
+
+function dramaVipLevelOf(tag: unknown): VipLevel | undefined {
+  let vip = false;
+  for (const raw of arrOf(pick(tag, 'user_title_info'))) {
+    const level = titleVipLevel(raw);
+    if (level === 'svip') return 'svip';
+    if (level === 'vip') vip = true;
+  }
+  if (vip) return 'vip';
+  return boolOf(pick(tag, 'is_vip')) ? 'svip' : undefined;
+}
+
+function dramaWriterOf(tag: unknown): boolean {
+  if (boolOf(pick(tag, 'is_author'))) return true;
+  for (const raw of arrOf(pick(tag, 'user_title_info'))) {
+    const title = asRecord(raw);
+    if (!title) continue;
+    if (boolOf(pick(title, 'is_author_title'))) return true;
+    const intro = asRecord(parseJSONValue(pick(title, 'intro'))) ?? asRecord(pick(title, 'intro'));
+    const zh = strOf(pick(title, 'zh_title')).toLowerCase();
+    const en = strOf(pick(title, 'en_title')).toLowerCase();
+    const id = strOf(pick(intro, 'title_id')).toLowerCase();
+    if (zh === '作家' || en === 'author' || id === 'author') return true;
+  }
+  return false;
+}
+
 /** 列表根节点：兼容 {data:{...}} 包装、纯对象和 JSON 文本三种回包 */
 function payloadRoot(raw: unknown): Rec | null {
   const rec = asRecord(parseJSONValue(raw));
@@ -128,6 +183,8 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
   const replyToBase = pick(replyToUser, 'base_info') ?? replyToUser;
 
   const score = numOf(pick(expand, 'score'));
+  const isWriter = dramaWriterOf(tag);
+  const vipLevel = dramaVipLevelOf(tag);
 
   return {
     id: strOf(pick(body, 'reply_id')) || strOf(pick(body, 'comment_id')),
@@ -140,8 +197,10 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
     time: numOf(pick(common, 'create_timestamp')),
     userName: strOf(pick(base, 'user_name')) || '番茄用户',
     avatar: httpsOf(pick(base, 'user_avatar')),
-    isAuthor: boolOf(pick(tag, 'is_author')),
-    isVip: boolOf(pick(tag, 'is_vip')),
+    isAuthor: isWriter,
+    isVip: !!vipLevel,
+    isWriter,
+    vipLevel,
     titles: [],
     diggCount: numOf(pick(stat, 'digg_count')),
     replyCount: numOf(pick(stat, 'reply_count')),
@@ -236,6 +295,10 @@ export function parseSentComment(raw: unknown): ParaComment | null {
     const id = strOf(pick(flat, 'id', 'comment_id', 'reply_id'));
     const text = strOf(pick(flat, 'text'));
     if (!id && !text) return null;
+    const isWriter = optionalBoolOf(pick(flat, 'isWriter', 'is_writer'))
+      ?? boolOf(pick(flat, 'isAuthor', 'is_author'));
+    const vipLevel = vipLevelOfValue(pick(flat, 'vipLevel', 'vip_level'))
+      ?? (boolOf(pick(flat, 'isVip', 'is_vip')) ? 'vip' : undefined);
     return {
       id,
       isReply: boolOf(pick(flat, 'isReply', 'is_reply')),
@@ -247,8 +310,10 @@ export function parseSentComment(raw: unknown): ParaComment | null {
       time: numOf(pick(flat, 'time')),
       userName: strOf(pick(flat, 'userName', 'user_name')),
       avatar: httpsOf(pick(flat, 'avatar')),
-      isAuthor: boolOf(pick(flat, 'isAuthor', 'is_author')),
-      isVip: boolOf(pick(flat, 'isVip', 'is_vip')),
+      isAuthor: isWriter,
+      isVip: !!vipLevel,
+      isWriter,
+      vipLevel,
       titles: arrOf(pick(flat, 'titles')).map((t) => strOf(t)).filter(Boolean),
       diggCount: numOf(pick(flat, 'diggCount', 'digg_count')),
       replyCount: numOf(pick(flat, 'replyCount', 'reply_count')),

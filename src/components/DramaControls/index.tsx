@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Popover, Slider } from 'antd';
+import { Popover } from 'antd';
 import {
   CaretRightOutlined,
   CommentOutlined,
@@ -7,17 +7,17 @@ import {
   FullscreenOutlined,
   MessageOutlined,
   MobileOutlined,
-  MutedOutlined,
   PauseOutlined,
-  SoundOutlined,
   StepBackwardOutlined,
   StepForwardOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
+import AudioVolumeControl from '@/components/AudioVolumeControl';
 import * as api from '@/services/api';
 import { patchAppState, readAppState } from '@/services/appState';
 import { useAccount } from '@/stores/account';
+import { usePlayerVolume } from '@/stores/playerVolume';
 import type { DramaPlay } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -463,6 +463,8 @@ interface Props {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   data: DramaPlay;
   portrait: boolean;
+  fullscreen: boolean;
+  onFullscreenChange: (on: boolean) => void;
   onTogglePortrait: () => void;
   onSwitch: (videoId: string) => void;
 }
@@ -472,6 +474,8 @@ export default function DramaControls({
   videoRef,
   data,
   portrait,
+  fullscreen,
+  onFullscreenChange,
   onTogglePortrait,
   onSwitch,
 }: Props) {
@@ -480,7 +484,10 @@ export default function DramaControls({
   const [cur, setCur] = useState(0);
   const [total, setTotal] = useState(0);
   const [rate, setRate] = useState(initialPrefs.rate);
-  const [volume, setVolume] = useState(initialPrefs.volume);
+  const volume = usePlayerVolume((s) => s.volume);
+  const muted = usePlayerVolume((s) => s.muted);
+  const setVolumePercent = usePlayerVolume((s) => s.setPercent);
+  const syncPlayerVolume = usePlayerVolume((s) => s.syncFromElement);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
   const [ratio, setRatio] = useState<(typeof RATIOS)[number]>(initialPrefs.ratio);
@@ -492,7 +499,6 @@ export default function DramaControls({
   const [danmakuError, setDanmakuError] = useState(false);
   // 弹幕正文里的表情码要和评论用同一份表情表，否则只显示 [笑哭] 原文
   const [emojis, setEmojis] = useState<Record<string, string>>({});
-  const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [shortcutHint, setShortcutHint] = useState('');
   const { user } = useAccount();
@@ -506,7 +512,6 @@ export default function DramaControls({
   const commentBlurTimer = useRef(0);
   const controlsHideTimer = useRef(0);
   const shortcutHintTimer = useRef(0);
-  const lastAudible = useRef(initialPrefs.volume > 0 ? initialPrefs.volume : 1);
   const episodeDuration = Math.max(
     0,
     Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
@@ -524,8 +529,8 @@ export default function DramaControls({
     const applyPreferences = () => {
       if (!el) return;
       el.playbackRate = rate;
-      el.volume = volume;
-      el.muted = volume <= 0;
+      if (el.muted !== muted) el.muted = muted;
+      if (Math.abs(el.volume - volume) > 0.001) el.volume = volume;
       el.style.objectFit = ratio;
     };
     applyPreferences();
@@ -536,11 +541,11 @@ export default function DramaControls({
       el.removeEventListener('loadedmetadata', applyPreferences);
       el.removeEventListener('canplay', applyPreferences);
     };
-  }, [data.videoId, rate, ratio, videoRef, volume]);
+  }, [data.videoId, muted, rate, ratio, videoRef, volume]);
 
   useEffect(() => {
-    writePlayerPrefs({ rate, volume, ratio, danmakuOn });
-  }, [danmakuOn, rate, ratio, volume]);
+    writePlayerPrefs({ rate, volume: muted ? 0 : volume, ratio, danmakuOn });
+  }, [danmakuOn, muted, rate, ratio, volume]);
 
   useEffect(() => {
     let alive = true;
@@ -562,13 +567,16 @@ export default function DramaControls({
       setTotal(el.duration || 0);
     };
     const onVolume = () => {
-      const next = el.muted ? 0 : el.volume;
-      setVolume(next);
-      if (next > 0) lastAudible.current = next;
+      const next = Number.isFinite(el.volume) ? Math.min(1, Math.max(0, el.volume)) : 0;
+      syncPlayerVolume(next, el.muted);
     };
     setPlaying(!el.paused);
     setCur(el.currentTime);
     setTotal(el.duration || 0);
+    syncPlayerVolume(
+      Number.isFinite(el.volume) ? Math.min(1, Math.max(0, el.volume)) : 1,
+      el.muted,
+    );
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('timeupdate', onTime);
@@ -581,13 +589,7 @@ export default function DramaControls({
       el.removeEventListener('durationchange', onTime);
       el.removeEventListener('volumechange', onVolume);
     };
-  }, [videoRef, data.videoId]);
-
-  useEffect(() => {
-    // 桌面壳走的是系统级全屏，不触发 fullscreenchange；统一订阅 api 的两种来源
-    void api.isFullScreen().then(setFullscreen);
-    return api.onFullScreenChange(setFullscreen);
-  }, []);
+  }, [videoRef, data.videoId, syncPlayerVolume]);
 
   const controlsPinned = volumeOpen || rateOpen || ratioOpen || resOpen || commentOpen;
 
@@ -705,17 +707,6 @@ export default function DramaControls({
     setRatioOpen(false);
   };
 
-  const setVolumeValue = (percent: number) => {
-    const next = Math.min(100, Math.max(0, percent)) / 100;
-    const el = videoRef.current;
-    if (el) {
-      el.muted = next <= 0;
-      el.volume = next;
-    }
-    setVolume(next);
-    if (next > 0) lastAudible.current = next;
-  };
-
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -739,10 +730,11 @@ export default function DramaControls({
         seek(el.currentTime + delta);
         setShortcutHint(`${delta > 0 ? '+' : ''}${delta} 秒`);
       } else {
-        const current = el.muted ? 0 : el.volume;
+        const state = usePlayerVolume.getState();
+        const current = state.muted ? 0 : state.volume;
         const delta = event.key === 'ArrowUp' ? 5 : -5;
         const percent = Math.round(current * 100) + delta;
-        setVolumeValue(percent);
+        setVolumePercent(percent);
         setShortcutHint(`音量 ${Math.min(100, Math.max(0, percent))}%`);
       }
       window.clearTimeout(shortcutHintTimer.current);
@@ -750,7 +742,7 @@ export default function DramaControls({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlsPinned, videoRef, volume]);
+  }, [controlsPinned, muted, videoRef, volume]);
 
   useEffect(() => () => window.clearTimeout(shortcutHintTimer.current), []);
 
@@ -766,21 +758,10 @@ export default function DramaControls({
     return `${m}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
   };
 
-  const volumePercent = Math.round(volume * 100);
   const prevEpisode = data.episodes.find((e) => e.index === data.index - 1);
   const nextEpisode = data.episodes.find((e) => e.index === data.index + 1);
 
-  // 全屏走 api.setFullScreen：桌面壳会同时把窗口切进系统级全屏（去边框铺满显示器），
-  // 只调元素 requestFullscreen 的话窗口边框还在，看起来就只是「占满窗体」。
-  const applyFullscreen = async (on: boolean) => {
-    try {
-      await api.setFullScreen(on);
-    } catch {
-      /* 外壳或浏览器不允许全屏时保持当前状态 */
-    }
-  };
-
-  const toggleFullscreen = () => applyFullscreen(!fullscreen);
+  const toggleFullscreen = () => onFullscreenChange(!fullscreen);
 
   return (
     <>
@@ -976,43 +957,12 @@ export default function DramaControls({
           >
             <MessageOutlined />
           </button>
-          <Popover
-            title="音量"
-            trigger="click"
+          <AudioVolumeControl
             placement="top"
-            rootClassName="drama-player-popover"
-            getPopupContainer={getPlayerPopupContainer}
-            open={volumeOpen}
+            className="drama-volume-control"
             onOpenChange={setVolumeOpen}
-            content={(
-              <div className="drama-volume-pop">
-                <div className="drama-volume-head">
-                  <span>{volumePercent}%</span>
-                  <button
-                    type="button"
-                    onClick={() => setVolumeValue(volumePercent > 0 ? 0 : lastAudible.current * 100 || 100)}
-                  >
-                    {volumePercent > 0 ? '静音' : '取消静音'}
-                  </button>
-                </div>
-                <Slider
-                  min={0}
-                  max={100}
-                  value={volumePercent}
-                  onChange={setVolumeValue}
-                  tooltip={{ formatter: (value) => `${value ?? 0}%` }}
-                />
-              </div>
-            )}
-          >
-            <button
-              className="drama-ctrl"
-              title={volumePercent > 0 ? `音量 ${volumePercent}%（点击调节）` : '已静音（点击调节）'}
-              aria-label="音量"
-            >
-              {volumePercent > 0 ? <SoundOutlined /> : <MutedOutlined />}
-            </button>
-          </Popover>
+            getPopupContainer={getPlayerPopupContainer}
+          />
           <button
             className={`drama-ctrl${portrait ? ' active' : ''}`}
             title={portrait ? '恢复横屏比例' : '竖屏 9:16'}
@@ -1026,7 +976,7 @@ export default function DramaControls({
             className="drama-ctrl"
             title={fullscreen ? '退出全屏' : '全屏'}
             aria-label={fullscreen ? '退出全屏' : '全屏'}
-            onClick={() => void toggleFullscreen()}
+            onClick={toggleFullscreen}
           >
             {fullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
           </button>

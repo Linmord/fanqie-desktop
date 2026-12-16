@@ -12,6 +12,7 @@ import { humanizeError, toastError, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import { readDramaWatchSeconds } from '@/services/dramaLocal';
+import { novelCommentBadges } from './commentBadges';
 
 /** 短剧一次拉满 100 条，到底给「加载更多」按钮，不做无限滚动 */
 const DRAMA_PAGE_SIZE = 100;
@@ -22,6 +23,8 @@ export type CommentDrawerMode = 'para' | 'drama-series' | 'drama-ep';
 
 interface Props {
   bookId: string;
+  /** 当前书籍作者名，仅用于“本书作者”精确身份兜底判断 */
+  bookAuthor?: string;
   itemId: string;
   /** 打开的段落；null 表示关闭（段评模式） */
   para: { index: number; text: string; count: number } | null;
@@ -44,6 +47,7 @@ interface ReplyTarget {
 
 const Ctx = createContext<{
   bookId: string;
+  bookAuthor: string;
   /** para=小说段评，drama=短剧评论 */
   kind: 'para' | 'drama';
   onReply: (root: ParaComment, target: ParaComment) => void;
@@ -62,6 +66,7 @@ const Ctx = createContext<{
   }>;
 }>({
   bookId: '',
+  bookAuthor: '',
   kind: 'para',
   onReply: () => {},
   emojis: {},
@@ -203,9 +208,11 @@ function LikeButton({ c }: { c: ParaComment }) {
 }
 
 function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment; children?: React.ReactNode }) {
-  const { onReply, canReply, onDelete, deletedIds } = useContext(Ctx);
+  const { bookId, bookAuthor, kind, onReply, canReply, onDelete, deletedIds } = useContext(Ctx);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const isWriter = c.isWriter ?? c.isAuthor;
+  const novelBadges = kind === 'drama' ? null : novelCommentBadges(c, { bookId, bookAuthor });
   const currentUserId = useAccount((s) => s.user?.id);
   const canDelete = !!onDelete && !!currentUserId && !!c.userId
     && c.userId === currentUserId && c.serviceId >= 2 && c.serviceId <= 4
@@ -231,9 +238,19 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
       <div className="cmt-main">
         <div className="cmt-user">
           <span className="cmt-name">{c.userName}</span>
-          {c.isAuthor && <span className="cmt-tag author">作者</span>}
-          {c.isVip && <span className="vip-badge">VIP</span>}
-          {c.titles.slice(0, 1).map((t) => <span key={t} className="cmt-tag">{t}</span>)}
+          {kind === 'drama'
+            ? isWriter && <span className="cmt-tag author">作家</span>
+            : novelBadges?.author && <span className="cmt-tag author">作者</span>}
+          {kind === 'drama' ? (
+            c.vipLevel === 'svip'
+              ? <span className="vip-badge svip">SVIP</span>
+              : (c.vipLevel === 'vip' || (!c.vipLevel && c.isVip)) && <span className="vip-badge">VIP</span>
+          ) : novelBadges?.vip === 'svip'
+            ? <span className="vip-badge svip">SVIP</span>
+            : novelBadges?.vip === 'vip' && <span className="vip-badge">VIP</span>}
+          {kind === 'drama'
+            ? c.titles.slice(0, 1).map((t) => <span key={t} className="cmt-tag">{t}</span>)
+            : novelBadges?.title && <span className="cmt-tag">{novelBadges.title}</span>}
         </div>
         {c.score ? <ScoreLine score={c.score} suffix={c.scoreSuffix} /> : null}
         <div className="cmt-text">
@@ -539,7 +556,7 @@ function Composer({
 }
 
 export default function CommentDrawer({
-  bookId, itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
+  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
 }: Props) {
   const { ready, init } = useAccount();
   const readerTheme = useReader((s) => s.settings.theme);
@@ -696,6 +713,7 @@ export default function CommentDrawer({
 
   const ctxValue = useMemo(() => ({
     bookId,
+    bookAuthor,
     kind: (isDrama ? 'drama' : 'para') as 'para' | 'drama',
     onReply,
     emojis,
@@ -706,7 +724,7 @@ export default function CommentDrawer({
     deletedIds,
     loadReplies,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [bookId, isDrama, emojis, loadReplies, onDelete, deletedIds]);
+  }), [bookId, bookAuthor, isDrama, emojis, loadReplies, onDelete, deletedIds]);
 
   const shownTotal = total || comments.length;
   const emptyText = isDrama
