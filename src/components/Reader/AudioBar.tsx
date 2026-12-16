@@ -9,6 +9,7 @@ import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import ProgressBar from '@/components/ProgressBar';
 import NarrationPanel from '@/components/NarrationPanel';
+import AudioVolumeControl from '@/components/AudioVolumeControl';
 import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
 
 const clock = (s: number) => {
@@ -33,6 +34,7 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
   const [sleepOpen, setSleepOpen] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
+  const [volumeOpen, setVolumeOpen] = useState(false);
   const [narrationOpen, setNarrationOpen] = useState(false);
   const [hover, setHover] = useState(false);
   const holdChange = useRef(onHoldChange);
@@ -42,8 +44,8 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
   }, [onHoldChange]);
 
   useEffect(() => {
-    onHoldChange?.(hover || toneOpen || rateOpen || sleepOpen || narrationOpen);
-  }, [hover, toneOpen, rateOpen, sleepOpen, narrationOpen, onHoldChange]);
+    onHoldChange?.(hover || toneOpen || rateOpen || volumeOpen || sleepOpen || narrationOpen);
+  }, [hover, toneOpen, rateOpen, volumeOpen, sleepOpen, narrationOpen, onHoldChange]);
 
   useEffect(() => () => holdChange.current?.(false), []);
 
@@ -88,7 +90,8 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
 
   const bar = (
     <div
-      className={`audio-bar${hidden ? ' bar-hidden' : ''}`}
+      className={`audio-bar${hidden ? ' bar-hidden' : ''}${narrationOpen ? ' narration-covered' : ''}`}
+      aria-hidden={narrationOpen || undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
@@ -157,6 +160,7 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
           onOpenChange={setRateOpen}
           options={AUDIO_RATES.map((r) => ({ value: r, label: `${r}x` }))}
         />
+        <AudioVolumeControl onOpenChange={setVolumeOpen} />
         <Popover
           open={sleepOpen}
           onOpenChange={setSleepOpen}

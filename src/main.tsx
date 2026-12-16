@@ -9,6 +9,8 @@ import { useReader } from './stores/reader';
 import { hydrateSidebarTabs } from './stores/tabs';
 import { restoreDownloadJobs } from './stores/downloadRestore';
 import { hydrateAppState as hydratePlayerPrefs } from './services/appState';
+import { hydratePlayerVolume } from './stores/playerVolume';
+import { useBackground } from './stores/background';
 import { readerAntdTheme, readerThemeVars } from './components/Reader/readerTheme';
 import { bindMessage } from './utils/toast';
 import './styles/index.css';
@@ -41,8 +43,10 @@ function Root() {
       try {
         await hydratePlayerPrefs();
         if (!alive) return;
+        hydratePlayerVolume();
         await hydrateSidebarTabs();
         await loadSettings().catch(() => undefined);
+        await useBackground.getState().init().catch(() => undefined);
         if (!alive) return;
         restoreDownloadJobs();
       } finally {

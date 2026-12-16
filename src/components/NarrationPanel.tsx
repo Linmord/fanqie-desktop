@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, ConfigProvider, Empty, Input, Spin, Tabs } from 'antd';
+import { Button, ConfigProvider, Empty, Input, Popover, Spin, Tabs } from 'antd';
 import {
-  CaretRightFilled, CheckCircleFilled, CloseOutlined, LoadingOutlined, PauseOutlined,
-  ReadOutlined, SearchOutlined, StepBackwardFilled, StepForwardFilled, UnorderedListOutlined,
+  CaretRightFilled, CheckCircleFilled, ClockCircleOutlined, CloseOutlined, LoadingOutlined,
+  PauseOutlined, ReadOutlined, SearchOutlined, StepBackwardFilled,
+  StepForwardFilled, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import type { ThemeConfig } from 'antd';
 import type { ReaderThemeStyle } from '@/components/Reader/readerTheme';
+import { fontStackOf } from '@/components/Reader/options';
+import AudioVolumeControl from '@/components/AudioVolumeControl';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { audioJobKey, useAudioDownloads } from '@/stores/audioDownloads';
+import { useFonts } from '@/stores/fonts';
+import { useReader } from '@/stores/reader';
 import { syncAudioCacheSet } from '@/services/audioLocal';
 import * as api from '@/services/api';
 
@@ -43,18 +48,29 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   const loading = useAudio((s) => s.loading);
   const time = useAudio((s) => s.time);
   const rate = useAudio((s) => s.rate);
+  const tones = useAudio((s) => s.tones);
   const changeRate = useAudio((s) => s.changeRate);
+  const changeTone = useAudio((s) => s.changeTone);
   const toggle = useAudio((s) => s.toggle);
   const step = useAudio((s) => s.step);
+  const sleepTimer = useAudio((s) => s.sleepTimer);
+  const readerFont = useReader((s) => s.settings.fontFamily);
+  const readerZoom = useReader((s) => s.settings.readerZoom);
+  const fontsReady = useFonts((s) => s.ready);
+  const fontStack = fontStackOf(readerFont, fontsReady);
+  const narrationZoom = Number.isFinite(readerZoom) && readerZoom > 0 ? readerZoom : 1;
   const [tab, setTab] = useState('script');
   const [query, setQuery] = useState('');
   const [downloadedIds, setDownloadedIds] = useState<Set<string>>(() => new Set());
   const audioJob = useAudioDownloads((s) => s.jobs[audioJobKey(bookId, toneKey)]);
   const downloadMark = audioJob ? `${audioJob.state}:${audioJob.done}:${audioJob.failed}` : '';
   const activeRef = useRef<HTMLButtonElement>(null);
-  const followingRef = useRef(true);
   const autoTextAttemptRef = useRef('');
   const [fullscreen, setFullscreen] = useState(true);
+
+  useEffect(() => {
+    void useFonts.getState().ensure(readerFont);
+  }, [readerFont]);
 
   useEffect(() => {
     if (open && toneKey.startsWith('abook:') && !episodes.length) void loadCatalog();
@@ -77,13 +93,14 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
         toneKey,
         toneLabel: audioJob?.toneLabel,
         bookTitle,
+        episodeTotal: episodes.length,
       });
     }).catch(() => undefined);
     return () => { alive = false; };
   }, [open, bookId, bookTitle, toneKey, episodes, downloadMark, audioJob?.toneLabel]);
 
   useEffect(() => {
-    if (!open || tab !== 'script' || !followingRef.current) return;
+    if (!open || tab !== 'script') return;
     activeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [open, tab, activePara, currentItem]);
 
@@ -111,7 +128,30 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"], [role="slider"]')) return;
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const audio = useAudio.getState();
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        if (!audio.narrationScript.length) return;
+        event.preventDefault();
+        const list = audio.narrationScript;
+        let pos = list.findIndex((item) => item.index === audio.narrationScriptPara);
+        if (pos < 0) pos = list.findIndex((item) => item.idx === audio.narrationScriptPara);
+        if (pos < 0) pos = event.key === 'ArrowDown' ? -1 : list.length;
+        const nextPos = Math.max(0, Math.min(list.length - 1, pos + (event.key === 'ArrowDown' ? 1 : -1)));
+        const paragraph = list[nextPos];
+        if (paragraph) audio.seekNarrationPara(paragraph.index);
+        return;
+      }
+      if (!Number.isFinite(audio.time.total) || audio.time.total <= 0) return;
+      event.preventDefault();
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+      audio.seek(Math.min(audio.time.total, Math.max(0, audio.time.cur + direction * 10)));
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -127,7 +167,6 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   }, [episodes, query]);
 
   const chooseEpisode = (id: string) => {
-    followingRef.current = true;
     autoTextAttemptRef.current = '';
     void playEpisode(id);
     setTab('script');
@@ -136,6 +175,12 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   const episodeAt = episodes.findIndex((episode) => episode.id === currentItem);
   const activeEpisode = episodeAt >= 0 ? episodeAt : currentIndex;
   const pct = Number.isFinite(time.total) && time.total > 0 ? (time.cur / time.total) * 100 : 0;
+  const narratorTones = tones.filter((tone) => tone.kind === 'narrator');
+  const sleepActive = (mode: 'chapters' | 'minutes', n: number) =>
+    sleepTimer?.mode === mode && sleepTimer.n === n;
+  const sleepLabel = sleepTimer
+    ? (sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`)
+    : '定时停播';
 
   if (!open) return null;
 
@@ -143,7 +188,11 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
     <ConfigProvider theme={antdTheme} getPopupContainer={() => (document.querySelector('.narration-stage') as HTMLElement) || document.body}>
       <div
         className={`narration-stage${fullscreen ? ' fullscreen' : ''}`}
-        style={themeVars}
+        style={{
+          ...themeVars,
+          ['--narration-font' as string]: fontStack,
+          ['--narration-zoom' as string]: narrationZoom,
+        }}
         data-reader-theme={themeVars.themeName}
         role="dialog"
         aria-modal="true"
@@ -225,8 +274,6 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                 {!!script.length && (
                   <div
                     className="narration-script"
-                    onWheel={() => { followingRef.current = false; }}
-                    onPointerDown={() => { followingRef.current = false; }}
                   >
                     {script.map((para) => {
                       const active = para.index === activePara;
@@ -236,7 +283,6 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                           ref={active ? activeRef : undefined}
                           className={`narration-para${active ? ' active' : ''}`}
                           onClick={() => {
-                            followingRef.current = true;
                             seekPara(para.index);
                           }}
                         >
@@ -246,7 +292,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                     })}
                   </div>
                 )}
-                {!!script.length && <div className="narration-script-hint">点击任意段落跳转；滚动后停止自动跟随</div>}
+                {!!script.length && <div className="narration-script-hint">点击任意段落跳转；上下切段，左右快退/快进 10 秒</div>}
               </div>
             ),
           },
@@ -283,6 +329,30 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
             <span>{clock(time.total)}</span>
           </div>
           <div className="narration-player-actions">
+            <Popover
+              trigger="click"
+              placement="top"
+              content={(
+                <div className="mini-tone-list">
+                  {narratorTones.length ? narratorTones.map((tone) => (
+                    <button
+                      key={tone.key}
+                      className={`mini-tone-item${tone.key === toneKey ? ' active' : ''}`}
+                      onClick={() => changeTone(tone.key)}
+                    >
+                      {tone.title}
+                    </button>
+                  )) : (
+                    <div className="mini-tone-item">暂无真人主播音色</div>
+                  )}
+                </div>
+              )}
+            >
+              <button className="audio-btn" title="音色选择" aria-label="音色选择">
+                <TeamOutlined />
+              </button>
+            </Popover>
+            <AudioVolumeControl placement="top" />
             <button
               className="audio-btn"
               title="上一集"
@@ -316,6 +386,53 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
             >
               {rate}x
             </button>
+            <Popover
+              trigger="click"
+              placement="top"
+              content={(
+                <div className="audio-sleep">
+                  <button
+                    className={!sleepTimer ? ' active' : ''}
+                    onClick={() => useAudio.getState().setSleepTimer(null)}
+                  >
+                    关闭
+                  </button>
+                  <button
+                    className={sleepActive('chapters', 3) ? ' active' : ''}
+                    onClick={() => useAudio.getState().setSleepTimer({ mode: 'chapters', n: 3 })}
+                  >
+                    3 章后
+                  </button>
+                  <button
+                    className={sleepActive('minutes', 30) ? ' active' : ''}
+                    onClick={() => useAudio.getState().setSleepTimer({ mode: 'minutes', n: 30 })}
+                  >
+                    30 分钟后
+                  </button>
+                  <div className="audio-sleep-custom">
+                    <button className={sleepActive('chapters', 1) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'chapters', n: 1 })}>1 章</button>
+                    <button className={sleepActive('chapters', 5) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'chapters', n: 5 })}>5 章</button>
+                    <button className={sleepActive('chapters', 10) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'chapters', n: 10 })}>10 章</button>
+                    <button className={sleepActive('chapters', 20) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'chapters', n: 20 })}>20 章</button>
+                  </div>
+                  <div className="audio-sleep-custom">
+                    <button className={sleepActive('minutes', 10) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'minutes', n: 10 })}>10 分</button>
+                    <button className={sleepActive('minutes', 60) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'minutes', n: 60 })}>60 分</button>
+                    <button className={sleepActive('minutes', 90) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'minutes', n: 90 })}>90 分</button>
+                    <button className={sleepActive('minutes', 120) ? ' active' : ''} onClick={() => useAudio.getState().setSleepTimer({ mode: 'minutes', n: 120 })}>120 分</button>
+                  </div>
+                </div>
+              )}
+            >
+              <button
+                className={`audio-btn audio-sleep-trigger${sleepTimer ? ' active' : ''}`}
+                title={sleepTimer ? sleepLabel : '定时停播'}
+                aria-label={sleepTimer ? `定时停播：${sleepLabel}` : '定时停播'}
+              >
+                <ClockCircleOutlined />
+                {sleepTimer && <span className="audio-sleep-dot" aria-hidden />}
+              </button>
+            </Popover>
           </div>
         </div>
         </div>

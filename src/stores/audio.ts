@@ -5,8 +5,9 @@ import type {
 } from '@/types';
 import * as api from '@/services/api';
 import { peekCatalog } from '@/services/catalog';
-import { rememberAudioListen } from '@/services/audioLocal';
+import { readLocalAudioHistory, rememberAudioListen } from '@/services/audioLocal';
 import { useReader } from '@/stores/reader';
+import { usePlayerVolume } from '@/stores/playerVolume';
 import { useSidebarTabs } from '@/stores/tabs';
 import { splitParagraphs } from '@/components/Reader/text';
 import { humanizeError, toastInfo, toastOk } from '@/utils/toast';
@@ -31,6 +32,81 @@ const keep = (key: string, v: number | string) => {
 const toneBookKey = (bookId: string) => `${TONE_KEY}:${bookId}`;
 /** 音色按书保存，避免一本真人书的主播 id 串到另一本书。 */
 export const savedToneForBook = (bookId: string) => (bookId ? loadStr(toneBookKey(bookId)) : '');
+
+type OfflineToneCandidate = {
+  key: string;
+  kind: 'narrator' | 'tts';
+  abookId: string;
+};
+
+const playableAudioInfo = (info: {
+  url?: string;
+  proxyUrl?: string;
+  cached?: boolean;
+}): boolean => Boolean(info.cached || info.proxyUrl || info.url);
+
+/** 断网时音色列表拉不到，只能验证真正属于本书的本地音色。不能因为书有
+ * audioBookId 就擅自选主播，否则只缓存了 AI 音色的书会起播失败；主播也要
+ * 验证对应音频或章映射确实可播，不能仅凭保存过的 key 猜。 */
+const offlineToneProbe = async (
+  bookId: string,
+  itemId: string,
+  abookId: string,
+  preferredTone = '',
+): Promise<AudioTone[]> => {
+  const record = readLocalAudioHistory().find((it) => it.book.id === bookId);
+  const candidates: OfflineToneCandidate[] = [];
+  const add = (raw: string) => {
+    const key = raw.trim();
+    if (!key) return;
+    if (key.startsWith('abook:')) {
+      const id = key.slice(6).trim();
+      if (!id || id === '0' || candidates.some((it) => it.key === key)) return;
+      candidates.push({ key: `abook:${id}`, kind: 'narrator', abookId: id });
+      return;
+    }
+    if (!/^\d+$/.test(key) || candidates.some((it) => it.key === key)) return;
+    candidates.push({ key, kind: 'tts', abookId: '' });
+  };
+
+  add(preferredTone);
+  add(savedToneForBook(bookId));
+  add(record?.toneKey || '');
+  for (const key of Object.keys(record?.chapterCache || {})) add(key);
+  for (const key of Object.keys(record?.episodeCache || {})) add(`abook:${key}`);
+  add(record?.abookId ? `abook:${record.abookId}` : '');
+  add(abookId ? `abook:${abookId}` : '');
+  add(DEFAULT_OFFLINE_TTS_TONE);
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate.kind === 'tts') {
+        const info = await api.audioPlayInfo(itemId, Number(candidate.key)) as {
+          url?: string; proxyUrl?: string; cached?: boolean;
+        };
+        if (playableAudioInfo(info)) {
+          return [{ key: candidate.key, kind: 'tts', title: '已缓存音色', description: '' }];
+        }
+        continue;
+      }
+      // 直接选集时 itemId 就是有声集；从正文进入时则是小说章，需要验证章映射。
+      const direct = await api.audioPlayInfo(itemId, 0) as {
+        url?: string; proxyUrl?: string; cached?: boolean;
+      };
+      if (playableAudioInfo(direct)) {
+        return [{ key: candidate.key, kind: 'narrator', title: '已缓存主播', description: '' }];
+      }
+      const narration = await api.audioNarration(bookId, itemId, candidate.abookId);
+      if (playableAudioInfo(narration) || narration.segments?.some((seg) => !!(seg.proxyUrl || seg.url))) {
+        return [{ key: candidate.key, kind: 'narrator', title: '已缓存主播', description: '' }];
+      }
+    } catch { /* 这个候选没有可用的本地缓存，继续试下一个 */ }
+  }
+  return [];
+};
+
+/** 断网兜底 AI 音色：优先上次保存的，没有就用实测各书通用的音色 1。 */
+const DEFAULT_OFFLINE_TTS_TONE = '1';
 
 type PrepProgress = { stage: string; percent: number };
 
@@ -106,6 +182,8 @@ interface AudioState {
   seekPara: (chapterId: string, para: number) => void;
   /** 按播放时间（秒）跳进度；时间轴未就绪时回退到当前段落 */
   seek: (sec: number) => void;
+  /** 直接继续播放，不清定时关闭等状态 */
+  resume: () => void;
   /** 设定定时关闭；传 null 取消 */
   setSleepTimer: (t: { mode: 'chapters' | 'minutes'; n: number } | null) => void;
   /** 暂停播放（定时关闭等场景用，不切换播放态） */
@@ -114,6 +192,18 @@ interface AudioState {
 
 /** 全局唯一的 audio 元素：Reader 卸载了也不销毁 */
 const el = new Audio();
+{
+  const initialVolume = usePlayerVolume.getState();
+  el.volume = initialVolume.volume;
+  el.muted = initialVolume.muted;
+  usePlayerVolume.subscribe((state, previous) => {
+    if (el.muted !== state.muted || previous.muted !== state.muted) el.muted = state.muted;
+    if (Math.abs(el.volume - state.volume) > 0.001) el.volume = state.volume;
+  });
+  el.addEventListener('volumechange', () => {
+    usePlayerVolume.getState().syncFromElement(el.volume, el.muted);
+  });
+}
 let token = 0;
 let pollTimer = 0;
 let points: AudioTimepoint[] = [];
@@ -379,12 +469,31 @@ export const useAudio = create<AudioState>((set, get) => {
     if (!abook) return Promise.resolve();
     const pending = catalogJobs.get(abook);
     if (pending) return pending;
-    const job = api.narrationCatalog(abook).then((list) => {
+    const setCatalog = (list: NarrationEpisode[]) => {
       const st = get();
       if (!st.toneKey.startsWith('abook:') || st.toneKey.slice(6) !== abook) return;
       const current = list.find((ep) => ep.id === st.narrationItemId);
       set({ narrationEpisodes: list, narrationIndex: current?.index ?? st.narrationIndex });
-    }).catch(() => undefined).finally(() => {
+    };
+    const localFallback = (): NarrationEpisode[] => {
+      const record = readLocalAudioHistory().find((it) => it.book.id === get().bookId);
+      const ids = record?.episodeCache?.[abook] || [];
+      return ids.map((id, index) => ({
+        id,
+        title: id === record?.episodeId && record.episodeTitle ? record.episodeTitle : `第${index + 1}集`,
+        index: id === record?.episodeId && typeof record.episodeIndex === 'number' ? record.episodeIndex : index,
+      }));
+    };
+    const job = api.narrationCatalog(abook).then((list) => {
+      if (list.length) setCatalog(list);
+      else {
+        const fallback = localFallback();
+        if (fallback.length) setCatalog(fallback);
+      }
+    }).catch(() => {
+      const fallback = localFallback();
+      if (fallback.length) setCatalog(fallback);
+    }).finally(() => {
       catalogJobs.delete(abook);
     });
     catalogJobs.set(abook, job);
@@ -485,10 +594,12 @@ export const useAudio = create<AudioState>((set, get) => {
           }
         }
         if (abook) void fetchNarrationCatalog(abook);
-        const playQueueAt = async (index: number, seekMs = 0): Promise<boolean> => {
+        const playQueueAt = async (index: number, seekMs = 0, targetPara?: number): Promise<boolean> => {
           if (tk !== token || index < 0 || index >= queue.length) return false;
           const generation = ++queueGeneration;
           const seg = queue[index];
+          const clipStartMs = Math.max(0, Number(seg.startMs) || 0);
+          const startAtMs = Math.max(clipStartMs, seekMs || 0);
           queueIndex = index;
           points = seg.points || [];
           backup = '';
@@ -500,10 +611,10 @@ export const useAudio = create<AudioState>((set, get) => {
             narrationItemId: seg.itemId,
             narrationIndex: epIndex,
             chapterTitle: seg.title || ep?.title || chapter?.title || '',
-            para: index === 0 ? para : (points[0]?.para ?? get().para),
+            para: targetPara ?? (index === 0 ? para : (points[0]?.para ?? get().para)),
             loading: true,
             error: '',
-            time: { cur: 0, total: seg.duration || NaN },
+            time: { cur: startAtMs / 1000, total: seg.duration || NaN },
             ...(sameText ? {} : {
               narrationScript: [],
               narrationCues: [],
@@ -520,7 +631,7 @@ export const useAudio = create<AudioState>((set, get) => {
           };
           el.onloadedmetadata = () => {
             if (generation !== queueGeneration || tk !== token) return;
-            if (seekMs > 0) el.currentTime = seekMs / 1000;
+            if (startAtMs > 0) el.currentTime = startAtMs / 1000;
             el.onloadedmetadata = null;
           };
           endedHandler = () => {
@@ -555,11 +666,12 @@ export const useAudio = create<AudioState>((set, get) => {
           if (!match) return false;
           const index = Math.max(0, match.segment || 0);
           if (index === queueIndex) {
-            el.currentTime = (match.start || 0) / 1000;
+            const active = queue[queueIndex];
+            el.currentTime = Math.max(Number(active?.startMs) || 0, match.start || 0) / 1000;
             set({ para: wanted });
             return true;
           }
-          void playQueueAt(index, match.start || 0);
+          void playQueueAt(index, match.start || 0, wanted);
           return true;
         };
         const ok = await playQueueAt(startSegment, startMs);
@@ -794,7 +906,17 @@ export const useAudio = create<AudioState>((set, get) => {
         error: '',
       });
       try {
-        const list = await api.audioTones(get().audioBookId || bookId);
+        let list: AudioTone[] = [];
+        try {
+          list = await api.audioTones(bookId);
+        } catch (toneError) {
+          // 音色列表要联网，但断网时本地缓存的音频照样能播。先用缓存试探：
+          // 能拿到播放地址就合成最小音色列表继续起播，不把断网误报成"无音色"。
+          const fallback = await offlineToneProbe(bookId, episodeId || chapterId, get().audioBookId, preferredTone);
+          if (!fallback.length) throw toneError;
+          list = fallback;
+          set({ tones: list });
+        }
         if (get().bookId !== bookId || !get().open) return;
         set({ tones: list });
         if (!list.length) {
@@ -934,8 +1056,9 @@ export const useAudio = create<AudioState>((set, get) => {
         || (paragraph?.idx ?? -1) >= 0 && item.para >= paragraph!.idx && item.para <= paragraph!.idx + 1);
       if (!cue) return;
       if (isFinite(el.duration) && cue.start / 1000 <= el.duration) {
+        el.pause();
         el.currentTime = cue.start / 1000;
-        if (el.paused) el.play().catch(() => undefined);
+        el.play().catch(() => undefined);
       }
       set({ narrationScriptPara: paraIndex });
     },
@@ -958,6 +1081,11 @@ export const useAudio = create<AudioState>((set, get) => {
       el.playbackRate = v;
     },
     pause: () => el.pause(),
+    resume: () => {
+      const st = get();
+      if (!st.open) return;
+      el.play().catch(() => useAudio.setState({ playing: false, loading: false }));
+    },
     // 实际启动/取消定时器（模块级函数见文件末尾）
     setSleepTimer: (t) => applySleepTimer(t),
 
@@ -1097,6 +1225,15 @@ if (!(window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound) {
     const st = useAudio.getState();
     if (!st.open) return;
     const ms = el.currentTime * 1000;
+    const active = queue[queueIndex];
+    const clipEndMs = Math.max(0, Number(active?.endMs) || 0);
+    if (clipEndMs > 0 && ms >= clipEndMs && endedHandler) {
+      const done = endedHandler;
+      endedHandler = null;
+      el.pause();
+      done();
+      return;
+    }
     const nextTime = { cur: el.currentTime, total: el.duration };
     if (st.toneKey.startsWith('abook:') && st.narrationCues.length) {
       const cue = st.narrationCues.find((item) => ms >= item.start && ms < item.end);
