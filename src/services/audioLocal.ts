@@ -93,11 +93,10 @@ export function readLocalAudioHistory(): LocalAudioRecord[] {
 
 export function audioRecordCacheIDs(record: LocalAudioRecord): string[] {
   if (record.abookId) {
-    const episodes = record.episodeCache?.[record.abookId];
-    if (episodes?.length) return episodes;
+    return record.episodeCache?.[record.abookId] || [];
   }
-  if (record.toneKey && record.chapterCache?.[record.toneKey]?.length) {
-    return record.chapterCache[record.toneKey];
+  if (record.toneKey && record.chapterCache && record.toneKey in record.chapterCache) {
+    return record.chapterCache[record.toneKey] || [];
   }
   return record.cachedChapterIds || [];
 }
@@ -121,7 +120,10 @@ function writeLocalAudioHistory(items: LocalAudioRecord[]) {
 
 export function rememberAudioListen(input: RememberAudio) {
   const old = readLocalAudioHistory().find((it) => it.book.id === input.bookId);
-  const cached = new Set(old?.cachedChapterIds || []);
+  const switchedFromNarrator = !input.abookId && !!old?.abookId;
+  const cached = new Set(switchedFromNarrator
+    ? (input.toneKey ? old?.chapterCache?.[input.toneKey] || [] : [])
+    : old?.cachedChapterIds || []);
   const cachedChapterIds = [...cached].slice(-MAX_CACHED_CHAPTERS);
   const record: LocalAudioRecord = {
     book: fallbackBook(input.bookId, input.bookTitle, input.book || old?.book),
@@ -276,9 +278,6 @@ export function syncAudioCacheSet(input: {
       ? { episodeCache: { ...(base.episodeCache || {}), [input.cacheKey]: ids } }
       : { chapterCache: { ...(base.chapterCache || {}), [input.cacheKey]: ids } }),
   };
-  if (episodeMode && input.cacheKey === record.abookId) {
-    record.cachedChapterIds = ids;
-  }
   if (episodeMode && !record.episodeId && ids.length) {
     record.episodeId = ids[0];
   }
