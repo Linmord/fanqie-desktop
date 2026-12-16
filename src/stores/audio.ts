@@ -41,6 +41,8 @@ interface StartArgs {
   para: number;
   toneKey?: string;
   episodeId?: string;
+  /** 正文双击起播：选定 AI 音色后立即高亮目标段，真人主播不生效。 */
+  manualHighlight?: boolean;
 }
 
 interface NarrationSelection {
@@ -75,6 +77,7 @@ interface AudioState {
   narrationScript: NarrationParagraph[];
   narrationCues: NarrationCue[];
   narrationScriptPara: number;
+  narrationManualPara: number;
   narrationTextLoading: boolean;
   narrationTextError: string;
   narrationTextPending: boolean;
@@ -121,6 +124,7 @@ let queueIndex = 0;
 let endedHandler: (() => void) | null = null;
 let textToken = 0;
 let seekNarratorChapterPara: ((para: number) => boolean) | null = null;
+let manualSeekAtMs = -1;
 const catalogJobs = new Map<string, Promise<void>>();
 const narrationTextCache = new Map<string, { script: NarrationParagraph[]; cues: NarrationCue[] }>();
 const NARRATION_TEXT_TIMEOUT = 20_000;
@@ -405,7 +409,7 @@ export const useAudio = create<AudioState>((set, get) => {
 
   const playChapter = async (
     chId: string, para: number, tone: string, allowFallback = true, tried: string[] = [],
-    narrationSelection?: NarrationSelection,
+    narrationSelection?: NarrationSelection, manualPara = -1,
   ) => {
     const tk = ++token;
     sleepPaused = false;
@@ -417,9 +421,11 @@ export const useAudio = create<AudioState>((set, get) => {
     queueIndex = 0;
     endedHandler = null;
     seekNarratorChapterPara = null;
+    manualSeekAtMs = -1;
     backup = '';
     const chapter = chapterOf(chId);
     const previous = get();
+    const narrator = tone.startsWith('abook:');
     const preserveNarrationText = tone.startsWith('abook:')
       && previous.toneKey === tone
       && previous.chapterId === chId
@@ -433,6 +439,7 @@ export const useAudio = create<AudioState>((set, get) => {
       prep: null,
       time: { cur: 0, total: NaN },
       narrationDirect: false,
+      narrationManualPara: narrator ? -1 : manualPara,
       ...(preserveNarrationText ? {} : {
         narrationItemId: narrationSelection?.itemId || '',
         narrationIndex: narrationSelection?.index ?? -1,
@@ -444,7 +451,6 @@ export const useAudio = create<AudioState>((set, get) => {
       }),
     });
     try {
-      const narrator = tone.startsWith('abook:');
       const abook = narrator ? (tone.slice(6) || get().audioBookId) : '';
       const info: AudioNarration = narrator
         ? await api.audioNarration(get().bookId, chId, abook)
@@ -502,9 +508,13 @@ export const useAudio = create<AudioState>((set, get) => {
               narrationScript: [],
               narrationCues: [],
               narrationScriptPara: -1,
+              narrationManualPara: -1,
             }),
           });
-          if (abook && seg.itemId) void requestNarrationText(abook, seg.itemId);
+          if (abook && seg.itemId) {
+            void requestNarrationText(abook, seg.itemId);
+            pollProgress(tk, seg.itemId, '0');
+          }
           el.onerror = () => {
             if (generation === queueGeneration) failPlayback(tk, tone);
           };
@@ -528,7 +538,11 @@ export const useAudio = create<AudioState>((set, get) => {
           el.playbackRate = get().rate;
           try {
             await el.play();
-            return tk === token && generation === queueGeneration;
+            const live = tk === token && generation === queueGeneration;
+            if (live && abook && seg.itemId) {
+              void api.preheatNarrationNext?.(abook, seg.itemId).catch(() => undefined);
+            }
+            return live;
           } catch (e) {
             if (tk !== token || generation !== queueGeneration) return false;
             if (e instanceof DOMException && e.name === 'AbortError') return false;
@@ -556,12 +570,26 @@ export const useAudio = create<AudioState>((set, get) => {
         backup = ttsInfo.backupUrl;
         pollProgress(tk, chId, tone);
         points = ttsInfo.points || [];
-        const from = para > 0
-          ? points.find((p) => p.para !== TITLE_PARA && p.para >= para)
+        const targetPara = get().narrationManualPara >= 0 ? get().narrationManualPara : para;
+        const targetPoint = targetPara > 0
+          ? points.find((p) => p.para !== TITLE_PARA && p.para >= targetPara)
           : undefined;
+        if (targetPoint) manualSeekAtMs = targetPoint.start;
+        else if (targetPara === 0) manualSeekAtMs = 0;
         el.onerror = () => failPlayback(tk, tone);
         el.onloadedmetadata = () => {
-          if (from && tk === token) el.currentTime = from.start / 1000;
+          if (tk !== token) return;
+          const wanted = get().narrationManualPara >= 0 ? get().narrationManualPara : targetPara;
+          const point = wanted > 0
+            ? points.find((p) => p.para !== TITLE_PARA && p.para >= wanted)
+            : undefined;
+          if (point) {
+            manualSeekAtMs = point.start;
+            el.currentTime = point.start / 1000;
+          } else if (wanted === 0) {
+            manualSeekAtMs = 0;
+            el.currentTime = 0;
+          }
           el.onloadedmetadata = null;
         };
         endedHandler = null;
@@ -634,12 +662,14 @@ export const useAudio = create<AudioState>((set, get) => {
         narrationScript: [],
         narrationCues: [],
         narrationScriptPara: -1,
+        narrationManualPara: -1,
       }),
       narrationTextError: '',
       narrationTextPending: false,
       time: { cur: 0, total: NaN },
     });
     void requestNarrationText(abook, id);
+    pollProgress(tk, id, '0');
     try {
       const info = await api.audioPlayInfo(id, 0);
       if (tk !== token) return;
@@ -667,6 +697,7 @@ export const useAudio = create<AudioState>((set, get) => {
       el.src = url;
       el.playbackRate = get().rate;
       await el.play();
+      void api.preheatNarrationNext?.(abook, id).catch(() => undefined);
       if (tk !== token) return;
       await fetchNarrationCatalog(abook);
       if (tk !== token) return;
@@ -684,6 +715,7 @@ export const useAudio = create<AudioState>((set, get) => {
       );
     } catch (e) {
       if (tk !== token) return;
+      stopPoll();
       if (e instanceof DOMException && e.name === 'AbortError') return;
       const message = e instanceof DOMException && e.name === 'NotSupportedError'
         ? '本集音频加载失败，点击播放键重试'
@@ -712,6 +744,7 @@ export const useAudio = create<AudioState>((set, get) => {
     narrationScript: [],
     narrationCues: [],
     narrationScriptPara: -1,
+    narrationManualPara: -1,
     narrationTextLoading: false,
     narrationTextError: '',
     narrationTextPending: false,
@@ -724,7 +757,7 @@ export const useAudio = create<AudioState>((set, get) => {
     prep: null,
     sleepTimer: null,
 
-    start: async ({ bookId, bookTitle, chapterId, para, toneKey: preferredTone, episodeId }) => {
+    start: async ({ bookId, bookTitle, chapterId, para, toneKey: preferredTone, episodeId, manualHighlight }) => {
       const chapters = useReader.getState().chapters;
       activeBookId = bookId;
       const cachedBook = peekCatalog(bookId)?.book;
@@ -753,6 +786,7 @@ export const useAudio = create<AudioState>((set, get) => {
         narrationScript: [],
         narrationCues: [],
         narrationScriptPara: -1,
+        narrationManualPara: -1,
         narrationTextLoading: false,
         narrationTextError: '',
         narrationTextPending: false,
@@ -784,7 +818,7 @@ export const useAudio = create<AudioState>((set, get) => {
           await playEpisode(episodeId);
           return;
         }
-        await playChapter(chapterId, para, tone.key);
+        await playChapter(chapterId, para, tone.key, true, [], undefined, manualHighlight ? para : -1);
       } catch (e) {
         if (get().bookId !== bookId) return;
         set({ tones: [], loading: false, error: humanizeError(e, '获取音色失败') });
@@ -822,6 +856,7 @@ export const useAudio = create<AudioState>((set, get) => {
         narrationScript: [],
         narrationCues: [],
         narrationScriptPara: -1,
+        narrationManualPara: -1,
         narrationTextLoading: false,
         narrationTextError: '',
         narrationTextPending: false,
@@ -930,7 +965,8 @@ export const useAudio = create<AudioState>((set, get) => {
       const st = get();
       if (!st.open) return;
       if (chapterId !== st.chapterId) {
-        void playChapter(chapterId, para, st.toneKey);
+        const manualPara = st.toneKey.startsWith('abook:') ? -1 : para;
+        void playChapter(chapterId, para, st.toneKey, true, [], undefined, manualPara);
         return;
       }
       if (st.toneKey.startsWith('abook:')) {
@@ -942,11 +978,12 @@ export const useAudio = create<AudioState>((set, get) => {
         toastInfo('本章真人主播音频暂未支持听读同步');
         return;
       }
+      set({ para, narrationManualPara: para });
       const p = para > 0
         ? points.find((t) => t.para !== TITLE_PARA && t.para >= para)
         : undefined;
       if (p) {
-        set({ para });
+        manualSeekAtMs = p.start;
         el.currentTime = p.start / 1000;
         return;
       }
@@ -955,12 +992,12 @@ export const useAudio = create<AudioState>((set, get) => {
         // 要么就近落到最后一个时间点，要么明确提示不支持同步。
         const last = [...points].reverse().find((t) => t.para !== TITLE_PARA);
         if (last && !st.toneKey.startsWith('abook:')) {
-          set({ para });
+          manualSeekAtMs = last.start;
           el.currentTime = last.start / 1000;
         } else toastInfo('本章暂未支持听读同步');
         return;
       }
-      set({ para });
+      manualSeekAtMs = 0;
       el.currentTime = 0;
     },
 
@@ -1071,8 +1108,23 @@ if (!(window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound) {
       }
     }
     const p = points.find((t) => ms >= t.start && ms < t.end);
-    if (p && p.para !== st.para && !st.narrationDirect) useAudio.setState({ time: nextTime, para: p.para });
-    else useAudio.setState({ time: nextTime });
+    if (!st.narrationDirect && st.narrationManualPara >= 0) {
+      const reachedPoint = p?.para === st.narrationManualPara;
+      const reachedTime = manualSeekAtMs >= 0 && Math.abs(ms - manualSeekAtMs) <= 600;
+      if (reachedPoint || reachedTime) {
+        useAudio.setState({
+          time: nextTime,
+          ...(p ? { para: p.para } : {}),
+          narrationManualPara: -1,
+        });
+      } else {
+        useAudio.setState({ time: nextTime });
+      }
+    } else if (p && p.para !== st.para && !st.narrationDirect) {
+      useAudio.setState({ time: nextTime, para: p.para });
+    } else {
+      useAudio.setState({ time: nextTime });
+    }
   });
   el.addEventListener('playing', () => {
     stopPoll();

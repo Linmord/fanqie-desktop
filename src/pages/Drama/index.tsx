@@ -19,7 +19,7 @@ import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
-import { rememberDramaWatch } from '@/services/dramaLocal';
+import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
 import { patchAppState, readAppState } from '@/services/appState';
 import { parseDramaTimePoint } from '@/services/dramaParse';
 import type { Book, Chapter, DramaPlay, DramaTimePointEntry, DramaTimePointMap } from '@/types';
@@ -152,13 +152,16 @@ export default function Drama() {
   const activeEpRef = useRef<HTMLButtonElement | null>(null);
   const lastSave = useRef(0);
   const lastCloudSave = useRef(0);
+  const watchTick = useRef(0);
   const gestureLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const prewarmTimerRef = useRef<number | undefined>(undefined);
   const prewarmGenerationRef = useRef(0);
   const prewarmKeyRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
-  const loggedIn = useAccount((s) => !!s.user);
+  const user = useAccount((s) => s.user);
+  const loggedIn = !!user;
+  const viewerKey = user?.id || 'guest';
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
@@ -355,6 +358,7 @@ export default function Drama() {
     (videoId: string) => {
       const v = videoRef.current;
       if (v) persistWatch(v.currentTime, true);
+      watchTick.current = 0;
       setSwitching(true);
       setError('');
       // 记下换集前是否在画中画里，新片源 canplay 后自动接回去
@@ -421,10 +425,21 @@ export default function Drama() {
     anyVideo.requestPictureInPicture().catch(() => undefined);
   };
 
-  // 进度每 3 秒落一次盘，别给 localStorage 添麻烦
+  // 进度每 3 秒落一次盘，别给 localStorage 添麻烦。
+  // 同时按实际播放墙钟累计观看时长，发送评论时回传 watch_duration。
   const onTimeUpdate = () => {
     const v = videoRef.current;
-    if (v) persistWatch(v.currentTime);
+    if (!v) return;
+    const now = performance.now();
+    if (v.paused || v.ended || v.currentTime <= 0) {
+      watchTick.current = 0;
+    } else if (watchTick.current > 0) {
+      addDramaWatchSeconds(seriesId, viewerKey, (now - watchTick.current) / 1000);
+      watchTick.current = now;
+    } else {
+      watchTick.current = now;
+    }
+    persistWatch(v.currentTime);
   };
 
   // 换集或首次进页后进入「准备中」，能播了再收起来
@@ -672,6 +687,7 @@ export default function Drama() {
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
   const onEnded = () => {
+    watchTick.current = 0;
     if (nextEpisode && !nextEpisode.needUnlock) {
       playEpisode(nextEpisode.videoId);
       return;
@@ -924,8 +940,12 @@ export default function Drama() {
                   schedulePrewarm();
                   resumePip();
                 }}
+                onPlay={() => {
+                  watchTick.current = performance.now();
+                }}
                 onTimeUpdate={onTimeUpdate}
                 onPause={() => {
+                  watchTick.current = 0;
                   // 换源/切换集时 load() 也会触发 pause，别把旧集的时间写到新集上
                   if (switching || preparing) return;
                   const v = videoRef.current;

@@ -1,12 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Drawer, Empty, Input, Spin, Tabs } from 'antd';
-import { CheckCircleFilled, ReadOutlined, SearchOutlined, UnorderedListOutlined } from '@ant-design/icons';
-import { useAudio } from '@/stores/audio';
+import { createPortal } from 'react-dom';
+import { Button, ConfigProvider, Empty, Input, Spin, Tabs } from 'antd';
+import {
+  CaretRightFilled, CheckCircleFilled, CloseOutlined, LoadingOutlined, PauseOutlined,
+  ReadOutlined, SearchOutlined, StepBackwardFilled, StepForwardFilled, UnorderedListOutlined,
+} from '@ant-design/icons';
+import type { ThemeConfig } from 'antd';
+import type { ReaderThemeStyle } from '@/components/Reader/readerTheme';
+import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { audioJobKey, useAudioDownloads } from '@/stores/audioDownloads';
 import { syncAudioCacheSet } from '@/services/audioLocal';
 import * as api from '@/services/api';
 
-export default function NarrationPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+const clock = (seconds: number) => {
+  if (!Number.isFinite(seconds)) return '--:--';
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+};
+
+export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: {
+  open: boolean;
+  onClose: () => void;
+  themeVars: ReaderThemeStyle;
+  antdTheme: ThemeConfig;
+}) {
   const episodes = useAudio((s) => s.narrationEpisodes);
   const currentItem = useAudio((s) => s.narrationItemId);
   const currentIndex = useAudio((s) => s.narrationIndex);
@@ -22,7 +39,14 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
   const seekPara = useAudio((s) => s.seekNarrationPara);
   const loadCatalog = useAudio((s) => s.loadNarrationCatalog);
   const retryText = useAudio((s) => s.retryNarrationText);
-  const [tab, setTab] = useState('episodes');
+  const playing = useAudio((s) => s.playing);
+  const loading = useAudio((s) => s.loading);
+  const time = useAudio((s) => s.time);
+  const rate = useAudio((s) => s.rate);
+  const changeRate = useAudio((s) => s.changeRate);
+  const toggle = useAudio((s) => s.toggle);
+  const step = useAudio((s) => s.step);
+  const [tab, setTab] = useState('script');
   const [query, setQuery] = useState('');
   const [downloadedIds, setDownloadedIds] = useState<Set<string>>(() => new Set());
   const audioJob = useAudioDownloads((s) => s.jobs[audioJobKey(bookId, toneKey)]);
@@ -30,6 +54,7 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
   const activeRef = useRef<HTMLButtonElement>(null);
   const followingRef = useRef(true);
   const autoTextAttemptRef = useRef('');
+  const [fullscreen, setFullscreen] = useState(true);
 
   useEffect(() => {
     if (open && toneKey.startsWith('abook:') && !episodes.length) void loadCatalog();
@@ -59,8 +84,8 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
 
   useEffect(() => {
     if (!open || tab !== 'script' || !followingRef.current) return;
-    activeRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [open, tab, activePara]);
+    activeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [open, tab, activePara, currentItem]);
 
   useEffect(() => {
     if (!open) {
@@ -79,6 +104,22 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
     retryText();
   }, [open, tab, currentItem, loadingText, script.length, textError, textPending, retryText]);
 
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
   const filtered = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase();
     if (!keyword) return episodes;
@@ -92,20 +133,35 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
     setTab('script');
   };
 
-  return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      width={Math.min(430, window.innerWidth - 24)}
-      placement="right"
-      className="narration-drawer"
-      title={(
-        <div className="narration-drawer-title">
-          <span>真人主播</span>
-          {currentIndex >= 0 && <small>当前第 {currentIndex + 1} 集</small>}
-        </div>
-      )}
-    >
+  const episodeAt = episodes.findIndex((episode) => episode.id === currentItem);
+  const activeEpisode = episodeAt >= 0 ? episodeAt : currentIndex;
+  const pct = Number.isFinite(time.total) && time.total > 0 ? (time.cur / time.total) * 100 : 0;
+
+  if (!open) return null;
+
+  return createPortal(
+    <ConfigProvider theme={antdTheme} getPopupContainer={() => (document.querySelector('.narration-stage') as HTMLElement) || document.body}>
+      <div
+        className={`narration-stage${fullscreen ? ' fullscreen' : ''}`}
+        style={themeVars}
+        data-reader-theme={themeVars.themeName}
+        role="dialog"
+        aria-modal="true"
+        aria-label="真人主播"
+      >
+        <div className="narration-panel">
+          <div className="narration-panel-header">
+            <button className="narration-panel-close" onClick={onClose} aria-label="关闭"><CloseOutlined /></button>
+            <strong>真人主播</strong>
+            {currentIndex >= 0 && <small>当前第 {currentIndex + 1} 集</small>}
+            <button
+              className="narration-panel-fullscreen"
+              onClick={() => setFullscreen((value) => !value)}
+              aria-label={fullscreen ? '退出全屏' : '全屏'}
+            >
+              {fullscreen ? '退出全屏' : '全屏'}
+            </button>
+          </div>
       <Tabs
         activeKey={tab}
         onChange={setTab}
@@ -196,6 +252,75 @@ export default function NarrationPanel({ open, onClose }: { open: boolean; onClo
           },
         ]}
       />
-    </Drawer>
+        <div className="narration-player-bar">
+          <div className="narration-player-line">
+            <span>{clock(time.cur)}</span>
+            <span
+              className="narration-player-progress"
+              title={`${clock(time.cur)} / ${clock(time.total)}`}
+              role="slider"
+              aria-label="播放进度"
+              aria-valuemin={0}
+              aria-valuemax={Number.isFinite(time.total) && time.total > 0 ? 100 : 0}
+              aria-valuenow={pct}
+              tabIndex={0}
+              onClick={(event) => {
+                if (!Number.isFinite(time.total) || time.total <= 0) return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+                useAudio.getState().seek(ratio * time.total);
+              }}
+              onKeyDown={(event) => {
+                if (!Number.isFinite(time.total) || time.total <= 0) return;
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                const next = Math.min(100, Math.max(0, pct + (event.key === 'ArrowRight' ? 5 : -5)));
+                useAudio.getState().seek((next / 100) * time.total);
+              }}
+            >
+              <i style={{ width: `${pct}%` }} />
+            </span>
+            <span>{clock(time.total)}</span>
+          </div>
+          <div className="narration-player-actions">
+            <button
+              className="audio-btn"
+              title="上一集"
+              disabled={activeEpisode <= 0}
+              onClick={() => step(-1)}
+            >
+              <StepBackwardFilled />
+            </button>
+            <button
+              className="audio-btn audio-play"
+              title={playing ? '暂停' : '播放'}
+              onClick={toggle}
+            >
+              {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
+            </button>
+            <button
+              className="audio-btn"
+              title="下一集"
+              disabled={activeEpisode < 0 || activeEpisode >= episodes.length - 1}
+              onClick={() => step(1)}
+            >
+              <StepForwardFilled />
+            </button>
+            <button
+              className="audio-btn narration-rate"
+              title={`倍速 ${rate}x`}
+              onClick={() => {
+                const index = AUDIO_RATES.indexOf(rate);
+                changeRate(AUDIO_RATES[(index + 1) % AUDIO_RATES.length]);
+              }}
+            >
+              {rate}x
+            </button>
+          </div>
+        </div>
+        </div>
+      </div>
+    </ConfigProvider>,
+    document.body,
   );
 }

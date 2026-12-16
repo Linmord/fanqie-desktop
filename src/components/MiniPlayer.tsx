@@ -403,7 +403,12 @@ export default function MiniPlayer() {
         </Popover>
       </div>
     </div>
-    <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} />
+    <NarrationPanel
+      open={narrationOpen}
+      onClose={() => setNarrationOpen(false)}
+      themeVars={themeVars}
+      antdTheme={antdReaderTheme}
+    />
     </div>
     </ConfigProvider>
   );

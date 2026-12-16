@@ -117,6 +117,8 @@ export default function Reader() {
   const listening = useAudio((s) => s.open && s.bookId === bookId);
   const audioChapterId = useAudio((s) => (s.open && s.bookId === bookId ? s.chapterId : ''));
   const audioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.para : -1));
+  // AI 朗读时双击段落要求高亮立刻跟上，不等音频缓冲/时间轴；真人主播仍按音频时间走。
+  const manualAudioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.narrationManualPara : -1));
 
   // ---- 漫画 ----
   // 判定：只认详情页给的 comic 结论。
@@ -568,15 +570,16 @@ export default function Reader() {
       setCurrent(audioChapterId);
     }
 
-    const raw = audioPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(audioPara);
+    const trackedPara = manualAudioPara >= 0 ? manualAudioPara : audioPara;
+    const raw = trackedPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(trackedPara);
     const scope = containerRef.current?.querySelector<HTMLElement>(`[data-seg="${CSS.escape(audioChapterId)}"]`);
-    const el = audioPara === TITLE_PARA
+    const el = trackedPara === TITLE_PARA
       ? scope?.querySelector<HTMLElement>('.reader-chapter-title') || null
       : raw >= 0
         ? scope?.querySelector<HTMLElement>(`.reader-para[data-para="${raw}"]`) || null
         : null;
     if (!el) return;
-    const key = `${audioChapterId}:${audioPara}`;
+    const key = `${audioChapterId}:${trackedPara}`;
     const changed = key !== hlKeyRef.current || hlElRef.current !== el;
     if (changed) {
       hlElRef.current?.classList.remove('reader-listening');
@@ -587,7 +590,7 @@ export default function Reader() {
     forceRevealRef.current = false;
     if (settings.followAudio && (changed || force)) revealListenEl(el, force);
   }, [
-    listening, audioChapterId, audioPara, settings.followAudio, segments, chapters,
+    listening, audioChapterId, audioPara, manualAudioPara, settings.followAudio, segments, chapters,
     currentId, paged, isComic, jump, setCurrent, wakeTick, autoPaused,
   ]);
 
@@ -1030,11 +1033,14 @@ export default function Reader() {
     const audio = useAudio.getState();
     // 已在听另一本书时双击段落：切换到这本书并从该段开始
     if (audio.open && audio.bookId !== bookId) {
-      void audio.start({ bookId, bookTitle, chapterId, para: idx });
+      void audio.start({ bookId, bookTitle, chapterId, para: idx, manualHighlight: true });
       return;
     }
-    if (audio.open && audio.bookId === bookId) audio.seekPara(chapterId, idx);
-    else void audio.start({ bookId, bookTitle, chapterId, para: idx });
+    if (audio.open && audio.bookId === bookId) {
+      audio.seekPara(chapterId, idx);
+    } else {
+      void audio.start({ bookId, bookTitle, chapterId, para: idx, manualHighlight: true });
+    }
   }, [bookId, bookTitle]);
 
   const onComment = useCallback((p: CommentPara) => {

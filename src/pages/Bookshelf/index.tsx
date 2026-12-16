@@ -19,6 +19,7 @@ import {
 } from '@/services/dramaLocal';
 import { readHistoryCache, writeHistoryCache } from '@/services/historyCache';
 import InlineLoading from '@/components/InlineLoading';
+import ProgressBar from '@/components/ProgressBar';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
 import type { Book, BookshelfItem, OfflineItem } from '@/types';
@@ -84,6 +85,7 @@ export default function Bookshelf() {
   // 否则整页离线段全是白框，看着像没下完
   const [coverErr, setCoverErr] = useState<Record<string, boolean>>({});
   const [localAudio, setLocalAudio] = useState<LocalAudioRecord[]>(readLocalAudioHistory);
+  const audioJobs = useAudioDownloads((s) => s.jobs);
   const [localDrama, setLocalDrama] = useState<LocalDramaRecord[]>(readLocalDramaHistory);
   const [audioStarting, setAudioStarting] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
@@ -109,6 +111,10 @@ export default function Bookshelf() {
       setShelfSelected(new Set());
     }
   }, [tab]);
+
+  useEffect(() => {
+    if (tab === 'offline') setLocalAudio(readLocalAudioHistory());
+  }, [tab, audioJobs]);
 
   // ---- 书架分组 ----
   const shelfGroups = useShelfGroups();
@@ -322,6 +328,12 @@ export default function Bookshelf() {
       return `${base} · 图 ${it.imagesDone || 0}/${it.images}`;
     }
     return base;
+  };
+
+  const offlineProgressValue = (it: OfflineItem) => {
+    const chapters = it.chapters || it.total;
+    if (!chapters) return undefined;
+    return Math.min(1, Math.max(0, (it.cached ?? it.done) / chapters));
   };
 
   const openBook = (book: Book, chapterId?: string) => {
@@ -800,9 +812,7 @@ export default function Bookshelf() {
             : it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
           {!it.drama && it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
         </div>
-        <div className="offline-track">
-          <div className="offline-fill" style={{ width: `${it.percent}%` }} />
-        </div>
+        <ProgressBar className="offline-progress" value={offlineProgressValue(it)} />
         <div className="bookshelf-progress">
           {offlineProgressText(it)}
         </div>
@@ -919,6 +929,10 @@ export default function Bookshelf() {
                         </div>
                         <div className="book-title" title={record.book.title}>{record.book.title}</div>
                         <div className="book-author">{record.book.author || '听书'}</div>
+                        <ProgressBar
+                          className="offline-progress"
+                          value={chapters ? Math.min(1, cached / chapters) : undefined}
+                        />
                         <div className="bookshelf-progress">
                           已缓存 {cached} {episodeMode ? '集' : `/ ${chapters} 章`}
                         </div>

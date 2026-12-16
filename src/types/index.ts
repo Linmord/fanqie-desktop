@@ -365,6 +365,15 @@ export interface NarrationScript {
   abookId: string;
   itemId: string;
   paragraphs: NarrationParagraph[];
+  cached?: boolean;
+}
+
+export interface NarrationTextCacheState {
+  abookId: string;
+  itemId: string;
+  script: boolean;
+  cues: boolean;
+  pending?: boolean;
 }
 
 export interface AudioNarrationSegment {
@@ -418,6 +427,8 @@ export interface ParaComment {
   score?: number;
   /** 评分后缀文案，如「推荐」 */
   scoreSuffix?: string;
+  /** 上游是否允许当前用户删除这条评论 */
+  canDelete?: boolean;
 }
 
 export interface CommentPage {

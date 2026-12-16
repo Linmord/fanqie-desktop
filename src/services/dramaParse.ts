@@ -67,6 +67,11 @@ function boolOf(value: unknown): boolean {
   return false;
 }
 
+function optionalBoolOf(value: unknown): boolean | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  return boolOf(value);
+}
+
 /** 头像/封面有时是 //host/path 或 http://，统一补成 https */
 function httpsOf(value: unknown): string {
   const url = strOf(value);
@@ -78,6 +83,11 @@ function httpsOf(value: unknown): string {
 
 function arrOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+/** 短剧评论 service_id 与 data_type 同源：2=剧评正文、3=纯评分、4=集评；其余按小说段评回退。 */
+function dramaServiceID(dataType: number) {
+  return dataType === 2 || dataType === 3 || dataType === 4 ? dataType : 1;
 }
 
 /**
@@ -123,7 +133,7 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
     id: strOf(pick(body, 'reply_id')) || strOf(pick(body, 'comment_id')),
     isReply,
     userId: strOf(pick(user, 'user_id')) || strOf(pick(base, 'user_id')),
-    serviceId: numOf(pick(common, 'service_id')) || 1,
+    serviceId: numOf(pick(common, 'service_id')) || dramaServiceID(numOf(pick(body, 'data_type'))),
     liked: boolOf(pick(action, 'user_digg')),
     text: strOf(deep(common, 'content', 'text')),
     images: [],
@@ -139,6 +149,7 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
     replyTo: strOf(pick(replyToBase, 'user_name')),
     score: score > 0 ? score : undefined,
     scoreSuffix: strOf(pick(expand, 'score_suffix_text')) || undefined,
+    canDelete: optionalBoolOf(pick(body, 'can_user_del')),
   };
 }
 
@@ -152,6 +163,8 @@ export interface DramaCommentPage {
   cursor: string;
   total: number;
   hasMore: boolean;
+  /** 服务端要求观看满多久才能评价（秒）；接口缺省时按 App 当前规则 5 分钟 */
+  watchThreshold: number;
 }
 
 /** 评论列表分页 */
@@ -180,7 +193,9 @@ export function parseDramaCommentPage(raw: unknown, pageSize = 100): DramaCommen
     : explicit === undefined
       ? !!cursor || comments.length >= pageSize
       : boolOf(explicit);
-  return { comments, cursor, total, hasMore };
+  const thresholdRaw = pick(pick(root, 'extra'), 'can_comment_threshold', 'canCommentThreshold');
+  const watchThreshold = thresholdRaw === undefined ? 300 : Math.max(0, numOf(thresholdRaw));
+  return { comments, cursor, total, hasMore, watchThreshold };
 }
 
 export interface DramaReplyPage {
@@ -225,7 +240,7 @@ export function parseSentComment(raw: unknown): ParaComment | null {
       id,
       isReply: boolOf(pick(flat, 'isReply', 'is_reply')),
       userId: strOf(pick(flat, 'userId', 'user_id')),
-      serviceId: numOf(pick(flat, 'serviceId', 'service_id')) || 1,
+      serviceId: numOf(pick(flat, 'serviceId', 'service_id')) || dramaServiceID(numOf(pick(flat, 'dataType', 'data_type'))),
       liked: boolOf(pick(flat, 'liked')),
       text,
       images: arrOf(pick(flat, 'images')) as ParaComment['images'],
@@ -239,6 +254,9 @@ export function parseSentComment(raw: unknown): ParaComment | null {
       replyCount: numOf(pick(flat, 'replyCount', 'reply_count')),
       authorLiked: boolOf(pick(flat, 'authorLiked', 'author_liked')),
       replyTo: strOf(pick(flat, 'replyTo', 'reply_to')),
+      score: numOf(pick(flat, 'score')),
+      scoreSuffix: strOf(pick(flat, 'scoreSuffix', 'score_suffix', 'scoreSuffixText', 'score_suffix_text')),
+      canDelete: optionalBoolOf(pick(flat, 'canDelete', 'can_delete', 'can_user_del')),
     };
   }
   const built = buildComment(raw, false);

@@ -212,7 +212,7 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
         </Popover>
       </div>
       {loading && !error && <ProgressBar className="audio-load-progress" value={prepValue} />}
-      <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} />
+      <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} themeVars={themeVars} antdTheme={antdReaderTheme} />
     </div>
   );
 

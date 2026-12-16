@@ -21,6 +21,37 @@ const KEY = 'fanqie.drama.history.v1';
 const STATE_KEY = 'dramaHistory';
 const PROGRESS_STATE_KEY = 'dramaProgress';
 const LIMIT = 80;
+const WATCH_PREFIX = 'fanqie.drama.watch.v1.';
+const WATCH_LIMIT_SECONDS = 365 * 24 * 60 * 60;
+
+function watchKey(seriesId: string, userId: string) {
+  return `${WATCH_PREFIX}${encodeURIComponent(userId || 'guest')}.${encodeURIComponent(seriesId)}`;
+}
+
+/** 当前账号在这部剧上的本地累计观看秒数，发送评论时随 watch_duration 回传。 */
+export function readDramaWatchSeconds(seriesId: string, userId: string): number {
+  if (!seriesId) return 0;
+  try {
+    const seconds = Number(localStorage.getItem(watchKey(seriesId, userId))) || 0;
+    return Math.max(0, Math.floor(seconds));
+  } catch {
+    return 0;
+  }
+}
+
+/** 只累加实际播放期间的墙钟时间，忽略暂停、倍速和失效跳转。 */
+export function addDramaWatchSeconds(seriesId: string, userId: string, delta: number): number {
+  if (!seriesId || !Number.isFinite(delta) || delta <= 0) return readDramaWatchSeconds(seriesId, userId);
+  try {
+    const key = watchKey(seriesId, userId);
+    const previous = Math.max(0, Number(localStorage.getItem(key)) || 0);
+    const next = Math.min(WATCH_LIMIT_SECONDS, previous + Math.min(delta, 30));
+    localStorage.setItem(key, String(next));
+    return Math.floor(next);
+  } catch {
+    return readDramaWatchSeconds(seriesId, userId);
+  }
+}
 
 export function readLocalDramaHistory(): LocalDramaRecord[] {
   const saved = readAppState()[STATE_KEY];

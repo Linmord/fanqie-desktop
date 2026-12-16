@@ -24,7 +24,9 @@ interface ReaderThemePalette {
   colorScheme: 'light' | 'dark';
 }
 
-export type ReaderThemeStyle = CSSProperties & ReaderThemePalette;
+export type ReaderThemeStyle = CSSProperties & ReaderThemePalette & {
+  themeName?: Exclude<ReaderThemeId, 'auto'>;
+};
 
 const LIGHT: ReaderThemePalette = {
   '--bg-primary': '#FAF9F5',
@@ -121,7 +123,7 @@ const OVERRIDES: Partial<Record<Exclude<ReaderThemeId, 'auto'>, Partial<ReaderTh
 export function readerThemeVars(theme: ReaderThemeId, appDark: boolean): ReaderThemeStyle {
   const resolved = theme === 'auto' ? (appDark ? 'night' : 'ivory') : theme;
   const base = resolved === 'night' || resolved === 'ink' ? DARK : LIGHT;
-  return { ...base, ...OVERRIDES[resolved] } as ReaderThemeStyle;
+  return { ...base, ...OVERRIDES[resolved], themeName: resolved };
 }
 
 export function readerAntdTheme(style: ReaderThemeStyle): ThemeConfig {
