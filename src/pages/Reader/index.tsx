@@ -19,7 +19,7 @@ import TocDrawer from '@/components/Reader/TocDrawer';
 import OfflineCachePanel from '@/components/Reader/OfflineCachePanel';
 import AudioBar from '@/components/Reader/AudioBar';
 import DramaJumpButton from '@/components/Reader/DramaJumpButton';
-import { fontStackOf } from '@/components/Reader/options';
+import { fontStackOf, THEMES } from '@/components/Reader/options';
 import { useAudio, TITLE_PARA } from '@/stores/audio';
 import { useReaderZoom, ZoomHint } from '@/components/Reader/useReaderZoom';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
@@ -31,7 +31,10 @@ import SegmentView, { type CommentPara } from '@/components/Reader/SegmentView';
 import PagedView, { type PagedHandle, type PagedTarget } from '@/components/Reader/PagedView';
 import ComicView, { canTurnPages, comicSrc, type ComicPageItem } from '@/components/Reader/ComicView';
 import { useAutoRead } from '@/components/Reader/useAutoRead';
+import { autoReadPauseReasons } from '@/components/Reader/autoReadEngine';
+import AutoReadProgressBar from '@/components/Reader/AutoReadProgressBar';
 import { useDragScroll } from '@/components/Reader/useDragScroll';
+import { resolveReaderPointerHit } from '@/components/Reader/pointerHit';
 import { useTheme } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -47,6 +50,28 @@ const PARA_FLASH_CSS = `
   transition: background-color 320ms ease;
 }
 `;
+
+const READER_OVERLAY_SELECTOR = [
+  '.ant-popover:not(.ant-popover-hidden)',
+  '.ant-dropdown:not(.ant-dropdown-hidden)',
+  '.ant-select-dropdown:not(.ant-select-dropdown-hidden)',
+  '.ant-drawer-open',
+  '.ant-modal-wrap',
+].join(',');
+
+function hasVisibleOverlay() {
+  return [...document.querySelectorAll(READER_OVERLAY_SELECTOR)].some((el) => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || opacityIsZero(style.opacity)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+}
+
+function opacityIsZero(value: string) {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed <= 0.01;
+}
 
 export default function Reader() {
   const { bookId, chapterId } = useParams<{ bookId: string; chapterId: string }>();
@@ -70,6 +95,17 @@ export default function Reader() {
   // 鼠标停在顶栏/底栏上时暂停自动收起，免得点按钮点一半栏没了
   const [chromeHover, setChromeHover] = useState(false);
   const [audioHold, setAudioHold] = useState(false);
+  // 两侧空白区悬停时的上一页/下一页提示
+  const [sideHot, setSideHot] = useState<'left' | 'right' | null>(null);
+  const [pointerIdle, setPointerIdle] = useState(false);
+  const pointerIdleTimerRef = useRef(0);
+  const sideBoundsRef = useRef<{
+    left: number;
+    right: number;
+    bottomLeft: number;
+    bottomRight: number;
+    bottomEnabled: boolean;
+  } | null>(null);
   const [fullScreen, setFullScreen] = useState(false);
   const [progress, setProgress] = useState(0);
   // 拖动进度条时预览的章节序号
@@ -86,6 +122,10 @@ export default function Reader() {
   // 自动阅读开关：漫画和小说共用。小说的两种模式都支持——
   // 滚动模式滚大半屏、翻页模式走一次翻页动画
   const [autoRun, setAutoRun] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [domOverlayOpen, setDomOverlayOpen] = useState(false);
+  const [autoCycleReset, setAutoCycleReset] = useState(0);
+  const bumpAutoCycle = useCallback(() => setAutoCycleReset((value) => value + 1), []);
   // 漫画上下模式的滚动容器，自动阅读拿它 scrollBy
   const comicBodyRef = useRef<HTMLDivElement | null>(null);
   // 自动阅读往前推一步：由 ComicView 按当前排版挂上来
@@ -111,12 +151,61 @@ export default function Reader() {
   const [posKey, setPosKey] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const paged = settings.readingMode === 'page';
-  // 正文缩放：只作用于正文，工具栏/目录/听书条保持原尺寸
-  const { zoom, hint: zoomHint } = useReaderZoom();
-  const effFontSize = Math.round(settings.fontSize * zoom * 10) / 10;
   const listening = useAudio((s) => s.open && s.bookId === bookId);
   const audioChapterId = useAudio((s) => (s.open && s.bookId === bookId ? s.chapterId : ''));
   const audioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.para : -1));
+  // AI 朗读时双击段落要求高亮立刻跟上，不等音频缓冲/时间轴；真人主播仍按音频时间走。
+  const manualAudioPara = useAudio((s) => (s.open && s.bookId === bookId ? s.narrationManualPara : -1));
+
+  // 正文里的 Ant Design 弹层/抽屉/下拉可能由子组件或 portal 打开；统一观察，避免漏掉菜单。
+  useEffect(() => {
+    let frame = 0;
+    const check = () => {
+      frame = 0;
+      const open = hasVisibleOverlay();
+      setDomOverlayOpen((previous) => (previous === open ? previous : open));
+    };
+    const schedule = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(check);
+    };
+    check();
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'aria-hidden'],
+    });
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+    };
+  }, []);
+
+  // 原生右键菜单没有可靠的关闭回调：打开时暂停，下一次点击/按键/滚动视为已关闭。
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    const onContextMenu = () => setContextMenuOpen(true);
+    const close = () => setContextMenuOpen(false);
+    root.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('pointerdown', close, true);
+    window.addEventListener('keydown', close, true);
+    window.addEventListener('wheel', close, { passive: true, capture: true });
+    window.addEventListener('blur', close);
+    document.addEventListener('visibilitychange', close);
+    return () => {
+      root.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('pointerdown', close, true);
+      window.removeEventListener('keydown', close, true);
+      window.removeEventListener('wheel', close, true);
+      window.removeEventListener('blur', close);
+      document.removeEventListener('visibilitychange', close);
+    };
+  }, []);
 
   // ---- 漫画 ----
   // 判定：只认详情页给的 comic 结论。
@@ -126,6 +215,7 @@ export default function Reader() {
     layout?: 'all' | 'vertical';
     dramaSeriesId?: string;
     title?: string;
+    author?: string;
     cover?: string;
   } | null>(null);
   const currentComicInfo = comicInfo?.bookId === bookId ? comicInfo : null;
@@ -138,6 +228,62 @@ export default function Reader() {
   const comicPaged = isComic && canTurnPages(comicImages, currentComicInfo?.layout);
   const comicMode: ComicMode = comicPaged ? settings.comicMode : 'vertical';
   const comicWidth = settings.comicWidth;
+  const { zoom, hint: zoomHint } = useReaderZoom(isComic ? 'comic' : 'reader');
+  const effFontSize = Math.round(settings.fontSize * zoom * 10) / 10;
+
+  // 原生文字选区独立标记，避免与 hover / 当前朗读色混为一体。
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    let raf = 0;
+
+    const clearSelectionMarks = () => {
+      root.querySelectorAll<HTMLElement>('[data-reader-selected]').forEach((node) => {
+        delete node.dataset.readerSelected;
+      });
+    };
+
+    const paintSelection = () => {
+      raf = 0;
+      const nodes = root.querySelectorAll<HTMLElement>('.reader-para, .reader-chapter-title');
+      const selection = window.getSelection();
+      let range: Range | null = null;
+      if (selection?.rangeCount && !selection.isCollapsed) {
+        const candidate = selection.getRangeAt(0);
+        const start = candidate.startContainer;
+        const parent = start.nodeType === Node.ELEMENT_NODE ? start : start.parentNode;
+        if (parent && root.contains(parent)) range = candidate;
+      }
+      nodes.forEach((node) => {
+        let selected = false;
+        if (range) {
+          try {
+            selected = range.intersectsNode(node);
+          } catch {
+            selected = false;
+          }
+        }
+        if (selected) node.dataset.readerSelected = 'true';
+        else delete node.dataset.readerSelected;
+      });
+    };
+
+    const scheduleSelection = () => {
+      if (!raf) raf = window.requestAnimationFrame(paintSelection);
+    };
+
+    if (isComic) {
+      clearSelectionMarks();
+      return;
+    }
+    document.addEventListener('selectionchange', scheduleSelection);
+    root.addEventListener('pointerup', scheduleSelection);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      document.removeEventListener('selectionchange', scheduleSelection);
+      root.removeEventListener('pointerup', scheduleSelection);
+    };
+  }, [isComic, paged, currentId]);
 
   // 本话图片的真实加载进度：整话预拉（并发 4），拉完一张算一张。
   // 失败也算完成，否则提示条永远退不掉；正文仍按 ComicView 的懒加载渲染。
@@ -245,6 +391,100 @@ export default function Reader() {
 
   /** 眼下这一页属于哪一话、第几张——页码提示和进度都读它 */
   const comicCurPage = comicPages[comicIndex];
+
+  // 量出正文/漫画实际占据的横向范围：两侧留白都是上一页/下一页的触发区
+  useEffect(() => {
+    const measure = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let left = vw;
+      let right = 0;
+      let bottomLeft = 0;
+      let bottomRight = 0;
+      let found = false;
+      if (isComic) {
+        document.querySelectorAll<HTMLElement>('.comic-img').forEach((img) => {
+          const r = img.getBoundingClientRect();
+          if (r.width < 20 || r.height < 20) return;
+          if (r.right <= 0 || r.left >= vw || r.bottom <= 0 || r.top >= vh) return;
+          left = Math.min(left, r.left);
+          right = Math.max(right, r.right);
+          if (r.left + r.width / 2 < vw / 2) bottomLeft = Math.max(bottomLeft, r.bottom);
+          else bottomRight = Math.max(bottomRight, r.bottom);
+          found = true;
+        });
+      } else {
+        const view = paged
+          ? document.querySelector<HTMLElement>('.reader-page-view')
+          : document.querySelector<HTMLElement>('.reader-body .reader-text');
+        if (view) {
+          const vr = view.getBoundingClientRect();
+          const cs = getComputedStyle(view);
+          const padL = parseFloat(cs.paddingLeft) || 0;
+          const padR = parseFloat(cs.paddingRight) || 0;
+          left = vr.left + padL;
+          right = vr.right - padR;
+          found = right > left;
+          if (paged) {
+            let lineLeft = vw;
+            let lineRight = 0;
+            let lb = 0;
+            let rb = 0;
+            let hasLine = false;
+            view.querySelectorAll<HTMLElement>('.reader-para, .reader-chapter-title').forEach((p) => {
+              const pr = p.getBoundingClientRect();
+              if (pr.bottom <= 0 || pr.top >= vh || pr.right <= 0 || pr.left >= vw) return;
+              const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+              let node = walker.nextNode();
+              while (node) {
+                if (node.nodeValue?.trim()) {
+                  const range = document.createRange();
+                  range.selectNodeContents(node);
+                  for (const rr of Array.from(range.getClientRects())) {
+                    if (rr.width <= 2 || rr.height <= 2) continue;
+                    if (rr.right <= 0 || rr.left >= vw || rr.bottom <= 0 || rr.top >= vh) continue;
+                    lineLeft = Math.min(lineLeft, rr.left);
+                    lineRight = Math.max(lineRight, rr.right);
+                    if (rr.left + rr.width / 2 < vw / 2) lb = Math.max(lb, rr.bottom);
+                    else rb = Math.max(rb, rr.bottom);
+                    hasLine = true;
+                  }
+                }
+                node = walker.nextNode();
+              }
+            });
+            if (hasLine) {
+              left = lineLeft;
+              right = lineRight;
+              bottomLeft = lb;
+              bottomRight = rb;
+            }
+          }
+        }
+      }
+      sideBoundsRef.current = found
+        ? {
+          left,
+          right,
+          bottomLeft,
+          bottomRight,
+          bottomEnabled: paged || (isComic && comicMode !== 'vertical'),
+        }
+        : null;
+    };
+    measure();
+    const timer = window.setTimeout(measure, 180);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', measure);
+    };
+  }, [
+    isComic, paged, comicMode, currentId, pageInfo.page, comicIndex, comicPages.length,
+    settings.fontSize, settings.lineHeight, settings.readerZoom, settings.comicZoom,
+    settings.pageWidth, settings.comicMode, segments.length,
+  ]);
+
   useEffect(() => {
     if (!bookId) return;
     let alive = true;
@@ -257,6 +497,7 @@ export default function Reader() {
           layout: d.comicLayout,
           dramaSeriesId: d.seriesId,
           title: d.title,
+          author: d.author,
           cover: d.cover,
         });
       }
@@ -489,6 +730,36 @@ export default function Reader() {
 
   useEffect(() => () => window.clearTimeout(autoTimerRef.current), []);
 
+  const wakePointer = useCallback(() => {
+    window.clearTimeout(pointerIdleTimerRef.current);
+    setPointerIdle(false);
+    pointerIdleTimerRef.current = window.setTimeout(() => {
+      pointerIdleTimerRef.current = 0;
+      setPointerIdle(true);
+      setSideHot(null);
+    }, 3000);
+  }, []);
+
+  const showPointer = useCallback(() => {
+    window.clearTimeout(pointerIdleTimerRef.current);
+    pointerIdleTimerRef.current = 0;
+    setPointerIdle(false);
+  }, []);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') showPointer();
+    };
+    window.addEventListener('blur', showPointer);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(pointerIdleTimerRef.current);
+      pointerIdleTimerRef.current = 0;
+      window.removeEventListener('blur', showPointer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [showPointer]);
+
   /** 听书跨章/跨段跳转期间，暂时别让滚动 track 把 currentId 改回旧章节，否则两边会互相拉扯。 */
   const holdFollowJump = () => {
     followJumpRef.current = true;
@@ -543,12 +814,12 @@ export default function Reader() {
       clearListenHighlight();
       return;
     }
-    if (autoPaused) return;
     const seg = segments.find((g) => g.chapter.id === audioChapterId);
     const chapter = chapters.find((c) => c.id === audioChapterId);
     const force = forceRevealRef.current;
     if (!seg) {
       // 章节还没进流里：保留 force，等 segments 到位后补一次 reveal
+      if (autoPaused) return;
       if (!settings.followAudio || !chapter || audioJumpRef.current === audioChapterId) return;
       audioJumpRef.current = audioChapterId;
       jump(chapter, 0);
@@ -557,26 +828,28 @@ export default function Reader() {
     audioJumpRef.current = '';
     // 翻页模式一次只排当前章；跟随开着就换到听书所在章
     if (settings.followAudio && paged && audioChapterId !== currentId) {
-      if (chapter && audioJumpRef.current !== audioChapterId) {
+      if (!autoPaused && chapter && audioJumpRef.current !== audioChapterId) {
         audioJumpRef.current = audioChapterId;
         jump(chapter, 0);
+        return;
       }
-      return;
+      if (!autoPaused) return;
     }
-    if (settings.followAudio && !paged && audioChapterId !== currentId) {
+    if (settings.followAudio && !autoPaused && !paged && audioChapterId !== currentId) {
       holdFollowJump();
       setCurrent(audioChapterId);
     }
 
-    const raw = audioPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(audioPara);
+    const trackedPara = manualAudioPara >= 0 ? manualAudioPara : audioPara;
+    const raw = trackedPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(trackedPara);
     const scope = containerRef.current?.querySelector<HTMLElement>(`[data-seg="${CSS.escape(audioChapterId)}"]`);
-    const el = audioPara === TITLE_PARA
+    const el = trackedPara === TITLE_PARA
       ? scope?.querySelector<HTMLElement>('.reader-chapter-title') || null
       : raw >= 0
         ? scope?.querySelector<HTMLElement>(`.reader-para[data-para="${raw}"]`) || null
         : null;
     if (!el) return;
-    const key = `${audioChapterId}:${audioPara}`;
+    const key = `${audioChapterId}:${trackedPara}`;
     const changed = key !== hlKeyRef.current || hlElRef.current !== el;
     if (changed) {
       hlElRef.current?.classList.remove('reader-listening');
@@ -585,9 +858,10 @@ export default function Reader() {
       hlKeyRef.current = key;
     }
     forceRevealRef.current = false;
-    if (settings.followAudio && (changed || force)) revealListenEl(el, force);
+    // 鼠标操作/浮层打开时只暂停自动翻页和滚动，高亮本身始终跟随朗读段
+    if (settings.followAudio && !autoPaused && (changed || force)) revealListenEl(el, force);
   }, [
-    listening, audioChapterId, audioPara, settings.followAudio, segments, chapters,
+    listening, audioChapterId, audioPara, manualAudioPara, settings.followAudio, segments, chapters,
     currentId, paged, isComic, jump, setCurrent, wakeTick, autoPaused,
   ]);
 
@@ -934,9 +1208,110 @@ export default function Reader() {
     syncAudioChapter(target.id);
   };
 
+  const cycleReaderTheme = () => {
+    const index = THEMES.findIndex((item) => item.value === settings.theme);
+    const next = THEMES[(index + 1) % THEMES.length];
+    void useReader.getState().updateSettings({ theme: next.value });
+  };
+
+  const stepVerticalComic = (dir: 1 | -1) => {
+    const box = comicBodyRef.current;
+    if (!box) return;
+    const blocks = [...box.querySelectorAll<HTMLElement>('.comic-page-block')];
+    if (!blocks.length) return;
+    const target = blocks[Math.max(0, Math.min(blocks.length - 1, comicIndex + dir))];
+    if (!target) return;
+    const top = box.getBoundingClientRect().top;
+    box.scrollTo({
+      top: box.scrollTop + target.getBoundingClientRect().top - top,
+      behavior: 'smooth',
+    });
+  };
+
+  const stepReaderPage = (dir: 1 | -1) => {
+    if (isComic) {
+      if (comicMode === 'vertical') stepVerticalComic(dir);
+      else {
+        const forwardKey = comicMode === 'manga' ? 'ArrowLeft' : 'ArrowRight';
+        const backwardKey = comicMode === 'manga' ? 'ArrowRight' : 'ArrowLeft';
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: dir > 0 ? forwardKey : backwardKey }));
+      }
+      return;
+    }
+    if (paged) {
+      if (dir > 0) pagedRef.current?.next();
+      else pagedRef.current?.prev();
+      return;
+    }
+    const body = bodyRef.current;
+    if (!body) return;
+    const overlap = effFontSize * settings.lineHeight * 2;
+    body.scrollBy({ top: dir * (body.clientHeight - overlap), behavior: 'smooth' });
+  };
+
+  /** 听书时上下键：切到上一段/下一段，并让高亮立刻跟上 */
+  const stepAudioPara = (dir: 1 | -1) => {
+    const audio = useAudio.getState();
+    const root = containerRef.current;
+    if (!root || !audio.open || audio.bookId !== bookId || !audio.chapterId) return;
+    const seg = useReader.getState().segments.find((g) => g.chapter.id === audio.chapterId);
+    const scope = root.querySelector<HTMLElement>(`[data-seg="${CSS.escape(audio.chapterId)}"]`);
+    if (!seg || !scope) return;
+    const items: { el: HTMLElement; idx: number }[] = [];
+    scope.querySelectorAll<HTMLElement>('.reader-para').forEach((el) => {
+      const raw = Number(el.dataset.para) || 0;
+      const idx = Math.max(0, seg.paraIdx?.[raw] ?? 0);
+      if (!items.length || items[items.length - 1].idx !== idx) items.push({ el, idx });
+    });
+    if (!items.length) return;
+    const current = audio.narrationManualPara >= 0 ? audio.narrationManualPara : audio.para;
+    let pos = items.findIndex((item) => item.idx === current);
+    if (pos < 0) pos = items.findIndex((item) => item.idx > current);
+    if (pos < 0) pos = dir > 0 ? items.length - 1 : 0;
+    const target = items[Math.max(0, Math.min(items.length - 1, pos + dir))];
+    if (!target) return;
+    const wasPlaying = audio.playing;
+    audio.pause();
+    audio.seekPara(audio.chapterId, target.idx);
+    const after = useAudio.getState();
+    const effective = after.narrationManualPara >= 0 ? after.narrationManualPara : after.para;
+    if (effective === target.idx) {
+      root.querySelectorAll('.reader-listening').forEach((el) => el.classList.remove('reader-listening'));
+      target.el.classList.add('reader-listening');
+      hlElRef.current = target.el;
+      forceRevealRef.current = true;
+      if (settings.followAudio) revealListenEl(target.el, true);
+    }
+    if (wasPlaying) {
+      window.setTimeout(() => {
+        const cur = useAudio.getState();
+        if (!cur.open || cur.bookId !== bookId || cur.error) return;
+        if (!cur.playing && !cur.loading) cur.resume();
+      }, effective === target.idx ? 90 : 30);
+    }
+  };
+
+  /** 两侧留白命中：返回上一页/下一页方向；命中不到返回 null */
+  const detectSideAt = useCallback((x: number, y: number): 'left' | 'right' | null => {
+    const root = containerRef.current;
+    const bounds = sideBoundsRef.current;
+    if (!root || !bounds) return null;
+    const target = document.elementFromPoint(x, y) as HTMLElement | null;
+    if (!target || !root.contains(target)) return null;
+    if (target.closest('button,a,input,textarea,select,label,[role="button"],[role="slider"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzone,.reader-sidezone,.narration-stage,.para-comment,.mini-player')) return null;
+    if (!target.closest('.reader-paged,.reader-page-view,.reader-body,.reader-text,.reader-seg,.comic-strip,.comic-paged,.comic-view,.comic-page-block,.comic-img')) return null;
+    const vw = window.innerWidth;
+    const inMargin = x < bounds.left - 2 || x > bounds.right + 2;
+    const halfBottom = x < vw / 2 ? bounds.bottomLeft : bounds.bottomRight;
+    const inBottom = bounds.bottomEnabled && halfBottom > 0 && y > halfBottom + 6;
+    if (!inMargin && !inBottom) return null;
+    return x < vw / 2 ? 'left' : 'right';
+  }, []);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       markUserBusy();
+      if (document.querySelector('.narration-stage')) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F') && !commentPara && !tocOpen) {
         e.preventDefault();
         if (searchOpen) focusSearch();
@@ -947,14 +1322,26 @@ export default function Reader() {
       if (commentPara || tocOpen || e.metaKey || e.ctrlKey || e.altKey) return;
       if ((e.target as HTMLElement).closest?.('input, textarea')) return;
       if (e.key === 'Escape') {
-        if (searchOpen) setSearchOpen(false);
-        else if (settingsOpen) setSettingsOpen(false);
+        if (searchOpen) {
+          setSearchOpen(false);
+          closeChromeForAuto();
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+          closeChromeForAuto();
+        }
         else if (fullScreen) api.toggleFullScreen();
         else nav(-1);
         return;
       }
-      if (e.key === 'f' || e.key === 'F') {
-        api.toggleFullScreen();
+      if (e.key === 'Tab') {
+        if (settingsOpen || searchOpen || cacheOpen) return;
+        e.preventDefault();
+        if (chromeVisible) {
+          setChromeVisible(false);
+          setChromeHover(false);
+        } else {
+          setChromeVisible(true);
+        }
         return;
       }
       if (e.key === 'b' || e.key === 'B') {
@@ -966,8 +1353,38 @@ export default function Reader() {
         setTocOpen(true);
         return;
       }
-      // 漫画的方向键由 ComicView 自己处理
-      if (isComic) return;
+      // 听书时：上下切上一段/下一段；真人讲书左右再负责快退/快进 10 秒
+      const audioNow = useAudio.getState();
+      if (audioNow.open && audioNow.bookId === bookId) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          stepAudioPara(e.key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
+        if (audioNow.toneKey.startsWith('abook:') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          e.preventDefault();
+          const total = audioNow.time.total;
+          if (Number.isFinite(total) && total > 0) {
+            audioNow.seek(Math.min(total, Math.max(0, audioNow.time.cur + (e.key === 'ArrowRight' ? 10 : -10))));
+          }
+          return;
+        }
+      }
+      if (autoRun && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', ' '].includes(e.key)) {
+        bumpAutoCycle();
+      }
+      const pageDir = e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp'
+        ? -1
+        : e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown'
+          ? 1
+          : 0;
+      if (isComic) {
+        if (comicMode === 'vertical' && pageDir) {
+          e.preventDefault();
+          stepReaderPage(pageDir);
+        }
+        return;
+      }
       // 翻页模式：左右、上下、空格、PageUp/PageDown 都是翻页
       if (paged) {
         const flip = (dir: 1 | -1) => {
@@ -995,10 +1412,10 @@ export default function Reader() {
         body.scrollBy({ top, behavior: 'smooth' });
       };
       switch (e.key) {
-        case 'ArrowDown': return scroll(60);
-        case 'ArrowUp': return scroll(-60);
-        case 'ArrowRight': e.preventDefault(); return goChapter(1);
-        case 'ArrowLeft': e.preventDefault(); return goChapter(-1);
+        case 'ArrowDown':
+        case 'ArrowRight': return scroll(body.clientHeight - overlap);
+        case 'ArrowUp':
+        case 'ArrowLeft': return scroll(-(body.clientHeight - overlap));
         case 'PageUp': return scroll(-(body.clientHeight - overlap));
         case 'PageDown':
         case ' ':
@@ -1030,11 +1447,14 @@ export default function Reader() {
     const audio = useAudio.getState();
     // 已在听另一本书时双击段落：切换到这本书并从该段开始
     if (audio.open && audio.bookId !== bookId) {
-      void audio.start({ bookId, bookTitle, chapterId, para: idx });
+      void audio.start({ bookId, bookTitle, chapterId, para: idx, manualHighlight: true });
       return;
     }
-    if (audio.open && audio.bookId === bookId) audio.seekPara(chapterId, idx);
-    else void audio.start({ bookId, bookTitle, chapterId, para: idx });
+    if (audio.open && audio.bookId === bookId) {
+      audio.seekPara(chapterId, idx);
+    } else {
+      void audio.start({ bookId, bookTitle, chapterId, para: idx, manualHighlight: true });
+    }
   }, [bookId, bookTitle]);
 
   const onComment = useCallback((p: CommentPara) => {
@@ -1075,16 +1495,60 @@ export default function Reader() {
     return true;
   }, [prependPrev]);
 
-  useAutoRead({
+  const chromeOpen = chromeVisible || chromeHover;
+  const showChrome = chromeOpen || audioHold || settingsOpen || tocOpen || cacheOpen || preview !== null;
+  const pauseReasons = autoReadPauseReasons({
+    chrome: chromeOpen,
+    settings: settingsOpen,
+    toc: tocOpen,
+    cache: cacheOpen,
+    comment: commentPara !== null,
+    search: searchOpen,
+    chapterPreview: preview !== null,
+    audioMenu: audioHold,
+    contextMenu: contextMenuOpen,
+    domOverlay: domOverlayOpen,
+  });
+  const autoSuspended = pauseReasons.length > 0;
+  const closeChromeForAuto = () => {
+    if (!autoRun) return;
+    setChromeVisible(false);
+    setChromeHover(false);
+  };
+
+  // 日漫从右往左翻：左侧留白是下一页，普通模式左侧是上一页
+  const mangaSideSwap = isComic && comicMode === 'manga';
+
+  const handleReaderClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const side = detectSideAt(e.clientX, e.clientY);
+    if (side) {
+      if (showChrome) {
+        setChromeVisible(false);
+        setChromeHover(false);
+      }
+      const next = mangaSideSwap ? side === 'left' : side === 'right';
+      stepReaderPage(next ? 1 : -1);
+      e.stopPropagation();
+      return;
+    }
+    if (!showChrome) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button,a,input,textarea,select,label,[role="button"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzones,.reader-sidezone,.narration-stage,.para-comment,.mini-player')) return;
+    if (target.closest('.reader-paged,.reader-page-view,.reader-body,.reader-text,.comic-strip,.comic-paged,.comic-view,.comic-page-block,.comic-img')) {
+      setChromeVisible(false);
+      setChromeHover(false);
+    }
+  };
+
+  const comicAutoRead = useAutoRead({
     enabled: autoRun && isComic,
+    suspended: autoSuspended,
     mode: comicMode,
     dwellMs: settings.autoReadMs,
     bodyRef: comicBodyRef,
-    // 这里不能传 currentId：跨章连读时章节会一路往前走，一换章 stepped 就被清掉，
-    // 定时器会误判"还没撑开"从而原地多停一拍。连读条本身是连续的，不需要重置。
-    resetKey: bookId,
+    resetKey: `${bookId}:${comicCurPage?.key || currentId}`,
     // 交给排版组件自己推：上下模式对齐到下一张图，左右模式走完整翻页动画。
-    // 老做法是外面直接改页码，画面"啪"地换过去，很生硬
     onStep: () => comicAdvanceRef.current?.() ?? false,
     onNextPage: comicAppend,
     onNextChapter: comicAppend,
@@ -1119,34 +1583,42 @@ export default function Reader() {
     pagedRef.current?.next();
   }, []);
 
-  // 漫画那边已经占用了 comicBodyRef，这里必须用正文的 bodyRef，否则滚不动
-  useAutoRead({
+  const novelAutoRead = useAutoRead({
     enabled: autoRun && !isComic && segments.length > 0,
+    suspended: autoSuspended,
     mode: 'vertical',
     dwellMs: settings.autoReadMs,
     bodyRef,
-    // 章换了要重置「已经推过一步」的判断，不然新章一上来就判到底连跳
-    resetKey: currentId,
+    resetKey: `${bookId}:${paged ? 'page' : 'scroll'}:${currentId}:${paged ? `${pageInfo.page}/${pageInfo.count}` : '0'}:${autoCycleReset}`,
     // 不传 onStep：小说没有排版组件那种「下一张图在哪」的信息，
     // 滚动交给钩子自己 scrollBy，翻页交给 onNextPage
     onNextPage: paged ? autoNovelNextPage : undefined,
     onNextChapter: autoNovelNextChapter,
     onEnd: () => setAutoRun(false),
   });
+  const autoReadHandle = isComic ? comicAutoRead : novelAutoRead;
 
-  // 手动操作就暂停自动阅读：滚轮、拖动、方向键都算
+  // 用户手动滚动/拖动只重置本页周期，不关闭自动阅读；菜单暂停由 autoSuspended 负责。
   useEffect(() => {
     if (!autoRun) return;
-    const stop = () => setAutoRun(false);
-    window.addEventListener('wheel', stop, { passive: true });
-    window.addEventListener('touchmove', stop, { passive: true });
-    window.addEventListener('keydown', stop);
+    const host = isComic
+      ? (comicMode === 'vertical'
+        ? comicBodyRef.current
+        : containerRef.current?.querySelector<HTMLElement>('.comic-paged'))
+      : (paged
+        ? containerRef.current?.querySelector<HTMLElement>('.reader-paged')
+        : bodyRef.current);
+    if (!host) return;
+    const reset = () => bumpAutoCycle();
+    host.addEventListener('wheel', reset, { passive: true });
+    host.addEventListener('touchmove', reset, { passive: true });
+    host.addEventListener('pointerdown', reset);
     return () => {
-      window.removeEventListener('wheel', stop);
-      window.removeEventListener('touchmove', stop);
-      window.removeEventListener('keydown', stop);
+      host.removeEventListener('wheel', reset);
+      host.removeEventListener('touchmove', reset);
+      host.removeEventListener('pointerdown', reset);
     };
-  }, [autoRun]);
+  }, [autoRun, isComic, comicMode, paged, currentId, comicCurPage?.key, segments.length, bumpAutoCycle]);
 
   /** 连读条的最新引用：onIndex 要保持稳定（ComicView 有 memo，换引用整条重画） */
   const comicPagesRef = useRef(comicPages);
@@ -1215,7 +1687,7 @@ export default function Reader() {
     if (comicIndex <= settings.comicPreload + 1) prependPrev();
   }, [isComic, comicIndex, comicPages.length, prependPrev, settings.comicPreload]);
 
-  // 漫画滚动时收起工具栏；只有双击页面才唤出（鼠标移来移去不再弹）
+  // 漫画滚动时收起工具栏；页边热区、Tab 或右上角手势可再次唤出
   useEffect(() => {
     if (!isComic) return;
     const hide = () => setChromeVisible(false);
@@ -1227,10 +1699,10 @@ export default function Reader() {
     };
   }, [isComic]);
 
-  // 工具栏露出后 2.6 秒自动收起；鼠标停在工具栏、听书条或其弹层上时不计时
+  // 工具栏露出后留足操作时间；鼠标离开工具栏后重新完整计时
   useEffect(() => {
     if (!chromeVisible || chromeHover || audioHold) return;
-    const t = window.setTimeout(() => setChromeVisible(false), 2600);
+    const t = window.setTimeout(() => setChromeVisible(false), 6500);
     return () => window.clearTimeout(t);
   }, [chromeVisible, chromeHover, audioHold]);
 
@@ -1247,7 +1719,6 @@ export default function Reader() {
   const fontStack = fontStackOf(settings.fontFamily, fontsReady);
   const readerThemeStyle = useMemo(() => readerThemeVars(settings.theme, appDark), [settings.theme, appDark]);
   const readerAntd = useMemo(() => readerAntdTheme(readerThemeStyle), [readerThemeStyle]);
-  const showChrome = chromeVisible || chromeHover || audioHold || settingsOpen || tocOpen || cacheOpen || preview !== null;
   const curIdx = chapters.findIndex((c) => c.id === currentId);
   const curChapter = chapters[curIdx];
   const curReady = segments.some((g) => g.chapter.id === currentId && g.status === 'ready');
@@ -1290,38 +1761,91 @@ export default function Reader() {
   return (
     <ConfigProvider theme={readerAntd} getPopupContainer={() => containerRef.current || document.body}>
       <div
-        className={`reader-container${listening ? ' listening' : ''}`}
+        className={`reader-container${listening ? ' listening' : ''}${pointerIdle ? ' pointer-idle' : ''}`}
         ref={containerRef}
+        data-reader-hover="none"
         data-reader-theme={settings.theme === 'auto' ? undefined : settings.theme}
         style={{
           ['--para-spacing' as string]: `${settings.paraSpacing}em`,
           ['--para-indent' as string]: settings.indent ? '2em' : '0',
         }}
-        onPointerDown={markUserBusy}
-        onPointerMove={markUserBusy}
-        onWheel={markUserBusy}
-        onMouseLeave={releaseAutoHold}
+        onPointerDown={(e) => {
+          if (e.pointerType === 'mouse') wakePointer();
+          markUserBusy();
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'mouse') wakePointer();
+        }}
+        onPointerMove={(e) => {
+          markUserBusy();
+          if (e.pointerType !== 'mouse') return;
+          wakePointer();
+          const side = detectSideAt(e.clientX, e.clientY);
+          setSideHot((prev) => (prev === side ? prev : side));
+        }}
+        onWheel={() => {
+          markUserBusy();
+          setSideHot((prev) => (prev === null ? prev : null));
+        }}
+        onMouseLeave={() => {
+          showPointer();
+          releaseAutoHold();
+          setSideHot((prev) => (prev === null ? prev : null));
+        }}
+        onClick={handleReaderClick}
         onDoubleClick={(e) => {
-          // 只有双击正文空白处才唤出/收起工具栏；按钮、浮层、选择器不算
-          if (e.ctrlKey || e.metaKey) return; // 留给「Ctrl + 双击从这段听书」
-          const t = e.target as HTMLElement;
-          if (t.closest('button, a, input, .ant-slider, .ant-select, .ant-select-dropdown, .ant-drawer, .ant-popover, .audio-bar, .reader-nav, .reader-header')) return;
-          // 听书时双击正文段落 = 跳到该段；双击空白才收/放工具栏
-          if (t.closest('.reader-para, .reader-chapter-title')) {
-            const p = t.closest<HTMLElement>('.reader-para, .reader-chapter-title');
-            const ch = p?.closest<HTMLElement>('[data-seg]')?.dataset.seg;
-            if (p && ch) {
-              const seg = useReader.getState().segments.find((g) => g.chapter.id === ch);
-              const raw = Number(p.dataset.para) || 0;
-              const idx = p.classList.contains('reader-chapter-title') ? TITLE_PARA : Math.max(0, seg?.paraIdx[raw] ?? 0);
-              startListenFrom(ch, idx);
-              e.stopPropagation();
-              return;
-            }
-          }
-          setChromeVisible((v) => !v);
+          if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+          const root = containerRef.current;
+          if (!root) return;
+          const hit = resolveReaderPointerHit(root, e.clientX, e.clientY);
+          if (hit.kind !== 'paragraph' || !hit.paragraph) return;
+          const p = hit.paragraph;
+          const ch = p.closest<HTMLElement>('[data-seg]')?.dataset.seg;
+          if (!ch) return;
+          const seg = useReader.getState().segments.find((g) => g.chapter.id === ch);
+          const raw = Number(p.dataset.para) || 0;
+          const idx = p.classList.contains('reader-chapter-title') ? TITLE_PARA : Math.max(0, seg?.paraIdx[raw] ?? 0);
+          startListenFrom(ch, idx);
+          e.stopPropagation();
         }}
       >
+        <AutoReadProgressBar handle={autoReadHandle} active={autoRun} pauseReasons={pauseReasons} />
+        <div className="reader-hotzones" data-reader-hotzones aria-label="页边快捷手势">
+          {[
+            ['top-left', '返回', () => nav(-1)],
+            ['top-right', '菜单', () => setChromeVisible(true)],
+            ['bottom-left', '切换配色', cycleReaderTheme],
+          ].map(([id, label, action]) => (
+            <div key={id as string} className={`reader-hotzone-slot reader-hotzone-slot-${id}`}>
+              <button
+                type="button"
+                className={`reader-hotzone reader-hotzone-${id}`}
+                data-reader-hotzone={id as string}
+                aria-label={label as string}
+                onClick={action as () => void}
+              >
+                <span className="reader-hotzone-shade" />
+              </button>
+              <span className="reader-hotzone-hint">{label as string}</span>
+            </div>
+          ))}
+          <div
+            className="reader-hotzone-slot reader-hotzone-slot-bottom-right is-reserved"
+            data-reader-hotzone="bottom-right"
+            aria-hidden="true"
+          >
+            <span className="reader-hotzone-shade" />
+          </div>
+        </div>
+        <div className={`reader-sidezone reader-sidezone-left${sideHot === 'left' ? ' active' : ''}`} aria-hidden="true">
+          <span className="reader-sidezone-shade" />
+          <span className="reader-sidezone-hint">{mangaSideSwap ? '下一页' : '上一页'}</span>
+        </div>
+        <div className={`reader-sidezone reader-sidezone-right${sideHot === 'right' ? ' active' : ''}`} aria-hidden="true">
+          <span className="reader-sidezone-shade" />
+          <span className="reader-sidezone-hint">{mangaSideSwap ? '上一页' : '下一页'}</span>
+        </div>
+
         <div
           className={`reader-header${showChrome ? '' : ' hidden'}`}
           onMouseEnter={() => setChromeHover(true)}
@@ -1377,7 +1901,7 @@ export default function Reader() {
             )}
             <button
               className="reader-tool"
-              title={fullScreen ? '退出全屏（F）' : '全屏（F）'}
+              title={fullScreen ? '退出全屏（F11）' : '全屏（F11）'}
               onClick={() => api.toggleFullScreen()}
             >
               {fullScreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
@@ -1397,7 +1921,10 @@ export default function Reader() {
               placement="bottomRight"
               arrow={false}
               open={settingsOpen}
-              onOpenChange={setSettingsOpen}
+              onOpenChange={(open) => {
+                setSettingsOpen(open);
+                if (!open) closeChromeForAuto();
+              }}
             >
               <button className="reader-tool reader-aa" title="阅读设置">Aa</button>
             </Popover>
@@ -1456,7 +1983,7 @@ export default function Reader() {
             ref={pagedRef}
             seg={segments.find((g) => g.chapter.id === currentId)}
             settings={{ ...settings, fontSize: effFontSize }}
-            listening={listening}
+            zoom={zoom}
             fontStack={fontStack}
             loggedIn={loggedIn}
             onComment={onComment}
@@ -1471,7 +1998,6 @@ export default function Reader() {
             }}
             onEdge={(dir) => turnChapter(dir, dir < 0)}
             marked={marks.get(currentId)}
-            onStartListen={startListenFrom}
           />
         ) : (
         <div className="reader-body" ref={bodyRef} onScroll={onScroll}>
@@ -1498,6 +2024,8 @@ export default function Reader() {
                 fontSize: effFontSize,
                 lineHeight: settings.lineHeight,
                 fontFamily: fontStack,
+                ['--reader-zoom' as string]: zoom,
+                ['--figure-base-max' as string]: `min(${Math.min(settings.pageWidth - 64, 680)}px, calc(100vw - 64px))`,
                 ['--reader-width' as string]: `${settings.pageWidth}px`,
               }}
             >
@@ -1511,7 +2039,6 @@ export default function Reader() {
                   onRetry={retry}
                   onLogin={openLogin}
                   marked={marks.get(seg.chapter.id)}
-                  onStartListen={startListenFrom}
                 />
               ))}
             </div>
@@ -1539,7 +2066,14 @@ export default function Reader() {
             {/* 自动阅读的开关：速度在设置面板里调，这里只留一个播放/暂停 */}
             <button
               className={`reader-auto${autoRun ? ' running' : ''}`}
-              onClick={() => setAutoRun((v) => !v)}
+              onClick={() => {
+                const next = !autoRun;
+                setAutoRun(next);
+                if (next) {
+                  setChromeVisible(false);
+                  setChromeHover(false);
+                }
+              }}
               title={autoRun ? '暂停自动阅读' : '自动阅读'}
               disabled={autoDisabled}
             >
@@ -1561,6 +2095,7 @@ export default function Reader() {
               onChange={setPreview}
               onChangeComplete={(v) => {
                 setPreview(null);
+                closeChromeForAuto();
                 navSliderPick(v);
               }}
             />
@@ -1578,7 +2113,10 @@ export default function Reader() {
 
         {searchOpen && (
           <SearchBar
-            onClose={() => setSearchOpen(false)}
+            onClose={() => {
+              setSearchOpen(false);
+              closeChromeForAuto();
+            }}
             getRoot={() => document.querySelector(`.reader-container [data-seg="${CSS.escape(currentId)}"]`)}
             version={segments.find((g) => g.chapter.id === currentId)}
             isAhead={(range) => {
@@ -1624,7 +2162,11 @@ export default function Reader() {
 
         <TocDrawer
           open={tocOpen}
-          onClose={() => setTocOpen(false)}
+          onClose={() => {
+            setTocOpen(false);
+            closeChromeForAuto();
+          }}
+          // 自动阅读时关闭抽屉连同工具栏一起收起，随后从原进度恢复
           bookTitle={bookTitle}
           chapters={chapters}
           currentId={currentId}
@@ -1649,7 +2191,10 @@ export default function Reader() {
         {api.canOffline && bookId && (
           <OfflineCachePanel
             open={cacheOpen}
-            onClose={() => setCacheOpen(false)}
+            onClose={() => {
+              setCacheOpen(false);
+              closeChromeForAuto();
+            }}
             bookId={bookId}
             bookTitle={bookTitle || curChapter?.title || ''}
             cover={shelfBook?.cover || ''}
@@ -1662,9 +2207,13 @@ export default function Reader() {
         {bookId && (commentCh || currentId) && (
           <CommentDrawer
             bookId={bookId}
+            bookAuthor={currentComicInfo?.author || shelfBook?.author || ''}
             itemId={commentCh || currentId}
             para={commentPara}
-            onClose={() => setCommentPara(null)}
+            onClose={() => {
+              setCommentPara(null);
+              closeChromeForAuto();
+            }}
             onPosted={(idx) => {
               addCommentCount(commentCh, idx);
               setCommentPara((p) => p && { ...p, count: p.count + 1 });

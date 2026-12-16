@@ -19,7 +19,8 @@ import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
-import { rememberDramaWatch } from '@/services/dramaLocal';
+import { useAudio } from '@/stores/audio';
+import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
 import { patchAppState, readAppState } from '@/services/appState';
 import { parseDramaTimePoint } from '@/services/dramaParse';
 import type { Book, Chapter, DramaPlay, DramaTimePointEntry, DramaTimePointMap } from '@/types';
@@ -31,6 +32,43 @@ const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_KEY = '{{SECRET_wchprssm}}';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42;
+
+function bindAudiobookMediaSession() {
+  try {
+    const media = navigator.mediaSession;
+    if (!media) return;
+    const audioState = () => useAudio.getState();
+    const play = () => {
+      const state = audioState();
+      if (state.open && !state.playing) state.toggle();
+    };
+    const pause = () => {
+      const state = audioState();
+      if (state.open && state.playing) state.pause();
+    };
+    const previous = () => {
+      if (audioState().open) audioState().step(-1);
+    };
+    const next = () => {
+      if (audioState().open) audioState().step(1);
+    };
+    media.setActionHandler('play', play);
+    media.setActionHandler('pause', pause);
+    media.setActionHandler('previoustrack', previous);
+    media.setActionHandler('nexttrack', next);
+    const state = audioState();
+    if (state.open && state.chapterTitle && typeof MediaMetadata !== 'undefined') {
+      media.metadata = new MediaMetadata({
+        title: state.chapterTitle,
+        artist: state.bookTitle,
+        album: state.bookTitle,
+      });
+    } else {
+      media.metadata = null;
+    }
+    media.playbackState = state.open ? (state.playing ? 'playing' : 'paused') : 'none';
+  } catch {}
+}
 
 type Progress = { videoId: string; index: number; time: number };
 
@@ -118,9 +156,12 @@ export default function Drama() {
   const [retryKey, setRetryKey] = useState(0);
   // 评论面板：集评 / 剧评都由面板内的 tab 切，外层只负责开关
   const [commentOpen, setCommentOpen] = useState(false);
-  // 桌面壳的全屏只改窗口，不会触发 DOM 的 fullscreenchange；播放器要自己
-  // 跟着窗口状态铺满视口，否则会出现「窗体全屏了、播放器还在原位置」。
+  // 播放器全屏是短剧页自己的状态，与壳层窗口全屏分开：
+  // 应用已经全屏时进入播放器全屏不切窗口；窗口模式进入时临时借用壳层全屏，退出时只还原本次借用。
   const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenSessionRef = useRef<{ nativeWasOn: boolean } | null>(null);
+  const fullscreenBusyRef = useRef(false);
+  const nativeFullscreenRef = useRef(false);
   // 剧↔原著映射，用来出「本集原著」
   const [novelMap, setNovelMap] = useState<DramaTimePointMap | null>(null);
   // 切剧抽屉：同一个原著下的其他改编剧，数据来自 timepoint 的 video_cover_map
@@ -149,16 +190,25 @@ export default function Drama() {
    * 「换集前是不是在画中画里」，新片源能播了自动接回去。
    */
   const pipWanted = useRef(false);
+  const mediaActionsRef = useRef<{
+    play: () => void;
+    pause: () => void;
+    previous: () => void;
+    next: () => void;
+  } | null>(null);
   const activeEpRef = useRef<HTMLButtonElement | null>(null);
   const lastSave = useRef(0);
   const lastCloudSave = useRef(0);
+  const watchTick = useRef(0);
   const gestureLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const prewarmTimerRef = useRef<number | undefined>(undefined);
   const prewarmGenerationRef = useRef(0);
   const prewarmKeyRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
-  const loggedIn = useAccount((s) => !!s.user);
+  const user = useAccount((s) => s.user);
+  const loggedIn = !!user;
+  const viewerKey = user?.id || 'guest';
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
@@ -204,25 +254,53 @@ export default function Drama() {
   useEffect(() => {
     let alive = true;
     void api.isFullScreen().then((on) => {
-      if (alive) setFullscreen(on);
+      if (alive) nativeFullscreenRef.current = on;
     });
     return api.onFullScreenChange((on) => {
-      if (alive) setFullscreen(on);
+      if (alive) nativeFullscreenRef.current = on;
     });
   }, []);
 
-  // 壳层全屏是改窗口样式，浏览器不会自己处理 Esc；不补这一下，用户只能再点按钮才能退出。
+  const setPlayerFullscreen = useCallback(async (on: boolean) => {
+    if (fullscreenBusyRef.current) return;
+    fullscreenBusyRef.current = true;
+    try {
+      if (on) {
+        const nativeWasOn = nativeFullscreenRef.current;
+        fullscreenSessionRef.current = { nativeWasOn };
+        if (!nativeWasOn) await api.setFullScreen(true);
+        setFullscreen(true);
+      } else {
+        const session = fullscreenSessionRef.current;
+        fullscreenSessionRef.current = null;
+        setFullscreen(false);
+        if (session && !session.nativeWasOn) await api.setFullScreen(false);
+      }
+    } catch {
+      if (on) fullscreenSessionRef.current = null;
+    } finally {
+      fullscreenBusyRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    const session = fullscreenSessionRef.current;
+    fullscreenSessionRef.current = null;
+    if (session && !session.nativeWasOn) void api.setFullScreen(false).catch(() => undefined);
+  }, []);
+
+  // 播放器全屏时按 Esc 只退出播放器；不碰应用窗口全屏。
   useEffect(() => {
     if (!fullscreen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
       if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
       event.preventDefault();
-      void api.setFullScreen(false).catch(() => undefined);
+      void setPlayerFullscreen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [fullscreen]);
+  }, [fullscreen, setPlayerFullscreen]);
 
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
@@ -355,6 +433,7 @@ export default function Drama() {
     (videoId: string) => {
       const v = videoRef.current;
       if (v) persistWatch(v.currentTime, true);
+      watchTick.current = 0;
       setSwitching(true);
       setError('');
       // 记下换集前是否在画中画里，新片源 canplay 后自动接回去
@@ -421,10 +500,21 @@ export default function Drama() {
     anyVideo.requestPictureInPicture().catch(() => undefined);
   };
 
-  // 进度每 3 秒落一次盘，别给 localStorage 添麻烦
+  // 进度每 3 秒落一次盘，别给 localStorage 添麻烦。
+  // 同时按实际播放墙钟累计观看时长，发送评论时回传 watch_duration。
   const onTimeUpdate = () => {
     const v = videoRef.current;
-    if (v) persistWatch(v.currentTime);
+    if (!v) return;
+    const now = performance.now();
+    if (v.paused || v.ended || v.currentTime <= 0) {
+      watchTick.current = 0;
+    } else if (watchTick.current > 0) {
+      addDramaWatchSeconds(seriesId, viewerKey, (now - watchTick.current) / 1000);
+      watchTick.current = now;
+    } else {
+      watchTick.current = now;
+    }
+    persistWatch(v.currentTime);
   };
 
   // 换集或首次进页后进入「准备中」，能播了再收起来
@@ -485,6 +575,59 @@ export default function Drama() {
     },
     [data, playEpisode, switching],
   );
+
+  mediaActionsRef.current = {
+    play: () => {
+      const video = videoRef.current;
+      if (video?.paused) void video.play().catch(() => undefined);
+    },
+    pause: () => videoRef.current?.pause(),
+    previous: () => {
+      switchEpisodeByStep(-1);
+    },
+    next: () => {
+      switchEpisodeByStep(1);
+    },
+  };
+
+  const syncMediaPlaybackState = () => {
+    try {
+      const media = navigator.mediaSession;
+      const video = videoRef.current;
+      if (media) media.playbackState = video && !video.paused ? 'playing' : 'paused';
+    } catch {}
+  };
+
+  useEffect(() => {
+    const media = navigator.mediaSession;
+    if (media) {
+      const run = (name: 'play' | 'pause' | 'previous' | 'next') => () => {
+        mediaActionsRef.current?.[name]();
+      };
+      try {
+        media.setActionHandler('play', run('play'));
+        media.setActionHandler('pause', run('pause'));
+        media.setActionHandler('previoustrack', run('previous'));
+        media.setActionHandler('nexttrack', run('next'));
+      } catch {}
+      syncMediaPlaybackState();
+    }
+    return bindAudiobookMediaSession;
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    try {
+      const media = navigator.mediaSession;
+      if (!media || typeof MediaMetadata === 'undefined') return;
+      media.metadata = new MediaMetadata({
+        title: data.title || '短剧',
+        artist: `第${data.index}集`,
+        album: '短剧',
+        artwork: data.cover ? [{ src: data.cover }] : [],
+      });
+    } catch {}
+  }, [data?.seriesId, data?.videoId, data?.title, data?.index, data?.cover]);
 
   // 播放器区域滚轮切集。控制条、Popover、滑块上的滚轮留给控件自己。
   useEffect(() => {
@@ -569,7 +712,7 @@ export default function Drama() {
       if (before && !video.paused) video.pause();
       else if (!before && video.paused) void video.play().catch(() => undefined);
     }
-    void api.isFullScreen().then((on) => api.setFullScreen(!on)).catch(() => undefined);
+    void setPlayerFullscreen(!fullscreen);
   };
 
   const toggleFavorite = async () => {
@@ -672,6 +815,8 @@ export default function Drama() {
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
   const onEnded = () => {
+    watchTick.current = 0;
+    syncMediaPlaybackState();
     if (nextEpisode && !nextEpisode.needUnlock) {
       playEpisode(nextEpisode.videoId);
       return;
@@ -924,8 +1069,14 @@ export default function Drama() {
                   schedulePrewarm();
                   resumePip();
                 }}
+                onPlay={() => {
+                  watchTick.current = performance.now();
+                  syncMediaPlaybackState();
+                }}
                 onTimeUpdate={onTimeUpdate}
                 onPause={() => {
+                  watchTick.current = 0;
+                  syncMediaPlaybackState();
                   // 换源/切换集时 load() 也会触发 pause，别把旧集的时间写到新集上
                   if (switching || preparing) return;
                   const v = videoRef.current;
@@ -945,6 +1096,8 @@ export default function Drama() {
                 videoRef={videoRef}
                 data={data}
                 portrait={portrait}
+                fullscreen={fullscreen}
+                onFullscreenChange={(on) => { void setPlayerFullscreen(on); }}
                 onTogglePortrait={() => setPortrait((value) => {
                   const next = !value;
                   writePortrait(seriesKey, next);

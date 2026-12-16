@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfigProvider, Popover } from 'antd';
 import {
   CaretRightFilled, ClockCircleOutlined, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
-  ReadOutlined, SoundOutlined, ThunderboltOutlined,
+  ReadOutlined, TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { useReader } from '@/stores/reader';
@@ -13,6 +13,7 @@ import {
   readerAntdTheme, readerPopupStyle, readerThemeVars,
 } from '@/components/Reader/readerTheme';
 import NarrationPanel from '@/components/NarrationPanel';
+import AudioVolumeControl from '@/components/AudioVolumeControl';
 
 const clock = (s: number) => {
   if (!isFinite(s)) return '--:--';
@@ -107,7 +108,7 @@ export default function MiniPlayer() {
     posRef.current = pos;
   }, [pos]);
 
-  const hidden = !open || loc.pathname.startsWith(`/reader/${bookId}/`);
+  const hidden = !open || loc.pathname.startsWith('/reader/');
 
   useLayoutEffect(() => {
     if (hidden) return;
@@ -228,8 +229,8 @@ export default function MiniPlayer() {
   };
 
   if (!open) return null;
-  // 正在这本书的正文页：阅读页里有完整听书条，不重复显示
-  if (loc.pathname.startsWith(`/reader/${bookId}/`)) return null;
+  // 任意阅读页都隐藏迷你播放器，避免跨书听书时落在半透明阅读层后面
+  if (loc.pathname.startsWith('/reader/')) return null;
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
   const narratorMode = toneKey.startsWith('abook:');
@@ -249,7 +250,8 @@ export default function MiniPlayer() {
     <ConfigProvider theme={antdReaderTheme}>
     <div
       ref={dockRef}
-      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}`}
+      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}${narrationOpen ? ' narration-covered' : ''}`}
+      aria-hidden={narrationOpen || undefined}
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       onPointerDown={onPointerDown}
     >
@@ -329,9 +331,10 @@ export default function MiniPlayer() {
             )}
           >
             <button className="mini-icon-btn" title="音色">
-              <SoundOutlined />
+              <TeamOutlined />
             </button>
           </Popover>
+          <AudioVolumeControl getPopupContainer={() => document.body} />
           <button
             className="mini-icon-btn"
             title={`倍速 ${rate}x`}
@@ -403,7 +406,12 @@ export default function MiniPlayer() {
         </Popover>
       </div>
     </div>
-    <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} />
+    <NarrationPanel
+      open={narrationOpen}
+      onClose={() => setNarrationOpen(false)}
+      themeVars={themeVars}
+      antdTheme={antdReaderTheme}
+    />
     </div>
     </ConfigProvider>
   );

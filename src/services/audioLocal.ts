@@ -19,6 +19,8 @@ export interface LocalAudioRecord {
   episodeId?: string;
   episodeTitle?: string;
   episodeIndex?: number;
+  /** 有声书全部分集数，主播离线卡按集算进度时用（缺省回退章节数） */
+  episodeTotal?: number;
 }
 
 /** 后端逐章 stat 后的音频缓存结果 */
@@ -146,6 +148,7 @@ export function rememberAudioListen(input: RememberAudio) {
     episodeId: input.episodeId === null ? undefined : input.episodeId ?? old?.episodeId,
     episodeTitle: input.episodeTitle === null ? undefined : input.episodeTitle ?? old?.episodeTitle,
     episodeIndex: input.episodeIndex === null ? undefined : input.episodeIndex ?? old?.episodeIndex,
+    episodeTotal: old?.episodeTotal,
   };
   writeLocalAudioHistory([
     record,
@@ -248,6 +251,8 @@ export function syncAudioCacheSet(input: {
   toneLabel?: string;
   book?: Partial<Book> | null;
   bookTitle?: string;
+  /** 有声书全部分集数，仅 episodes 生效；用于离线卡按集算进度 */
+  episodeTotal?: number;
 }) {
   const all = readLocalAudioHistory();
   const old = all.find((record) => record.book.id === input.bookId);
@@ -289,6 +294,12 @@ export function syncAudioCacheSet(input: {
       ? { episodeCache: { ...(base.episodeCache || {}), [input.cacheKey]: ids } }
       : { chapterCache: { ...(base.chapterCache || {}), [input.cacheKey]: ids } }),
   };
+  if (episodeMode) {
+    const totals = [input.episodeTotal || 0, ids.length];
+    for (const items of Object.values(base.episodeCache || {})) totals.push(items.length);
+    const total = Math.max(...totals);
+    if (total > 0) record.episodeTotal = total;
+  }
   if (episodeMode && !record.episodeId && ids.length) {
     record.episodeId = ids[0];
   }

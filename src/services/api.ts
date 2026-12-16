@@ -1,5 +1,6 @@
 import { ws } from './ws';
 import type { AudioCacheClearResult, AudioCacheStats } from './audioLocal';
+import type { NarrationTextCacheState } from '@/types';
 
 const noop = () => Promise.resolve({ books: [], total: 0, hasMore: false });
 const noopNull = () => Promise.resolve(null);
@@ -14,6 +15,7 @@ const noopSettings = () => Promise.resolve({
   paraSpacing: 0.6,
   indent: true,
   readerZoom: 1,
+  comicZoom: 1,
   followAudio: true,
   followAudioAuto: false,
   comicMode: 'vertical' as const,
@@ -26,6 +28,9 @@ const noopSettings = () => Promise.resolve({
 const fallback: NativeAPI = {
   getAppState: () => Promise.resolve({}),
   saveAppState: (state) => Promise.resolve(state),
+  getBackgroundImage: () => Promise.resolve({ data: '' }),
+  saveBackgroundImage: () => Promise.resolve({ saved: false }),
+  removeBackgroundImage: () => Promise.resolve({ removed: false }),
   search: noop,
   bookDetail: noopNull,
   chapters: noopArr,
@@ -44,6 +49,8 @@ const fallback: NativeAPI = {
   narrationCatalog: noopArr,
   narrationScript: () => Promise.reject(new Error('请在桌面客户端中查看主播稿')),
   narrationCues: noopArr,
+  cacheNarrationText: () => Promise.resolve({ abookId: '', itemId: '', script: false, cues: false }),
+  preheatNarrationNext: () => Promise.resolve({ queued: 0, itemIds: [] }),
   categories: () => Promise.resolve([]),
   ranking: noop,
   recommend: noopArr,
@@ -56,6 +63,7 @@ const fallback: NativeAPI = {
   dramaProbe: () => Promise.resolve({ playable: false }),
   dramaEmoticon: () => Promise.resolve({ emojis: {} }),
   dramaCommentAdd: () => Promise.reject(new Error('请在桌面客户端中发表短剧评论')),
+  dramaCommentDelete: () => Promise.reject(new Error('请在桌面客户端中删除短剧评论')),
   dramaDanmakuAdd: () => Promise.reject(new Error('请在桌面客户端中发送弹幕')),
   dramaReplyAdd: () => Promise.reject(new Error('请在桌面客户端中回复短剧评论')),
   getBookshelf: noopArr,
@@ -128,6 +136,14 @@ export const narrationScript = (abookId: string, itemId: string) =>
   api.narrationScript ? api.narrationScript(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播口播稿'));
 export const narrationCues = (abookId: string, itemId: string) =>
   api.narrationCues ? api.narrationCues(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播字幕'));
+export const cacheNarrationText = (abookId: string, itemId: string): Promise<NarrationTextCacheState> =>
+  api.cacheNarrationText
+    ? api.cacheNarrationText(abookId, itemId)
+    : Promise.resolve({ abookId, itemId, script: false, cues: false, pending: false });
+export const preheatNarrationNext = (abookId: string, itemId: string) =>
+  api.preheatNarrationNext
+    ? api.preheatNarrationNext(abookId, itemId)
+    : Promise.resolve({ queued: 0, itemIds: [] });
 export const canAudioCache = typeof api.audioCacheStats === 'function' && typeof api.audioCacheClear === 'function';
 export const audioCacheStats = (bookId: string, chapterIds: string[], toneId: string, scope: 'chapters' | 'episodes' = 'chapters'): Promise<AudioCacheStats> =>
   api.audioCacheStats?.(bookId, chapterIds, toneId, scope) ??
@@ -216,6 +232,9 @@ export const getAppearance = api.getAppearance.bind(api);
 export const setAppearance = api.setAppearance.bind(api);
 export const getAppState = api.getAppState.bind(api);
 export const saveAppState = api.saveAppState.bind(api);
+export const getBackgroundImage = api.getBackgroundImage.bind(api);
+export const saveBackgroundImage = api.saveBackgroundImage.bind(api);
+export const removeBackgroundImage = api.removeBackgroundImage.bind(api);
 export const bossKeyRegistered = api.bossKeyRegistered.bind(api);
 export const isFullScreen = api.isFullScreen.bind(api);
 export const toggleFullScreen = api.toggleFullScreen.bind(api);
@@ -272,6 +291,15 @@ export const dramaCommentAdd = ((
   text: string,
   score?: number,
   watchSeconds?: number,
+) => Promise<unknown>;
+
+/** 删除自己的短剧剧评/集评 */
+export const dramaCommentDelete = ((commentId: string, serviceId: number) =>
+  api.dramaCommentDelete
+    ? api.dramaCommentDelete(commentId, serviceId)
+    : Promise.reject(new Error('当前客户端不支持删除短剧评论'))) as (
+  commentId: string,
+  serviceId: number,
 ) => Promise<unknown>;
 
 /** 发弹幕：offset 取播放器的 currentTime*1000，服务端按毫秒存 */

@@ -41,6 +41,9 @@ export interface AudioDownloadJob {
   state: AudioDownloadState;
   message: string;
   error: string;
+  /** 主播口播稿/字幕未缓存的集数；文稿制作中单独计数，不当成失败 */
+  narrationPending: number;
+  narrationFailed: number;
   startedAt: number;
   endedAt: number;
 }
@@ -105,6 +108,13 @@ const overallOf = (total: number, done: number, failed: number, activePercent: n
   return Math.min(100, Math.round(((completed + current) / total) * 100));
 };
 
+const textNote = (pending: number, failed: number) => {
+  const notes: string[] = [];
+  if (pending) notes.push(`${pending} 集文稿制作中`);
+  if (failed) notes.push(`${failed} 集口播稿/字幕未缓存`);
+  return notes.length ? `，${notes.join('，')}` : '';
+};
+
 type WaitResult = 'done' | 'error' | 'stopped';
 
 /** 等服务端把某一章音频准备好；缓存命中时 /audio-progress 直接返回 done。 */
@@ -150,8 +160,12 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
     if (!flag || !job) return;
     let done = job.done;
     let failed = job.failed;
+    let narrationPending = job.narrationPending || 0;
+    let narrationFailed = job.narrationFailed || 0;
     let index = job.nextIndex;
     patch(key, { state: 'downloading', message: '', error: '' });
+    // 主播分集缓存按「集」算，别把它写成章节
+    const unit = job.scope === 'episodes' ? '集' : '章';
 
     for (; index < job.chapters.length; index += 1) {
       if (flag.aborted) break;
@@ -163,6 +177,15 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
         if (job.scope === 'episodes') {
           cacheTone = '0';
           await primeAudio(chapter.id, 0, () => flag.aborted);
+          if (job.abookId) {
+            const text = await api.cacheNarrationText(job.abookId, chapter.id).catch(() => undefined);
+            if (text) {
+              if (text.pending) narrationPending += 1;
+              else if (text.script === false || text.cues === false) narrationFailed += 1;
+            } else {
+              narrationFailed += 1;
+            }
+          }
         } else if (job.toneKind === 'narrator') {
           if (!job.abookId) throw new Error('主播音色缺少有声书 id');
           const narration = await api.audioNarration(job.bookId, chapter.id, job.abookId);
@@ -187,6 +210,15 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
             );
             if (state === 'stopped') break;
             if (state !== 'done') throw new Error('音频准备超时');
+            if (job.abookId) {
+              const text = await api.cacheNarrationText(job.abookId, episodeId).catch(() => undefined);
+              if (text) {
+                if (text.pending) narrationPending += 1;
+                else if (text.script === false || text.cues === false) narrationFailed += 1;
+              } else {
+                narrationFailed += 1;
+              }
+            }
           }
           if (flag.aborted) break;
           rememberAudioDownload({
@@ -204,6 +236,8 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
           done += 1;
           patch(key, {
             done,
+            narrationPending,
+            narrationFailed,
             nextIndex: index + 1,
             current: '',
             percent: 0,
@@ -248,6 +282,8 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
       patch(key, {
         done,
         failed,
+        narrationPending,
+        narrationFailed,
         nextIndex: index + 1,
         current: '',
         percent: 0,
@@ -265,12 +301,12 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
           current: '',
           percent: 0,
           overall: overallOf(job.total, done, failed, 0),
-          message: `已暂停，本次完成 ${done - failed} 章`,
+          message: `已暂停，本次完成 ${done - failed} ${unit}`,
           endedAt: Date.now(),
         });
         return;
       }
-      const message = `已停止：本次完成 ${done - failed} 章${failed ? `，失败 ${failed} 章` : ''}`;
+      const message = `已停止：本次完成 ${done - failed} ${unit}${failed ? `，失败 ${failed} ${unit}` : ''}${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'canceled',
         current: '',
@@ -284,7 +320,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
     }
 
     if (failed > 0) {
-      const message = `听书缓存结束：成功 ${done - failed} 章，失败 ${failed} 章`;
+      const message = `听书缓存结束：成功 ${done - failed} ${unit}，失败 ${failed} ${unit}${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'error',
         current: '',
@@ -295,7 +331,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
       });
       toastError(message);
     } else {
-      const message = `已缓存 ${done} 章听书音频`;
+      const message = `已缓存 ${done} ${unit}听书音频${textNote(narrationPending, narrationFailed)}`;
       patch(key, {
         state: 'done',
         current: '',
@@ -340,6 +376,8 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
             total: input.chapters.length,
             done: 0,
             failed: 0,
+            narrationPending: 0,
+            narrationFailed: 0,
             current: '',
             percent: 0,
             overall: 0,

@@ -258,8 +258,10 @@ export interface ReaderSettings {
   paraSpacing: number;
   /** 段首空两字 */
   indent: boolean;
-  /** 正文缩放倍率，0.75–2，1 为原始大小 */
+  /** 小说正文缩放倍率，0.1–2，1 为原始大小 */
   readerZoom: number;
+  /** 漫画缩放倍率，与小说正文分开保存，0.1–2，1 为原始大小 */
+  comicZoom: number;
   /** 听书时正文是否跟随高亮 */
   followAudio: boolean;
   /** 自动跟随：用户操作时暂停跟随，停手后再回到听书位置 */
@@ -365,12 +367,24 @@ export interface NarrationScript {
   abookId: string;
   itemId: string;
   paragraphs: NarrationParagraph[];
+  cached?: boolean;
+}
+
+export interface NarrationTextCacheState {
+  abookId: string;
+  itemId: string;
+  script: boolean;
+  cues: boolean;
+  pending?: boolean;
 }
 
 export interface AudioNarrationSegment {
   itemId: string;
   title?: string;
   index?: number;
+  /** 该集内本章内容的起点/终点（毫秒）；缺省 0 表示整集 */
+  startMs?: number;
+  endMs?: number;
   url: string;
   backupUrl: string;
   proxyUrl?: string;
@@ -390,7 +404,7 @@ export interface AudioNarration {
   /** 一章跨多集时的完整播放列表 */
   segments?: AudioNarrationSegment[];
   allPoints?: AudioTimepoint[];
-  sync?: 'para' | 'legacy' | 'title';
+  sync?: 'para' | 'legacy' | 'title' | 'content';
 }
 
 /** 段评或回复 */
@@ -408,7 +422,17 @@ export interface ParaComment {
   userName: string;
   avatar: string;
   isAuthor: boolean;
+  /** 仅当前这本书的作者（平台结构化字段确认）；普通平台作家为 false */
+  isBookAuthor?: boolean;
+  /** 平台认证作家/作者称号，不等于当前书作者 */
+  isPlatformWriter?: boolean;
+  /** 评论所属书籍 id（上游 expand.book_id） */
+  bookId?: string;
+  /** 上游 expand.creator_id；非 0 时用于精确比对本书作者 userId */
+  creatorId?: string;
   isVip: boolean;
+  isWriter?: boolean;
+  vipLevel?: 'vip' | 'svip';
   titles: string[];
   diggCount: number;
   replyCount: number;
@@ -418,6 +442,8 @@ export interface ParaComment {
   score?: number;
   /** 评分后缀文案，如「推荐」 */
   scoreSuffix?: string;
+  /** 上游是否允许当前用户删除这条评论 */
+  canDelete?: boolean;
 }
 
 export interface CommentPage {

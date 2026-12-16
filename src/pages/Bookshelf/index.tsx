@@ -19,6 +19,7 @@ import {
 } from '@/services/dramaLocal';
 import { readHistoryCache, writeHistoryCache } from '@/services/historyCache';
 import InlineLoading from '@/components/InlineLoading';
+import ProgressBar from '@/components/ProgressBar';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
 import type { Book, BookshelfItem, OfflineItem } from '@/types';
@@ -84,6 +85,7 @@ export default function Bookshelf() {
   // 否则整页离线段全是白框，看着像没下完
   const [coverErr, setCoverErr] = useState<Record<string, boolean>>({});
   const [localAudio, setLocalAudio] = useState<LocalAudioRecord[]>(readLocalAudioHistory);
+  const audioJobs = useAudioDownloads((s) => s.jobs);
   const [localDrama, setLocalDrama] = useState<LocalDramaRecord[]>(readLocalDramaHistory);
   const [audioStarting, setAudioStarting] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
@@ -109,6 +111,10 @@ export default function Bookshelf() {
       setShelfSelected(new Set());
     }
   }, [tab]);
+
+  useEffect(() => {
+    if (tab === 'offline') setLocalAudio(readLocalAudioHistory());
+  }, [tab, audioJobs]);
 
   // ---- 书架分组 ----
   const shelfGroups = useShelfGroups();
@@ -324,6 +330,12 @@ export default function Bookshelf() {
     return base;
   };
 
+  const offlineProgressValue = (it: OfflineItem) => {
+    const chapters = it.chapters || it.total;
+    if (!chapters) return undefined;
+    return Math.min(1, Math.max(0, (it.cached ?? it.done) / chapters));
+  };
+
   const openBook = (book: Book, chapterId?: string) => {
     if (book.drama && book.seriesId) {
       nav(`/drama/${book.seriesId}`);
@@ -335,11 +347,21 @@ export default function Bookshelf() {
   // 听书缓存没有单独的目录接口统计，只能从实际播放过的本地记录里取章节
   const continueAudio = async (record: LocalAudioRecord) => {
     const bookId = record.book.id;
-    const episodeMode = !!record.abookId && !!record.episodeCache?.[record.abookId]?.length;
+    const episodeIds = record.abookId ? (record.episodeCache?.[record.abookId] || []) : [];
+    const episodeMode = !!record.abookId && episodeIds.length > 0;
+    const cachedAiIds = record.toneKey
+      ? (record.chapterCache?.[record.toneKey] || [])
+      : record.cachedChapterIds;
+    const targetChapterId = record.chapterId && cachedAiIds.includes(record.chapterId)
+      ? record.chapterId
+      : cachedAiIds[0] || record.chapterId;
+    const targetEpisodeId = record.episodeId && episodeIds.includes(record.episodeId)
+      ? record.episodeId
+      : episodeIds[0] || record.episodeId;
     if (audioStarting[bookId]) return;
     setAudioStarting((map) => ({ ...map, [bookId]: true }));
-    nav(!episodeMode && record.chapterId
-      ? `/reader/${bookId}/${record.chapterId}`
+    nav(!episodeMode && targetChapterId
+      ? `/reader/${bookId}/${targetChapterId}`
       : `/reader/${bookId}`);
     try {
       await useReader.getState().loadChapters(bookId);
@@ -348,7 +370,9 @@ export default function Bookshelf() {
         throw new Error(reader.loadError || '章节列表还未准备好');
       }
       const index = Math.min(Math.max(0, record.chapterIndex), reader.chapters.length - 1);
-      const chapter = reader.chapters.find((c) => c.id === record.chapterId)
+      const cachedChapter = episodeMode ? undefined : cachedAiIds.find((id) => reader.chapters.some((c) => c.id === id));
+      const chapter = reader.chapters.find((c) => c.id === targetChapterId)
+        || reader.chapters.find((c) => c.id === cachedChapter)
         || (episodeMode ? reader.chapters[0] : reader.chapters[index]);
       if (!chapter) throw new Error('这本书暂时没有可播放的章节');
 
@@ -363,7 +387,7 @@ export default function Bookshelf() {
         chapterId: chapter.id,
         para: 0,
         toneKey: record.toneKey,
-        episodeId: episodeMode ? record.episodeId : undefined,
+        episodeId: episodeMode ? targetEpisodeId : undefined,
       });
     } catch {
       nav(`/book/${bookId}`);
@@ -379,11 +403,29 @@ export default function Bookshelf() {
     ));
     let alive = true;
     void (async () => {
-      for (const job of jobs) {
+      // 有声目录要联网，单次超时 60s。串行 await 会把离线书架卡成 N 倍超时，
+      // 这里先并发取完再逐个落盘（syncAudioCacheSet 是整份读改写，不能并发写）。
+      const catalogs = await Promise.all(jobs.map(async (job) => {
+        if (!job.abookId) return [] as string[];
+        return api.narrationCatalog(job.abookId)
+          .then((list) => list.map((episode) => episode.id))
+          .catch(() => [] as string[]);
+      }));
+      if (!alive) return;
+      for (const [jobIndex, job] of jobs.entries()) {
         try {
-          const stats = await api.audioCacheStats(
-            job.bookId, job.chapters.map((chapter) => chapter.id), '0', 'episodes',
-          );
+          const known = readLocalAudioHistory().find((record) => record.book.id === job.bookId);
+          // 任务里只有本次选的那一段分集，只拿它复核会把别处已缓存的分集判成不存在，
+          // 于是「已缓存 100 集」被覆盖成任务里的 51 集。这里改用有声目录全集，
+          // 断网拿不到目录时退回「本次任务 ∪ 本地已知」，至少不再缩小范围。
+          const catalogIds = catalogs[jobIndex];
+          const scope = [...new Set([
+            ...catalogIds,
+            ...(job.chapters.map((chapter) => chapter.id)),
+            ...(known?.episodeCache?.[job.abookId] || []),
+          ])].filter((id) => !!id);
+          if (!scope.length) continue;
+          const stats = await api.audioCacheStats(job.bookId, scope, '0', 'episodes');
           if (!alive) return;
           const ids = stats.items.filter((item) => item.exists).map((item) => item.chapterId);
           syncAudioCacheSet({
@@ -395,6 +437,7 @@ export default function Bookshelf() {
             toneKey: job.toneKey,
             toneLabel: job.toneLabel,
             book: { id: job.bookId, title: job.bookTitle, cover: job.cover, audio: true },
+            episodeTotal: catalogIds.length || job.chapterCount || stats.total,
           });
         } catch {
           /* 单个历史任务无法核对时保留原记录 */
@@ -800,9 +843,7 @@ export default function Bookshelf() {
             : it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
           {!it.drama && it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
         </div>
-        <div className="offline-track">
-          <div className="offline-fill" style={{ width: `${it.percent}%` }} />
-        </div>
+        <ProgressBar className="offline-progress" value={offlineProgressValue(it)} />
         <div className="bookshelf-progress">
           {offlineProgressText(it)}
         </div>
@@ -889,8 +930,11 @@ export default function Bookshelf() {
                   {audioOfflineShown.map((record) => {
                     const bookId = record.book.id;
                     const cached = audioRecordCacheIDs(record).length;
-                    const chapters = record.chapters || cached;
                     const episodeMode = !!record.abookId && !!record.episodeCache?.[record.abookId]?.length;
+                    // 主播离线按「集」算，分母要是有声书分集数；小说章节数会把进度条压扁
+                    const chapters = episodeMode
+                      ? (record.episodeTotal || cached)
+                      : (record.chapters || cached);
                     const starting = !!audioStarting[bookId];
                     return (
                       <div
@@ -919,8 +963,14 @@ export default function Bookshelf() {
                         </div>
                         <div className="book-title" title={record.book.title}>{record.book.title}</div>
                         <div className="book-author">{record.book.author || '听书'}</div>
+                        <ProgressBar
+                          className="offline-progress"
+                          value={chapters ? Math.min(1, cached / chapters) : undefined}
+                        />
                         <div className="bookshelf-progress">
-                          已缓存 {cached} {episodeMode ? '集' : `/ ${chapters} 章`}
+                          {episodeMode
+                            ? `已缓存 ${cached}${chapters && chapters !== cached ? ` / ${chapters}` : ''} 集`
+                            : `已缓存 ${cached} / ${chapters} 章`}
                         </div>
                         <div className="bookshelf-progress">
                           {(episodeMode ? record.episodeTitle : record.chapterTitle)

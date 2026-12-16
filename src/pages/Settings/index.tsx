@@ -10,6 +10,7 @@ import { useTheme } from '@/stores/theme';
 import { SIDEBAR_TAB_LIMITS, useSidebarTabs } from '@/stores/tabs';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
+import BackgroundSettingsPanel from '@/components/BackgroundSettingsPanel';
 import { humanizeError } from '@/utils/toast';
 import type { AppPaths, CacheResource, CacheStat } from '@/types';
 
@@ -175,6 +176,7 @@ export default function Settings() {
     <ConfigProvider theme={antdTheme}>
       <div className="settings-page" style={themeVars}>
         <h1 className="page-title">设置</h1>
+        <BackgroundSettingsPanel />
 
         <section className="settings-section">
           <h2 className="settings-section-title"><AppstoreOutlined /> 侧栏标签</h2>

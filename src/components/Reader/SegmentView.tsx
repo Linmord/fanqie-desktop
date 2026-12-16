@@ -16,7 +16,7 @@ function scopeFont(css: string, chapterId: string) {
 }
 
 /** 一章正文。滚动模式下是章节流里的一段，翻页模式下单独分页；单独 memo，更新进度时不重渲染段落 */
-const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComment, onRetry, onLogin, marked, onStartListen }: {
+const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComment, onRetry, onLogin, marked }: {
   seg: Segment;
   /** 本章有书签的段号 */
   marked?: Set<number>;
@@ -25,8 +25,6 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
   onComment: (p: CommentPara) => void;
   onRetry: (chapterId: string) => void;
   onLogin: () => void;
-  /** Ctrl/⌘ + 双击某段：从该段开始听书。点到按钮/链接时不触发，避免和段评双触发 */
-  onStartListen?: (chapterId: string, para: number) => void;
 }) {
   const { chapter, status, content, fontCss, paraIdx, commentStats, images } = seg;
   const font = fontCss ? scopeFont(fontCss, chapter.id) : null;
@@ -41,12 +39,6 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
     >
       <h2
         className={`reader-chapter-title reader-anchor${marked?.has(0) ? ' marked' : ''}`} data-ch={chapter.id} data-para={0}
-        onDoubleClick={(e) => {
-          // 普通双击留给「唤出工具栏」，Ctrl/⌘ + 双击才从这段开始听书
-          if (!e.ctrlKey && !e.metaKey) return;
-          if ((e.target as HTMLElement).closest('button, a')) return;
-          onStartListen?.(chapter.id, 0);
-        }}
       >
         {chapter.title}
       </h2>
@@ -79,12 +71,6 @@ const SegmentView = memo(function SegmentView({ seg, fontStack, loggedIn, onComm
           <p
             key={i}
             className={`reader-para reader-anchor${marked?.has(i) ? ' marked' : ''}`} data-ch={chapter.id} data-para={i}
-            onDoubleClick={(e) => {
-              // 普通双击留给「唤出工具栏」，Ctrl/⌘ + 双击才从这段开始听书
-              if (!e.ctrlKey && !e.metaKey) return;
-              if ((e.target as HTMLElement).closest('button, a')) return;
-              onStartListen?.(chapter.id, i);
-            }}
           >
             {idx >= 0 ? (
               <>

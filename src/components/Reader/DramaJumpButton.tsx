@@ -6,9 +6,10 @@ import { dramaProbe, dramaTimePoint } from '@/services/api';
  * 正文右下角「剧」按钮：这本书确实有能播的改编短剧时才出现。
  *
  * 两道关：
- *   1. dramaTimePoint(bookId) 给出候选 series_id（match_video_id / video_cover_map）
- *   2. 候选逐个 dramaProbe 探活，只有 playable（还有分集）才算
+ *   1. dramaTimePoint(bookId) 的 NovelToVideoMap 给出与本书逐章绑定的 series_id
+ *   2. 候选逐个 dramaProbe 探活：必须绑定当前原著、是真人短剧且仍可播
  * 第 2 步是必须的：映射表里会留着已经下架的剧，光看映射点进去就是 101121。
+ * match_video_id 和 video_cover_map 会混入同名剧/推荐剧，不能再直接当本书改编剧。
  * 请求失败一律当作「没有」，不 toast，不打断阅读。
  */
 
@@ -22,12 +23,34 @@ const probed = new Map<string, Promise<boolean>>();
 interface TimePointBody {
   data?: unknown;
   match_video_id?: unknown;
-  video_cover_map?: unknown;
+  matchVideoId?: unknown;
+  NovelToVideoMap?: unknown;
+  novel_to_video_map?: unknown;
 }
 
-/** 兼容 { code, data } 包装和裸对象两种形态，挑出候选视频 id（按优先级） */
+function idText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function mappedSeriesIds(value: unknown): string[] {
+  const out: string[] = [];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const rawList of Object.values(value as Record<string, unknown>)) {
+    const list = Array.isArray(rawList) ? rawList : [rawList];
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const record = item as Record<string, unknown>;
+      const id = idText(record.series_id) || idText(record.seriesId);
+      if (id && !out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+/** 兼容 { code, data } 包装和裸对象两种形态，优先取与本书章节绑定的剧 */
 export function pickDramaVideoIds(raw: unknown): string[] {
-  // 后端早期把 App 原文当字符串透传，先解一层，否则 typeof 不是 object 直接判空。
   let value = raw;
   if (typeof value === 'string') {
     try {
@@ -46,21 +69,13 @@ export function pickDramaVideoIds(raw: unknown): string[] {
     if (v && !out.includes(v)) out.push(v);
   };
 
-  const matched = typeof data.match_video_id === 'string' ? data.match_video_id : '';
-  if (matched.trim()) push(matched);
-
-  const coverMap = data.video_cover_map;
-  if (coverMap && typeof coverMap === 'object') {
-    const entries = Object.entries(coverMap as Record<string, unknown>).filter(([k]) => k.trim() !== '');
-    // 有封面的那个优先，都空就按接口给的第一顺位
-    const withCover = entries.filter(([, v]) => typeof v === 'string' && v.trim() !== '');
-    for (const [k] of [...withCover, ...entries]) push(k);
-  }
+  for (const id of mappedSeriesIds(data.NovelToVideoMap ?? data.novel_to_video_map)) push(id);
+  push(idText(data.match_video_id) || idText(data.matchVideoId));
   return out;
 }
 
-/** 兼容 { code, data } 包装和裸对象：只看 playable */
-export function isPlayableProbe(raw: unknown): boolean {
+/** 探活必须同时证明：可播放、绑定当前书、内容类型为真人短剧 */
+export function isPlayableProbe(raw: unknown, bookId = ''): boolean {
   let value = raw;
   if (typeof value === 'string') {
     try {
@@ -70,23 +85,35 @@ export function isPlayableProbe(raw: unknown): boolean {
     }
   }
   if (!value || typeof value !== 'object') return false;
-  const body = value as { data?: unknown; playable?: unknown };
-  const data = (body.data && typeof body.data === 'object' ? body.data : body) as { playable?: unknown };
-  return data.playable === true;
+  const body = value as {
+    data?: unknown;
+    playable?: unknown;
+    contentType?: unknown;
+    content_type?: unknown;
+    relatedNovelBookId?: unknown;
+    related_novel_book_id?: unknown;
+  };
+  const data = (body.data && typeof body.data === 'object' ? body.data : body) as typeof body;
+  if (data.playable !== true) return false;
+  if (!bookId.trim()) return true;
+  const contentType = Number(data.contentType ?? data.content_type);
+  const related = idText(data.relatedNovelBookId) || idText(data.related_novel_book_id);
+  return contentType === 1 && related === bookId.trim();
 }
 
-function probePlayable(seriesId: string): Promise<boolean> {
-  const hit = probed.get(seriesId);
+function probePlayable(seriesId: string, bookId: string): Promise<boolean> {
+  const key = `${seriesId}:${bookId}`;
+  const hit = probed.get(key);
   if (hit) return hit;
   const job = dramaProbe(seriesId)
-    .then((raw) => isPlayableProbe(raw))
+    .then((raw) => isPlayableProbe(raw, bookId))
     .catch(() => false)
     .then((ok) => {
       // 探活失败（网络抖动）不留缓存，下次还能再问
-      if (!ok) probed.delete(seriesId);
+      if (!ok) probed.delete(key);
       return ok;
     });
-  probed.set(seriesId, job);
+  probed.set(key, job);
   return job;
 }
 
@@ -98,7 +125,7 @@ function loadDramaVideoId(bookId: string): Promise<string | null> {
   const job = dramaTimePoint(bookId)
     .then(async (raw) => {
       for (const id of pickDramaVideoIds(raw)) {
-        if (await probePlayable(id)) {
+        if (await probePlayable(id, bookId)) {
           resolved.set(bookId, id);
           return id;
         }
@@ -141,7 +168,7 @@ export default function DramaJumpButton({ bookId }: { bookId: string }) {
 
   if (!videoId) return null;
 
-  // 样式跟「听」共用 .reader-fab：同样 44px 圆、同样 11px 字，不再自己描一圈边
+  // 样式跟「听」共用 .reader-fab
   return (
     <button
       className="reader-fab drama"

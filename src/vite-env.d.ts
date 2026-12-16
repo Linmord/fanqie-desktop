@@ -14,12 +14,14 @@ interface NativeAPI {
   commentDigg(bookId: string, id: string, like: boolean, isReply: boolean, serviceId: number): Promise<void>;
   commentEmojis(): Promise<Record<string, string>>;
   audioTones(bookId: string): Promise<import('./types').AudioTone[]>;
-  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string }>;
+  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string; cached?: boolean }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
   narrationCatalog?(abookId: string): Promise<import('./types').NarrationEpisode[]>;
   narrationScript?(abookId: string, itemId: string): Promise<import('./types').NarrationScript>;
   narrationCues?(abookId: string, itemId: string): Promise<import('./types').NarrationCue[]>;
+  cacheNarrationText?(abookId: string, itemId: string): Promise<import('./types').NarrationTextCacheState>;
+  preheatNarrationNext?(abookId: string, itemId: string): Promise<{ queued: number; itemIds: string[] }>;
   /** 按章节逐文件核对听书音频缓存 */
   audioCacheStats?(bookId: string, chapterIds: string[], toneId: string, scope?: 'chapters' | 'episodes'): Promise<import('./services/audioLocal').AudioCacheStats>;
   /** 只清指定书籍/音色的音频文件，正在播放的章节由后端跳过 */
@@ -105,6 +107,9 @@ interface NativeAPI {
 
   getAppState(): Promise<Record<string, unknown>>;
   saveAppState(state: Record<string, unknown>): Promise<Record<string, unknown>>;
+  getBackgroundImage(): Promise<{ data: string }>;
+  saveBackgroundImage(dataBase64: string): Promise<{ saved: boolean; bytes?: number }>;
+  removeBackgroundImage(): Promise<{ removed: boolean }>;
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
   fontList(): Promise<import('./types').CustomFont[]>;
@@ -177,6 +182,8 @@ interface NativeAPI {
     score?: number,
     watchSeconds?: number,
   ): Promise<unknown>;
+  /** 删除自己的短剧剧评/集评 */
+  dramaCommentDelete?(commentId: string, serviceId: number): Promise<unknown>;
   /** 发短剧弹幕：offset 是当前播放位置（毫秒） */
   dramaDanmakuAdd?(
     videoId: string,

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, ConfigProvider, Drawer, Image, Input, Segmented, Spin } from 'antd';
+import { Button, ConfigProvider, Drawer, Image, Input, Popconfirm, Segmented, Spin } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
-import { LikeFilled, LikeOutlined, StarFilled, StarOutlined, UserOutlined } from '@ant-design/icons';
+import { DeleteOutlined, LikeFilled, LikeOutlined, StarFilled, StarOutlined, UserOutlined } from '@ant-design/icons';
 import type { ParaComment } from '@/types';
 import * as api from '@/services/api';
 import { parseDramaCommentPage, parseDramaReplyPage, parseSentComment } from '@/services/dramaParse';
@@ -11,6 +11,8 @@ import { useTheme } from '@/stores/theme';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
+import { readDramaWatchSeconds } from '@/services/dramaLocal';
+import { novelCommentBadges } from './commentBadges';
 
 /** 短剧一次拉满 100 条，到底给「加载更多」按钮，不做无限滚动 */
 const DRAMA_PAGE_SIZE = 100;
@@ -21,6 +23,8 @@ export type CommentDrawerMode = 'para' | 'drama-series' | 'drama-ep';
 
 interface Props {
   bookId: string;
+  /** 当前书籍作者名，仅用于“本书作者”精确身份兜底判断 */
+  bookAuthor?: string;
   itemId: string;
   /** 打开的段落；null 表示关闭（段评模式） */
   para: { index: number; text: string; count: number } | null;
@@ -43,11 +47,15 @@ interface ReplyTarget {
 
 const Ctx = createContext<{
   bookId: string;
+  bookAuthor: string;
   /** para=小说段评，drama=短剧评论 */
   kind: 'para' | 'drama';
   onReply: (root: ParaComment, target: ParaComment) => void;
   /** [偷笑] 这类表情代码对应的图片 */
   emojis: Record<string, string>;
+  /** 仅自己发的短剧剧评/集评可删；小说段评暂无上游删除接口 */
+  onDelete?: (comment: ParaComment, root: ParaComment) => Promise<void>;
+  deletedIds: Set<string>;
   /** 短剧接口没有点赞入口，界面上把点赞收起来；回复走 dramaReplyAdd */
   canDigg: boolean;
   canReply: boolean;
@@ -58,9 +66,12 @@ const Ctx = createContext<{
   }>;
 }>({
   bookId: '',
+  bookAuthor: '',
   kind: 'para',
   onReply: () => {},
   emojis: {},
+  onDelete: undefined,
+  deletedIds: new Set<string>(),
   canDigg: true,
   canReply: true,
   loadReplies: () => Promise.resolve({ replies: [], cursor: '', hasMore: false }),
@@ -197,8 +208,26 @@ function LikeButton({ c }: { c: ParaComment }) {
 }
 
 function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment; children?: React.ReactNode }) {
-  const { onReply, canReply } = useContext(Ctx);
+  const { bookId, bookAuthor, kind, onReply, canReply, onDelete, deletedIds } = useContext(Ctx);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const isWriter = c.isWriter ?? c.isAuthor;
+  const novelBadges = kind === 'drama' ? null : novelCommentBadges(c, { bookId, bookAuthor });
+  const currentUserId = useAccount((s) => s.user?.id);
+  const canDelete = !!onDelete && !!currentUserId && !!c.userId
+    && c.userId === currentUserId && c.serviceId >= 2 && c.serviceId <= 4
+    && c.canDelete !== false;
+  const deletingLabel = canDelete ? (deleting ? '删除中' : '删除') : '';
+  const remove = async () => {
+    if (!onDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await onDelete(c, root);
+    } finally {
+      setDeleting(false);
+    }
+  };
+  if (deletedIds.has(c.id)) return null;
   return (
     <div className="cmt-item">
       {c.avatar && !avatarFailed ? (
@@ -209,9 +238,19 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
       <div className="cmt-main">
         <div className="cmt-user">
           <span className="cmt-name">{c.userName}</span>
-          {c.isAuthor && <span className="cmt-tag author">作者</span>}
-          {c.isVip && <span className="vip-badge">VIP</span>}
-          {c.titles.slice(0, 1).map((t) => <span key={t} className="cmt-tag">{t}</span>)}
+          {kind === 'drama'
+            ? isWriter && <span className="cmt-tag author">作家</span>
+            : novelBadges?.author && <span className="cmt-tag author">作者</span>}
+          {kind === 'drama' ? (
+            c.vipLevel === 'svip'
+              ? <span className="vip-badge svip">SVIP</span>
+              : (c.vipLevel === 'vip' || (!c.vipLevel && c.isVip)) && <span className="vip-badge">VIP</span>
+          ) : novelBadges?.vip === 'svip'
+            ? <span className="vip-badge svip">SVIP</span>
+            : novelBadges?.vip === 'vip' && <span className="vip-badge">VIP</span>}
+          {kind === 'drama'
+            ? c.titles.slice(0, 1).map((t) => <span key={t} className="cmt-tag">{t}</span>)
+            : novelBadges?.title && <span className="cmt-tag">{novelBadges.title}</span>}
         </div>
         {c.score ? <ScoreLine score={c.score} suffix={c.scoreSuffix} /> : null}
         <div className="cmt-text">
@@ -223,6 +262,19 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
           <span>{formatTime(c.time)}</span>
           {c.authorLiked && <span className="cmt-author-liked">作者赞过</span>}
           {canReply && <button className="cmt-action" onClick={() => onReply(root, c)}>回复</button>}
+          {canDelete && (
+            <Popconfirm
+              title="删除这条评论？"
+              okText="删除"
+              cancelText="取消"
+              onConfirm={() => void remove()}
+              disabled={deleting}
+            >
+              <button className="cmt-action" disabled={deleting}>
+                <DeleteOutlined /> {deletingLabel}
+              </button>
+            </Popconfirm>
+          )}
           <LikeButton c={c} />
         </div>
         {children}
@@ -233,7 +285,7 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
 
 /** 某条评论下的回复：点开才加载；mine 是刚发的回复，始终显示在最前 */
 function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] }) {
-  const { loadReplies } = useContext(Ctx);
+  const { loadReplies, deletedIds } = useContext(Ctx);
   const [open, setOpen] = useState(false);
   const [replies, setReplies] = useState<ParaComment[]>([]);
   const [cursor, setCursor] = useState('');
@@ -241,7 +293,8 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  if (!comment.replyCount && !mine.length) return null;
+  const visibleMine = mine.filter((reply) => !deletedIds.has(reply.id));
+  if (!comment.replyCount && !visibleMine.length) return null;
 
   const load = async () => {
     setOpen(true);
@@ -259,8 +312,9 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
     }
   };
 
-  const mineIds = new Set(mine.map((r) => r.id));
-  const shown = [...mine, ...(open ? replies.filter((r) => !mineIds.has(r.id)) : [])];
+  const visibleReplies = replies.filter((reply) => !deletedIds.has(reply.id));
+  const mineIds = new Set(visibleMine.map((r) => r.id));
+  const shown = [...visibleMine, ...(open ? visibleReplies.filter((r) => !mineIds.has(r.id)) : [])];
 
   return (
     <>
@@ -270,7 +324,7 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
           {open && loading && <Spin size="small" />}
           {open && error && <div className="cmt-error">{error}</div>}
           {open && !loading && hasMore && <button className="cmt-link" onClick={load}>{error ? '重试' : '更多回复'}</button>}
-          {open && !loading && !hasMore && replies.length > 0 && (
+          {open && !loading && !hasMore && visibleReplies.length > 0 && (
             <button className="cmt-link" onClick={() => setOpen(false)}>收起回复</button>
           )}
         </div>
@@ -304,7 +358,7 @@ const EMPTY_COMMENT: ParaComment = {
 };
 
 function Composer({
-  para, itemId, bookId, replyTo, onCancelReply, onSent, kind, seriesId,
+  para, itemId, bookId, replyTo, onCancelReply, onSent, kind, seriesId, watchThreshold,
 }: {
   para: NonNullable<Props['para']> | null;
   itemId: string;
@@ -315,6 +369,7 @@ function Composer({
   /** para=段评，ep=集评，series=剧评 */
   kind: 'para' | 'ep' | 'series';
   seriesId: string;
+  watchThreshold: number;
 }) {
   const { user, openLogin } = useAccount();
   const [text, setText] = useState('');
@@ -341,7 +396,8 @@ function Composer({
 
   const send = async () => {
     const content = text.trim();
-    if (!content || sending) return;
+    const canSend = !!content || (kind === 'series' && !replyTo && score > 0);
+    if (!canSend || sending) return;
     setSending(true);
     try {
       if (isDrama) {
@@ -361,6 +417,11 @@ function Composer({
           onSent({
             ...base,
             id: base.id || `${Date.now()}`,
+            serviceId: parsed?.serviceId && parsed.serviceId > 1
+              ? parsed.serviceId
+              : (replyTo.root.serviceId > 1 ? replyTo.root.serviceId : (kind === 'series' ? 2 : 4)),
+            userId: base.userId || user.id,
+            canDelete: true,
             text: base.text || content,
             time: base.time || Math.floor(Date.now() / 1000),
             userName: base.userName && base.userName !== '番茄用户' ? base.userName : user.name,
@@ -372,12 +433,24 @@ function Composer({
           toastOk('回复已发布');
           return;
         }
-        const res = await api.dramaCommentAdd(itemId, kind, seriesId, content, kind === 'series' ? score : 0);
+        const res = await api.dramaCommentAdd(
+          itemId,
+          kind,
+          seriesId,
+          content,
+          kind === 'series' ? score : 0,
+          readDramaWatchSeconds(seriesId, user.id),
+        );
         const parsed = parseSentComment(res);
         const base = parsed ?? EMPTY_COMMENT;
         onSent({
           ...base,
           id: base.id || `${Date.now()}`,
+          serviceId: parsed?.serviceId && parsed.serviceId > 1
+            ? parsed.serviceId
+            : (kind === 'series' ? (content ? 2 : 3) : 4),
+          userId: base.userId || user.id,
+          canDelete: true,
           text: base.text || content,
           time: base.time || Math.floor(Date.now() / 1000),
           userName: base.userName && base.userName !== '番茄用户' ? base.userName : user.name,
@@ -407,7 +480,12 @@ function Composer({
         toastOk(replyTo ? '回复已发布' : '段评已发布');
       }
     } catch (err) {
-      toastError(err, '发布失败');
+      const message = String(err instanceof Error ? err.message : err);
+      if (kind === 'series' && message.includes('重复添加剧评')) {
+        toastError('已评价过这部剧，删除原剧评后可重新评价');
+      } else {
+        toastError(err, '发布失败');
+      }
     } finally {
       setSending(false);
     }
@@ -459,15 +537,26 @@ function Composer({
           }
         />
         <EmojiPicker onPick={appendToken} bookId={isDrama ? seriesId || bookId : bookId} className="cmt-emoji-trigger" />
-        <Button type="primary" loading={sending} disabled={!text.trim()} onClick={send}>发送</Button>
+        <Button
+          type="primary"
+          loading={sending}
+          disabled={!text.trim() && !(kind === 'series' && !replyTo && score > 0)}
+          onClick={send}
+        >
+          发送
+        </Button>
       </div>
-      <div className="cmt-hint">⌘ + Enter 发送 · 会以你的番茄账号公开发布</div>
+      <div className="cmt-hint">
+        {kind === 'series' && !replyTo
+          ? `${watchThreshold > 0 ? `观看满 ${Math.ceil(watchThreshold / 60)} 分钟后可评价；` : ''}可选纯评分或文字剧评，每部剧仅可发布一次`
+          : '⌘ + Enter 发送'} · 会以你的番茄账号公开发布
+      </div>
     </div>
   );
 }
 
 export default function CommentDrawer({
-  bookId, itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
+  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
 }: Props) {
   const { ready, init } = useAccount();
   const readerTheme = useReader((s) => s.settings.theme);
@@ -481,11 +570,13 @@ export default function CommentDrawer({
   const [cursor, setCursor] = useState('');
   const [hasMore, setHasMore] = useState(false);
   const [total, setTotal] = useState(0);
+  const [watchThreshold, setWatchThreshold] = useState(300);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null);
   // 自己刚发的回复，按一级评论 id 归档
   const [myReplies, setMyReplies] = useState<Record<string, ParaComment[]>>({});
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   // 切段落、切排序、切集评/剧评后，丢弃还在路上的旧请求
   const gen = useRef(0);
 
@@ -505,20 +596,14 @@ export default function CommentDrawer({
   // 主进程会缓存表情表，每次打开段落取一次即可（上次失败时顺便重试）
   const [emojis, setEmojis] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (isDrama) {
-      if (!opened) return;
-      let alive = true;
-      void loadEmojiMap(seriesKey || bookId).then((map) => {
-        if (alive) setEmojis(map);
-      }).catch(() => undefined);
-      return () => {
-        alive = false;
-      };
-    }
-    // 段评与短剧评论共用同一份表情表；短剧模式 para 为 null，不能因此跳过加载，
-    // 否则正文里的 [笑哭] 这类 token 会原样显示成文本。
-    api.commentEmojis().then(setEmojis).catch(() => undefined);
-    return undefined;
+    if (isDrama && !opened) return;
+    let alive = true;
+    void loadEmojiMap(isDrama ? (seriesKey || bookId) : bookId).then((map) => {
+      if (alive) setEmojis(map);
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, [para, isDrama, opened, seriesKey, bookId]);
 
   const targetId = isDrama ? (kind === 'series' ? seriesKey : itemId) : itemId;
@@ -540,6 +625,7 @@ export default function CommentDrawer({
         setCursor(page.cursor);
         setHasMore(page.hasMore);
         setTotal(page.total || page.comments.length);
+        if (kind === 'series') setWatchThreshold(page.watchThreshold);
       } else {
         const page = await api.commentList(itemId, bookId, para!.index, reset ? '' : cursor, sort);
         if (my !== gen.current) return;
@@ -562,6 +648,7 @@ export default function CommentDrawer({
     setTotal(0);
     setReplyTo(null);
     setMyReplies({});
+    setDeletedIds(new Set());
     if (opened) void load(true);
     // 只按数据源本身变化重载：发段评后 para.count 会变，不应触发重新拉列表
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -582,6 +669,40 @@ export default function CommentDrawer({
     if (para) onPosted(para.index);
   };
 
+  const onDelete = async (c: ParaComment, root: ParaComment) => {
+    try {
+      await api.dramaCommentDelete(c.id, c.serviceId);
+      setDeletedIds((prev) => new Set(prev).add(c.id));
+      if (c.isReply) {
+        setMyReplies((prev) => {
+          const next = { ...prev };
+          for (const [rootId, replies] of Object.entries(next)) {
+            const kept = replies.filter((reply) => reply.id !== c.id);
+            if (kept.length !== replies.length) next[rootId] = kept;
+          }
+          return next;
+        });
+        setComments((prev) => prev.map((item) => (
+          item.id === root.id
+            ? { ...item, replyCount: Math.max(0, item.replyCount - 1) }
+            : item
+        )));
+      } else {
+        setComments((prev) => prev.filter((item) => item.id !== c.id));
+        setMyReplies((prev) => {
+          if (!(c.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[c.id];
+          return next;
+        });
+        setTotal((n) => Math.max(0, n - 1));
+      }
+      toastOk('评论已删除');
+    } catch (err) {
+      toastError(err, '删除失败');
+    }
+  };
+
   const loadReplies = useCallback(async (comment: ParaComment, replyCursor: string) => {
     if (isDrama) {
       const res = await api.dramaReplyFeed(comment.id, groupId, 20, replyCursor);
@@ -592,15 +713,18 @@ export default function CommentDrawer({
 
   const ctxValue = useMemo(() => ({
     bookId,
+    bookAuthor,
     kind: (isDrama ? 'drama' : 'para') as 'para' | 'drama',
     onReply,
     emojis,
     canDigg: !isDrama,
     // 短剧回复走 dramaReplyAdd（commit_source=13），跟段评一样能回
     canReply: true,
+    onDelete: isDrama ? onDelete : undefined,
+    deletedIds,
     loadReplies,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [bookId, isDrama, emojis, loadReplies]);
+  }), [bookId, bookAuthor, isDrama, emojis, loadReplies, onDelete, deletedIds]);
 
   const shownTotal = total || comments.length;
   const emptyText = isDrama
@@ -642,6 +766,7 @@ export default function CommentDrawer({
           onSent={onSent}
           kind={isDrama ? kind : 'para'}
           seriesId={seriesKey}
+          watchThreshold={watchThreshold}
         />
       )}
       styles={{

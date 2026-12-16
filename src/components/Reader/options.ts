@@ -2,8 +2,17 @@ import type { ComicMode, ComicViewMode, ReaderFontId, ReaderSettings, ReaderThem
 
 export const FONT_SIZE = { min: 14, max: 28 };
 
-/** 正文缩放：0.75–2 倍，按 0.1 步进 */
-export const READER_ZOOM = { min: 0.75, max: 2, step: 0.1, fallback: 1 };
+/** 正文与漫画缩放：0.1–2 倍，按 0.1 步进 */
+export const READER_ZOOM = { min: 0.1, max: 2, step: 0.1, fallback: 1 };
+
+export function clampReaderZoom(value: number): number {
+  if (!Number.isFinite(value)) return READER_ZOOM.fallback;
+  return Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, Math.round(value * 100) / 100));
+}
+
+export function stepReaderZoom(value: number, delta: number): number {
+  return clampReaderZoom(clampReaderZoom(value) + delta);
+}
 
 export const READING_MODES: { value: ReadingMode; label: string }[] = [
   { value: 'scroll', label: '滚动' },
@@ -120,6 +129,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   paraSpacing: 0.6,
   indent: true,
   readerZoom: READER_ZOOM.fallback,
+  comicZoom: READER_ZOOM.fallback,
   followAudio: true,
   followAudioAuto: false,
   comicMode: 'vertical',
@@ -138,8 +148,7 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
 
 const clampZoom = (v: unknown, fallback: number) => {
   const n = Number(v);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, Math.round(n * 100) / 100));
+  return Number.isFinite(n) ? clampReaderZoom(n) : fallback;
 };
 
 const pick = <T,>(list: { value: T }[], v: unknown, fallback: T): T =>
@@ -162,6 +171,7 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     paraSpacing: pick(PARA_SPACINGS, raw?.paraSpacing, d.paraSpacing),
     indent: typeof raw?.indent === 'boolean' ? raw.indent : d.indent,
     readerZoom: clampZoom(raw?.readerZoom, d.readerZoom),
+    comicZoom: clampZoom(raw?.comicZoom, d.comicZoom),
     followAudio: typeof raw?.followAudio === 'boolean' ? raw.followAudio : d.followAudio,
     followAudioAuto: typeof raw?.followAudioAuto === 'boolean' ? raw.followAudioAuto : d.followAudioAuto,
     comicMode: pick(COMIC_MODES, raw?.comicMode, d.comicMode),

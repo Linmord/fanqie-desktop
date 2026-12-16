@@ -211,7 +211,6 @@
   padding: 20px;
   background: radial-gradient(circle at center, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.68));
   color: #fff;
-  backdrop-filter: blur(2px);
 }
 
 .drama-player-mask .loading-bar {
@@ -220,9 +219,8 @@
   padding: 12px 15px;
   border: 1px solid rgba(255, 255, 255, 0.13);
   border-radius: 12px;
-  background: rgba(18, 18, 18, 0.76);
+  background: rgba(18, 18, 18, 0.9);
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(14px);
 }
 
 .drama-player-mask .inline-loading {
@@ -868,8 +866,16 @@
     padding: 0;
   }
 
-  .drama-head-action span {
+  .drama-head-action > span:not(.anticon) {
     display: none;
+  }
+
+  .drama-head-action .anticon {
+    display: inline-flex;
+    font-size: 18px;
+    line-height: 1;
+    flex: none;
+    color: inherit;
   }
 
   .drama-controls {

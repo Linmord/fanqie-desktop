@@ -21,6 +21,7 @@ import type { AppPaths, CacheResource, CacheStat, UpdateInfo,
   NarrationCue,
   NarrationEpisode,
   NarrationScript,
+  NarrationTextCacheState,
   OfflineItem,
   ParaComment,
   QrcodeStatus,
@@ -266,6 +267,10 @@ export const ws: NativeAPI = {
     call<NarrationScript>('narrationScript', { abookId, itemId }),
   narrationCues: (abookId, itemId) =>
     call<NarrationCue[]>('narrationCues', { abookId, itemId }),
+  cacheNarrationText: (abookId, itemId) =>
+    call<NarrationTextCacheState>('cacheNarrationText', { abookId, itemId }),
+  preheatNarrationNext: (abookId, itemId) =>
+    call<{ queued: number; itemIds: string[] }>('preheatNarrationNext', { abookId, itemId }),
   audioCacheStats: (bookId, chapterIds, toneId, scope = 'chapters') =>
     call<AudioCacheStats>('audioCacheStats', { bookId, chapterIds, toneId, scope }),
   audioCacheClear: (bookId, chapterIds, toneId, keepItemId = '', scope = 'chapters') =>
@@ -299,8 +304,9 @@ export const ws: NativeAPI = {
   dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
-  dramaCommentAdd: (targetId, kind, seriesId, text, score = 0) =>
-    call<unknown>('dramaCommentAdd', { targetId, kind, seriesId, text, score }),
+  dramaCommentAdd: (targetId, kind, seriesId, text, score = 0, watchSeconds = 0) =>
+    call<unknown>('dramaCommentAdd', { targetId, kind, seriesId, text, score, watchSeconds }),
+  dramaCommentDelete: (commentId, serviceId) => call<unknown>('dramaCommentDelete', { commentId, serviceId }),
   dramaDanmakuAdd: (videoId, seriesId, text, offset = 0) =>
     call<unknown>('dramaDanmakuAdd', { videoId, seriesId, text, offset }),
   dramaReplyAdd: (groupId, rootId, toUserId, toReplyId, text) =>
@@ -367,6 +373,11 @@ export const ws: NativeAPI = {
 
   getAppState: () => call<Record<string, unknown>>('getAppState'),
   saveAppState: (state) => call<Record<string, unknown>>('saveAppState', { state }),
+  getBackgroundImage: () => call<{ data: string }>('getBackgroundImage'),
+  saveBackgroundImage: (dataBase64) =>
+    call<{ saved: boolean; bytes?: number }>('saveBackgroundImage', { data: dataBase64 }),
+  removeBackgroundImage: () =>
+    call<{ removed: boolean }>('removeBackgroundImage'),
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),
   fontList: () => call<CustomFont[]>('fontList'),
