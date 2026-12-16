@@ -14,7 +14,7 @@ interface NativeAPI {
   commentDigg(bookId: string, id: string, like: boolean, isReply: boolean, serviceId: number): Promise<void>;
   commentEmojis(): Promise<Record<string, string>>;
   audioTones(bookId: string): Promise<import('./types').AudioTone[]>;
-  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string }>;
+  audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string; cached?: boolean }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
   narrationCatalog?(abookId: string): Promise<import('./types').NarrationEpisode[]>;
@@ -107,6 +107,9 @@ interface NativeAPI {
 
   getAppState(): Promise<Record<string, unknown>>;
   saveAppState(state: Record<string, unknown>): Promise<Record<string, unknown>>;
+  getBackgroundImage(): Promise<{ data: string }>;
+  saveBackgroundImage(dataBase64: string): Promise<{ saved: boolean; bytes?: number }>;
+  removeBackgroundImage(): Promise<{ removed: boolean }>;
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
   fontList(): Promise<import('./types').CustomFont[]>;

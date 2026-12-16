@@ -15,6 +15,7 @@ const noopSettings = () => Promise.resolve({
   paraSpacing: 0.6,
   indent: true,
   readerZoom: 1,
+  comicZoom: 1,
   followAudio: true,
   followAudioAuto: false,
   comicMode: 'vertical' as const,
@@ -27,6 +28,9 @@ const noopSettings = () => Promise.resolve({
 const fallback: NativeAPI = {
   getAppState: () => Promise.resolve({}),
   saveAppState: (state) => Promise.resolve(state),
+  getBackgroundImage: () => Promise.resolve({ data: '' }),
+  saveBackgroundImage: () => Promise.resolve({ saved: false }),
+  removeBackgroundImage: () => Promise.resolve({ removed: false }),
   search: noop,
   bookDetail: noopNull,
   chapters: noopArr,
@@ -228,6 +232,9 @@ export const getAppearance = api.getAppearance.bind(api);
 export const setAppearance = api.setAppearance.bind(api);
 export const getAppState = api.getAppState.bind(api);
 export const saveAppState = api.saveAppState.bind(api);
+export const getBackgroundImage = api.getBackgroundImage.bind(api);
+export const saveBackgroundImage = api.saveBackgroundImage.bind(api);
+export const removeBackgroundImage = api.removeBackgroundImage.bind(api);
 export const bossKeyRegistered = api.bossKeyRegistered.bind(api);
 export const isFullScreen = api.isFullScreen.bind(api);
 export const toggleFullScreen = api.toggleFullScreen.bind(api);

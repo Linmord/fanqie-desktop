@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { Chapter, ComicImage, ReaderSettings } from '@/types';
 import * as api from '@/services/api';
 import { loadChapters as catalogChapters } from '@/services/catalog';
-import { DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
+import { clampReaderZoom, DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
 import { humanizeError } from '@/utils/toast';
 import { isShortContent } from '@/components/Reader/text';
 
@@ -228,7 +228,12 @@ export const useReader = create<ReaderState>((set, get) => {
 
     // 先改界面再落盘，调字号时不用等 IPC
     updateSettings: async (patch) => {
-      const settings = { ...get().settings, ...patch };
+      const settings = {
+        ...get().settings,
+        ...patch,
+        ...(patch.readerZoom !== undefined ? { readerZoom: clampReaderZoom(patch.readerZoom) } : {}),
+        ...(patch.comicZoom !== undefined ? { comicZoom: clampReaderZoom(patch.comicZoom) } : {}),
+      };
       set({ settings });
       await api.saveSettings(settings);
     },

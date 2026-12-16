@@ -8,12 +8,10 @@ import type { ReaderFontId } from '@/types';
 import {
   COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, CUSTOM_FONT_PREFIX, FONT_SIZE, FONTS, INDENTS,
   LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READER_ZOOM, READING_MODES, THEMES,
+  clampReaderZoom, stepReaderZoom,
 } from './options';
 import AutoSpeedSlider from './AutoSpeedSlider';
 import { readerAntdTheme, readerThemeVars } from './readerTheme';
-
-const nextZoom = (zoom: number, delta: number) =>
-  Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, Math.round((zoom + delta) * 100) / 100));
 
 function Seg<T extends string | number>({ options, value, onChange, disabled }: {
   options: { value: T; label: string }[];
@@ -28,6 +26,63 @@ function Seg<T extends string | number>({ options, value, onChange, disabled }: 
           {o.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+function ZoomControl({ comic = false }: { comic?: boolean }) {
+  const { settings, updateSettings } = useReader();
+  const zoomKey = comic ? 'comicZoom' : 'readerZoom';
+  const zoom = clampReaderZoom(settings[zoomKey]);
+  const percent = Math.round(zoom * 100);
+  const setZoom = (value: number) => {
+    void updateSettings({ [zoomKey]: clampReaderZoom(value) });
+  };
+  const resetZoom = () => {
+    void updateSettings(comic
+      ? { comicZoom: READER_ZOOM.fallback, comicWidth: 0 }
+      : { readerZoom: READER_ZOOM.fallback });
+  };
+  return (
+    <div className="rs-row rs-zoom-row">
+      <span className="rs-label">缩放</span>
+      <div className="rs-zoom">
+        <div className="rs-stepper">
+          <button
+            aria-label="缩小"
+            disabled={zoom <= READER_ZOOM.min}
+            onClick={() => setZoom(stepReaderZoom(zoom, -READER_ZOOM.step))}
+          >
+            <MinusOutlined />
+          </button>
+          <span className="rs-value" data-reader-zoom-value>{percent}%</span>
+          <button
+            aria-label="放大"
+            disabled={zoom >= READER_ZOOM.max}
+            onClick={() => setZoom(stepReaderZoom(zoom, READER_ZOOM.step))}
+          >
+            <PlusOutlined />
+          </button>
+        </div>
+        <button
+          type="button"
+          className="rs-zoom-reset"
+          title={comic ? '恢复铺满宽度与 100% 缩放' : '恢复 100% 缩放'}
+          onClick={resetZoom}
+        >
+          {comic ? '适合宽度' : '恢复默认'}
+        </button>
+        <Slider
+          className="rs-zoom-slider"
+          min={Math.round(READER_ZOOM.min * 100)}
+          max={Math.round(READER_ZOOM.max * 100)}
+          step={Math.round(READER_ZOOM.step * 100)}
+          value={percent}
+          aria-label="缩放滑块"
+          tooltip={{ formatter: (value) => `${value ?? 0}%` }}
+          onChange={(value) => setZoom(Number(value) / 100)}
+        />
+      </div>
     </div>
   );
 }
@@ -56,6 +111,7 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
           disabled={canPage && settings.comicMode !== 'vertical'}
         />
       </div>
+      <ZoomControl comic />
       <div className="rs-row">
         <span className="rs-label">自动速度</span>
         <AutoSpeedSlider value={settings.autoReadMs} onChange={(autoReadMs) => updateSettings({ autoReadMs })} />
@@ -113,7 +169,7 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
   const appDark = useTheme((s) => s.dark);
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdReaderTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
-  const { fontSize, readerZoom } = settings;
+  const { fontSize } = settings;
   const fonts = useFonts();
 
   useEffect(() => {
@@ -170,24 +226,7 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
           </button>
         </div>
       </div>
-      <div className="rs-row">
-        <span className="rs-label">缩放</span>
-        <div className="rs-stepper">
-          <button
-            disabled={readerZoom <= READER_ZOOM.min}
-            onClick={() => updateSettings({ readerZoom: nextZoom(readerZoom, -READER_ZOOM.step) })}
-          >
-            <MinusOutlined />
-          </button>
-          <span className="rs-value">{Math.round(readerZoom * 100)}%</span>
-          <button
-            disabled={readerZoom >= READER_ZOOM.max}
-            onClick={() => updateSettings({ readerZoom: nextZoom(readerZoom, READER_ZOOM.step) })}
-          >
-            <PlusOutlined />
-          </button>
-        </div>
-      </div>
+      <ZoomControl />
       <div className="rs-row">
         <span
           className="rs-label"

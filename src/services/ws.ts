@@ -373,6 +373,11 @@ export const ws: NativeAPI = {
 
   getAppState: () => call<Record<string, unknown>>('getAppState'),
   saveAppState: (state) => call<Record<string, unknown>>('saveAppState', { state }),
+  getBackgroundImage: () => call<{ data: string }>('getBackgroundImage'),
+  saveBackgroundImage: (dataBase64) =>
+    call<{ saved: boolean; bytes?: number }>('saveBackgroundImage', { data: dataBase64 }),
+  removeBackgroundImage: () =>
+    call<{ removed: boolean }>('removeBackgroundImage'),
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),
   fontList: () => call<CustomFont[]>('fontList'),

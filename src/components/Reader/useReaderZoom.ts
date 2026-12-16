@@ -1,12 +1,9 @@
 import { createElement, useCallback, useEffect, useRef, useState } from 'react';
 import { useReader } from '@/stores/reader';
-import { READER_ZOOM } from './options';
+import { clampReaderZoom, READER_ZOOM } from './options';
 
 const SAVE_DELAY_MS = 400;
 const HINT_DURATION_MS = 1200;
-
-const clampZoom = (value: number) =>
-  Math.round(Math.min(READER_ZOOM.max, Math.max(READER_ZOOM.min, value)) * 100) / 100;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -15,14 +12,16 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'));
 }
 
-export function useReaderZoom() {
-  const savedZoom = useReader((s) => s.settings.readerZoom);
+export function useReaderZoom(scope: 'reader' | 'comic' = 'reader') {
+  const zoomKey = scope === 'comic' ? 'comicZoom' : 'readerZoom';
+  const savedZoom = useReader((s) => s.settings[zoomKey]);
   const updateSettings = useReader((s) => s.updateSettings);
-  const [zoom, setZoom] = useState(() => clampZoom(savedZoom));
+  const [zoom, setZoom] = useState(() => clampReaderZoom(savedZoom));
   const [hint, setHint] = useState<number | null>(null);
 
   const zoomRef = useRef(zoom);
   const pendingRef = useRef<number | null>(null);
+  const pendingKeyRef = useRef<'readerZoom' | 'comicZoom'>(zoomKey);
   const saveTimerRef = useRef<number | null>(null);
   const hintTimerRef = useRef<number | null>(null);
   const updateSettingsRef = useRef(updateSettings);
@@ -38,21 +37,23 @@ export function useReaderZoom() {
   }, []);
 
   const commit = useCallback((next: number) => {
-    const value = clampZoom(next);
+    const value = clampReaderZoom(next);
+    const targetKey = zoomKey;
     zoomRef.current = value;
     setZoom(value);
     pendingRef.current = value;
+    pendingKeyRef.current = targetKey;
 
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       const pending = pendingRef.current;
       pendingRef.current = null;
-      if (pending !== null) void updateSettingsRef.current({ readerZoom: pending });
+      if (pending !== null) void updateSettingsRef.current({ [targetKey]: pending });
     }, SAVE_DELAY_MS);
 
     showHint(value);
-  }, [showHint]);
+  }, [showHint, zoomKey]);
 
   const bump = useCallback((delta: number) => {
     commit(zoomRef.current + delta);
@@ -64,8 +65,15 @@ export function useReaderZoom() {
 
   // 面板直接 updateSettings 时，把本地缩放同步过来；若外部值盖住了尚未落盘的缩放，以外部为准
   useEffect(() => {
-    const value = clampZoom(savedZoom);
-    if (pendingRef.current !== null && Math.abs(pendingRef.current - value) > 0.001) {
+    const value = clampReaderZoom(savedZoom);
+    if (pendingRef.current !== null && pendingKeyRef.current !== zoomKey) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void updateSettingsRef.current({ [pendingKeyRef.current]: pendingRef.current });
+      pendingRef.current = null;
+    } else if (pendingRef.current !== null && Math.abs(pendingRef.current - value) > 0.001) {
       pendingRef.current = null;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -74,7 +82,7 @@ export function useReaderZoom() {
     }
     zoomRef.current = value;
     setZoom(value);
-  }, [savedZoom]);
+  }, [savedZoom, zoomKey]);
 
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
@@ -118,7 +126,7 @@ export function useReaderZoom() {
     }
     const pending = pendingRef.current;
     pendingRef.current = null;
-    if (pending !== null) void updateSettingsRef.current({ readerZoom: pending });
+    if (pending !== null) void updateSettingsRef.current({ [pendingKeyRef.current]: pending });
   }, []);
 
   return { zoom, hint, bump, reset };
