@@ -318,12 +318,16 @@ export const useAudio = create<AudioState>((set, get) => {
       chapterIndex: Math.max(0, chIndex),
       chapters: st.chapters.length,
       book: activeBook?.id === st.bookId ? activeBook : null,
-      abookId: narrator ? st.toneKey.slice(6) : undefined,
+      abookId: narrator ? st.toneKey.slice(6) : null,
       toneKey: st.toneKey || undefined,
       toneLabel: st.tones.find((tone) => tone.key === st.toneKey)?.title,
-      episodeId: narrator ? st.narrationItemId || undefined : undefined,
-      episodeTitle: narrator ? episode?.title || st.chapterTitle || undefined : undefined,
-      episodeIndex: narrator ? episode?.index ?? st.narrationIndex : undefined,
+      episodeId: narrator ? st.narrationItemId || undefined : null,
+      episodeTitle: narrator
+        ? episode?.title || (st.narrationDirect ? undefined : st.chapterTitle) || undefined
+        : null,
+      episodeIndex: narrator
+        ? episode?.index ?? (st.narrationIndex >= 0 ? st.narrationIndex : undefined)
+        : null,
     });
   };
 
@@ -664,15 +668,20 @@ export const useAudio = create<AudioState>((set, get) => {
       el.playbackRate = get().rate;
       await el.play();
       if (tk !== token) return;
+      await fetchNarrationCatalog(abook);
+      if (tk !== token) return;
       const current = get();
+      const loadedEpisode = current.narrationEpisodes.find((episode) => episode.id === id);
+      if (loadedEpisode && (current.chapterTitle !== loadedEpisode.title || current.narrationIndex !== loadedEpisode.index)) {
+        set({ chapterTitle: loadedEpisode.title, narrationIndex: loadedEpisode.index });
+      }
       const novelChapter = current.chapters.find((chapter) => chapter.id === current.chapterId);
       rememberListen(
-        current,
+        get(),
         current.chapterId,
         novelChapter?.title || '',
         current.chapters.findIndex((chapter) => chapter.id === current.chapterId),
       );
-      void fetchNarrationCatalog(abook);
     } catch (e) {
       if (tk !== token) return;
       if (e instanceof DOMException && e.name === 'AbortError') return;

@@ -50,12 +50,12 @@ interface RememberAudio {
   chapterIndex: number;
   chapters: number;
   book?: Book | null;
-  abookId?: string;
+  abookId?: string | null;
   toneKey?: string;
   toneLabel?: string;
-  episodeId?: string;
-  episodeTitle?: string;
-  episodeIndex?: number;
+  episodeId?: string | null;
+  episodeTitle?: string | null;
+  episodeIndex?: number | null;
 }
 
 const KEY = 'fanqie.audio.local.v1';
@@ -131,14 +131,14 @@ export function rememberAudioListen(input: RememberAudio) {
     chapters: Math.max(0, input.chapters),
     updatedAt: new Date().toISOString(),
     cachedChapterIds,
-    abookId: input.abookId ?? old?.abookId,
+    abookId: input.abookId === null ? undefined : input.abookId ?? old?.abookId,
     toneKey: input.toneKey ?? old?.toneKey,
     toneLabel: input.toneLabel ?? old?.toneLabel,
     chapterCache: old?.chapterCache,
     episodeCache: old?.episodeCache,
-    episodeId: input.episodeId ?? old?.episodeId,
-    episodeTitle: input.episodeTitle ?? old?.episodeTitle,
-    episodeIndex: input.episodeIndex ?? old?.episodeIndex,
+    episodeId: input.episodeId === null ? undefined : input.episodeId ?? old?.episodeId,
+    episodeTitle: input.episodeTitle === null ? undefined : input.episodeTitle ?? old?.episodeTitle,
+    episodeIndex: input.episodeIndex === null ? undefined : input.episodeIndex ?? old?.episodeIndex,
   };
   writeLocalAudioHistory([
     record,
