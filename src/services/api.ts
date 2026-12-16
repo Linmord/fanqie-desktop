@@ -24,6 +24,8 @@ const noopSettings = () => Promise.resolve({
 });
 
 const fallback: NativeAPI = {
+  getAppState: () => Promise.resolve({}),
+  saveAppState: (state) => Promise.resolve(state),
   search: noop,
   bookDetail: noopNull,
   chapters: noopArr,
@@ -39,6 +41,9 @@ const fallback: NativeAPI = {
   audioPlayInfo: () => Promise.reject(new Error('请在桌面客户端中听书')),
   audioTimepoints: noopArr,
   audioNarration: () => Promise.reject(new Error('请在桌面客户端中听书')),
+  narrationCatalog: noopArr,
+  narrationScript: () => Promise.reject(new Error('请在桌面客户端中查看主播稿')),
+  narrationCues: noopArr,
   categories: () => Promise.resolve([]),
   ranking: noop,
   recommend: noopArr,
@@ -71,6 +76,7 @@ const fallback: NativeAPI = {
   addVideoToCloudShelf: () => Promise.resolve(),
   removeVideoFromCloudShelf: () => Promise.resolve(),
   updateCloudProgress: () => Promise.resolve(),
+  updateVideoCloudProgress: () => Promise.resolve(),
   getBookmarks: noopArr,
   saveBookmarks: (_id, list) => Promise.resolve(list),
   getSettings: noopSettings,
@@ -116,18 +122,25 @@ export const audioTones = api.audioTones.bind(api);
 export const audioPlayInfo = api.audioPlayInfo.bind(api);
 export const audioTimepoints = api.audioTimepoints.bind(api);
 export const audioNarration = api.audioNarration.bind(api);
+export const narrationCatalog = (abookId: string) =>
+  api.narrationCatalog ? api.narrationCatalog(abookId) : Promise.reject(new Error('当前客户端不支持主播分集目录'));
+export const narrationScript = (abookId: string, itemId: string) =>
+  api.narrationScript ? api.narrationScript(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播口播稿'));
+export const narrationCues = (abookId: string, itemId: string) =>
+  api.narrationCues ? api.narrationCues(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播字幕'));
 export const canAudioCache = typeof api.audioCacheStats === 'function' && typeof api.audioCacheClear === 'function';
-export const audioCacheStats = (bookId: string, chapterIds: string[], toneId: string): Promise<AudioCacheStats> =>
-  api.audioCacheStats?.(bookId, chapterIds, toneId) ??
+export const audioCacheStats = (bookId: string, chapterIds: string[], toneId: string, scope: 'chapters' | 'episodes' = 'chapters'): Promise<AudioCacheStats> =>
+  api.audioCacheStats?.(bookId, chapterIds, toneId, scope) ??
   Promise.resolve({ toneId, total: chapterIds.length, cached: 0, bytes: 0, items: [] });
 export const audioCacheClear = (
   bookId: string,
   chapterIds: string[],
   toneId: string,
   keepItemId = '',
+  scope: 'chapters' | 'episodes' = 'chapters',
 ): Promise<AudioCacheClearResult> =>
   api.audioCacheClear
-    ? api.audioCacheClear(bookId, chapterIds, toneId, keepItemId)
+    ? api.audioCacheClear(bookId, chapterIds, toneId, keepItemId, scope)
     : Promise.reject(new Error('当前客户端不支持按书清理听书缓存'));
 export const commentEmojis = api.commentEmojis.bind(api);
 export const categories = api.categories.bind(api);
@@ -156,6 +169,7 @@ export const removeFromCloudShelf = api.removeFromCloudShelf.bind(api);
 export const addVideoToCloudShelf = api.addVideoToCloudShelf.bind(api);
 export const removeVideoFromCloudShelf = api.removeVideoFromCloudShelf.bind(api);
 export const updateCloudProgress = api.updateCloudProgress.bind(api);
+export const updateVideoCloudProgress = api.updateVideoCloudProgress.bind(api);
 
 // 离线下载：老服务端没有这些方法时可选链兜住，界面上也据此隐藏入口
 export const canOffline = typeof api.offlineList === 'function';
@@ -200,6 +214,8 @@ export const fontData = api.fontData.bind(api);
 export const fontRemove = api.fontRemove.bind(api);
 export const getAppearance = api.getAppearance.bind(api);
 export const setAppearance = api.setAppearance.bind(api);
+export const getAppState = api.getAppState.bind(api);
+export const saveAppState = api.saveAppState.bind(api);
 export const bossKeyRegistered = api.bossKeyRegistered.bind(api);
 export const isFullScreen = api.isFullScreen.bind(api);
 export const toggleFullScreen = api.toggleFullScreen.bind(api);
@@ -226,8 +242,11 @@ export const dramaReplyFeed = ((commentId: string, groupId: string, count = 20, 
   count?: number,
   cursor?: string,
 ) => Promise<unknown>;
-export const dramaTimePoint = ((bookId: string) =>
-  api.dramaTimePoint ? api.dramaTimePoint(bookId) : Promise.resolve({})) as (bookId: string) => Promise<unknown>;
+export const dramaTimePoint = ((bookId: string, seriesId = '') =>
+  api.dramaTimePoint ? api.dramaTimePoint(bookId, seriesId) : Promise.resolve({})) as (
+  bookId: string,
+  seriesId?: string,
+) => Promise<unknown>;
 export const dramaProbe = ((seriesId: string) =>
   api.dramaProbe ? api.dramaProbe(seriesId) : Promise.resolve({ playable: false })) as (
   seriesId: string,
@@ -310,6 +329,15 @@ export const dramaDownloadStatus = (videoId: string): Promise<import('@/types').
 // 设置页：应用路径 / 缓存占用 / 清理 / 数据目录迁移 / 外部组件 / 弹幕（旧服务端没有时保持可选）
 export const appPaths = () => api.appPaths?.() ?? Promise.reject(new Error('当前客户端不支持应用路径'));
 export const cacheStats = () => api.cacheStats?.() ?? Promise.resolve([]);
+export const canCacheResources = typeof api.cacheResources === 'function';
+export const cacheResources = (kind: string): Promise<import('@/types').CacheResource[]> =>
+  api.cacheResources
+    ? api.cacheResources(kind)
+    : Promise.reject(new Error('当前服务端不支持按资源清理，请更新客户端'));
+export const clearCacheEntries = (kind: string, keys: string[]) =>
+  api.clearCacheEntries
+    ? api.clearCacheEntries(kind, keys)
+    : Promise.reject(new Error('当前服务端不支持按资源清理，请更新客户端'));
 export const clearCache = (kind: string) =>
   api.clearCache ? api.clearCache(kind) : Promise.reject(new Error('当前客户端不支持清理缓存'));
 export const setDataDir = (dir: string) =>

@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfigProvider, Popover } from 'antd';
 import {
   CaretRightFilled, ClockCircleOutlined, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
-  SoundOutlined, ThunderboltOutlined,
+  ReadOutlined, SoundOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { useReader } from '@/stores/reader';
@@ -12,6 +12,7 @@ import { useTheme } from '@/stores/theme';
 import {
   readerAntdTheme, readerPopupStyle, readerThemeVars,
 } from '@/components/Reader/readerTheme';
+import NarrationPanel from '@/components/NarrationPanel';
 
 const clock = (s: number) => {
   if (!isFinite(s)) return '--:--';
@@ -81,8 +82,10 @@ export default function MiniPlayer() {
     open, bookId, bookTitle, chapterId, chapterTitle, chapters, currentText, currentTexts,
     playing, loading, time, error, tones, toneKey, changeTone, rate, changeRate, toggle, step, close,
     sleepTimer,
+    narrationEpisodes, narrationIndex, narrationItemId,
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
+  const [narrationOpen, setNarrationOpen] = useState(false);
 
 
   const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
@@ -229,6 +232,13 @@ export default function MiniPlayer() {
   if (loc.pathname.startsWith(`/reader/${bookId}/`)) return null;
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
+  const narratorMode = toneKey.startsWith('abook:');
+  const episodeIdx = narrationEpisodes.findIndex((ep) => ep.id === narrationItemId);
+  const atEpisode = episodeIdx >= 0 ? episodeIdx : narrationIndex;
+  const prevDisabled = narratorMode ? atEpisode <= 0 : idx <= 0;
+  const nextDisabled = narratorMode
+    ? atEpisode < 0 || atEpisode >= narrationEpisodes.length - 1
+    : idx < 0 || idx >= chapters.length - 1;
   const pct = isFinite(time.total) && time.total > 0 ? (time.cur / time.total) * 100 : 0;
   const preview = currentText || chapterTitle || '正在准备朗读内容…';
   // 只在切章时播一次换段动画，段落推进不再整块闪；正文随 para 就地更新、cur 高亮逐段移动
@@ -287,6 +297,18 @@ export default function MiniPlayer() {
           </span>
         </button>
         <div className="mini-actions">
+          {narratorMode && (
+            <button
+              className={`mini-icon-btn${narrationOpen ? ' active' : ''}`}
+              title="主播分集与字幕"
+              onClick={(e) => {
+                e.stopPropagation();
+                setNarrationOpen(true);
+              }}
+            >
+              <ReadOutlined />
+            </button>
+          )}
           <Popover
             trigger="click"
             placement="topRight"
@@ -321,13 +343,13 @@ export default function MiniPlayer() {
             <ThunderboltOutlined />
             <span className="mini-rate">{rate}x</span>
           </button>
-        <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
+        <button className="audio-btn" title={narratorMode ? '上一集' : '上一章'} disabled={prevDisabled} onClick={() => step(-1)}>
           <StepBackwardFilled />
         </button>
         <button className="audio-btn audio-play mini-play" title={playing ? '暂停' : '播放'} onClick={toggle}>
           {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
         </button>
-        <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
+        <button className="audio-btn" title={narratorMode ? '下一集' : '下一章'} disabled={nextDisabled} onClick={() => step(1)}>
           <StepForwardFilled />
         </button>
         <button className="audio-btn" title="关闭听书" onClick={close}>
@@ -381,6 +403,7 @@ export default function MiniPlayer() {
         </Popover>
       </div>
     </div>
+    <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} />
     </div>
     </ConfigProvider>
   );

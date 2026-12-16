@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
 import { App as AntApp, ConfigProvider } from 'antd';
@@ -6,6 +6,9 @@ import zhCN from 'antd/locale/zh_CN';
 import App from './App';
 import { useTheme } from './stores/theme';
 import { useReader } from './stores/reader';
+import { hydrateSidebarTabs } from './stores/tabs';
+import { restoreDownloadJobs } from './stores/downloadRestore';
+import { hydrateAppState as hydratePlayerPrefs } from './services/appState';
 import { readerAntdTheme, readerThemeVars } from './components/Reader/readerTheme';
 import { bindMessage } from './utils/toast';
 import './styles/index.css';
@@ -24,15 +27,31 @@ function MessageBridge() {
 }
 
 function Root() {
+  const [ready, setReady] = useState(false);
   const dark = useTheme((s) => s.dark);
   const init = useTheme((s) => s.init);
   const readerTheme = useReader((s) => s.settings.theme);
   const loadSettings = useReader((s) => s.loadSettings);
 
   useEffect(() => {
+    let alive = true;
     init();
     // 阅读主题现在管整个应用：启动就把上次选的主题读出来，主页/目录/关于一起换色
-    loadSettings().catch(() => {});
+    void (async () => {
+      try {
+        await hydratePlayerPrefs();
+        if (!alive) return;
+        await hydrateSidebarTabs();
+        await loadSettings().catch(() => undefined);
+        if (!alive) return;
+        restoreDownloadJobs();
+      } finally {
+        if (alive) setReady(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, [init, loadSettings]);
 
   const palette = useMemo(() => readerThemeVars(readerTheme, dark), [readerTheme, dark]);
@@ -51,10 +70,14 @@ function Root() {
       {/* component={false}：App 默认会套一层 .ant-app div，把 #root 的 flex 布局
           挡在外面，侧栏和正文就被挤成上下两段。这里不要那层包裹。 */}
       <AntApp component={false}>
-        <MessageBridge />
-        <HashRouter>
-          <App />
-        </HashRouter>
+        {ready && (
+          <>
+            <MessageBridge />
+            <HashRouter>
+              <App />
+            </HashRouter>
+          </>
+        )}
       </AntApp>
     </ConfigProvider>
   );

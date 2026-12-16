@@ -268,6 +268,7 @@ export default function Reader() {
   const tabTitle = bookTitle || currentComicInfo?.title || '';
   const tabCover = shelfBook?.cover || currentComicInfo?.cover || '';
   const tabComic = currentComicInfo?.comic ?? !!shelfBook?.comic;
+  const tabAudio = useAudio((s) => s.open && s.bookId === bookId);
   const tabChapterId = currentId || chapterId;
   useEffect(() => {
     if (!bookId || !tabChapterId || !tabTitle || shelfBook?.drama) return;
@@ -275,10 +276,10 @@ export default function Reader() {
       bookId,
       title: tabTitle,
       cover: tabCover,
-      kind: tabComic ? 'comic' : 'novel',
+      kind: tabAudio ? 'audio' : tabComic ? 'comic' : 'novel',
       href: `/reader/${bookId}/${tabChapterId}`,
     });
-  }, [bookId, tabChapterId, tabTitle, tabCover, tabComic, shelfBook?.drama, openSidebarTab]);
+  }, [bookId, tabChapterId, tabTitle, tabCover, tabComic, tabAudio, shelfBook?.drama, openSidebarTab]);
 
   const updateProgress = useBookshelf((s) => s.updateProgress);
   const savePosition = useBookshelf((s) => s.savePosition);
@@ -617,7 +618,10 @@ export default function Reader() {
   useEffect(() => {
     if (!bookId) return;
     // 目录要等整本书的网页，正文不依赖它：并行先取当前章
-    prefetchChapter(chapterId ?? '');
+    // 首次打开时路由里可能还没有 chapterId（短剧的「本集原著」走 ?chapter=），
+    // 深链锁存的章号要一起参与，否则会先跳第一章再被后面的深链覆盖。
+    const wantedChapter = chapterId || deepLinkRef.current?.chapterId || '';
+    prefetchChapter(wantedChapter);
     // 地址栏里的章就是我们正在读的章：说明这个地址是下面那个 effect 自己写回去的，
     // 别再重新拉一遍目录、把章节流整个重置——跨章连读会断在这儿
     const now = useReader.getState();
@@ -640,7 +644,7 @@ export default function Reader() {
       const st = useReader.getState();
       if (st.loadError) return; // 目录本身没拿到，错误卡已由 loadError 渲染
       const ch = st.chapters;
-      const target = ch.find((c) => c.id === chapterId) || ch[0];
+      const target = ch.find((c) => c.id === wantedChapter) || ch[0];
       if (!target) {
         // 目录拿到了却一章都没有：同样别让它停在转圈上
         useReader.setState({ loadError: '这本书没有可读的目录，可能是离线缓存不完整' });

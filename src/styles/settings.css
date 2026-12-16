@@ -99,8 +99,40 @@
 }
 
 .settings-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 13px;
   margin-bottom: 10px;
+}
+
+.settings-cache-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-select-all {
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settings-select-all:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.settings-select-all:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .settings-cache-list {
@@ -118,6 +150,7 @@
 }
 
 .settings-cache-info {
+  flex: 1;
   min-width: 0;
 }
 
@@ -164,6 +197,89 @@
 .settings-cache-clear:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.settings-hint-inline {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.settings-resource-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.settings-resource-list {
+  max-height: min(52vh, 520px);
+  overflow-y: auto;
+  margin-top: 4px;
+}
+
+.settings-resource-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 6px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.settings-resource-row:hover {
+  background: var(--hover-bg);
+}
+
+.settings-resource-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-resource-title {
+  display: block;
+  color: var(--text-primary);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-resource-title em {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-style: normal;
+}
+
+.settings-resource-title em.protected {
+  background: var(--hover-bg);
+  color: var(--text-secondary);
+}
+
+.settings-resource-detail {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-resource-size {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: right;
 }
 
 .settings-empty {

@@ -1,3 +1,4 @@
+import { patchAppState, readAppState } from './appState';
 import type { Book, BookshelfItem } from '@/types';
 
 /** 本地短剧观看记录：云端阅读历史只收书，短剧进度靠这份清单补进「历史」。 */
@@ -17,9 +18,13 @@ export interface LocalDramaRecord {
 }
 
 const KEY = 'fanqie.drama.history.v1';
+const STATE_KEY = 'dramaHistory';
+const PROGRESS_STATE_KEY = 'dramaProgress';
 const LIMIT = 80;
 
 export function readLocalDramaHistory(): LocalDramaRecord[] {
+  const saved = readAppState()[STATE_KEY];
+  if (Array.isArray(saved)) return normalizeDramaRecords(saved);
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
     if (!Array.isArray(raw)) return [];
@@ -31,7 +36,16 @@ export function readLocalDramaHistory(): LocalDramaRecord[] {
   }
 }
 
+function normalizeDramaRecords(value: unknown): LocalDramaRecord[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((it): it is LocalDramaRecord => !!it && typeof it === 'object' && !!it.seriesId)
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+    .slice(0, LIMIT);
+}
+
 function writeLocalDramaHistory(items: LocalDramaRecord[]) {
+  void patchAppState({ [STATE_KEY]: items.slice(0, LIMIT) });
   try {
     localStorage.setItem(KEY, JSON.stringify(items.slice(0, LIMIT)));
   } catch {
@@ -53,6 +67,59 @@ export function rememberDramaWatch(input: Omit<LocalDramaRecord, 'updatedAt'>) {
     updatedAt: new Date().toISOString(),
   };
   writeLocalDramaHistory([record, ...old.filter((it) => it.seriesId !== input.seriesId)]);
+}
+
+/**
+ * 把云端阅读历史里的短剧进度并进本地：云端 updatedAt 更新才覆盖，
+ * 同时回填 dramaProgress，打开剧集页就能从云端那一秒续播。
+ */
+export function importCloudDramaProgress(items: BookshelfItem[]): LocalDramaRecord[] {
+  const old = readLocalDramaHistory();
+  const byId = new Map(old.map((it) => [it.seriesId, it]));
+  const touched: LocalDramaRecord[] = [];
+
+  for (const item of items) {
+    const book = item.book;
+    if (!book || (!book.drama && !book.seriesId)) continue;
+    const seriesId = book.seriesId || book.id;
+    const index = Number(item.videoIndex) || 0;
+    if (!seriesId || index < 1) continue;
+
+    const prev = byId.get(seriesId);
+    const at = item.updatedAt || item.readAt || '';
+    if (prev && (Date.parse(prev.updatedAt) || 0) >= (Date.parse(at) || 0)) continue;
+
+    const record: LocalDramaRecord = {
+      seriesId,
+      title: book.title || prev?.title || '',
+      cover: book.cover || prev?.cover || '',
+      intro: book.description || prev?.intro || '',
+      index,
+      total: Number(book.episodeCount) || prev?.total || 0,
+      videoId: item.lastReadChapterId || prev?.videoId || '',
+      time: Math.max(0, (Number(item.videoPositionMs) || 0) / 1000),
+      updatedAt: at || new Date().toISOString(),
+    };
+    byId.set(seriesId, record);
+    touched.push(record);
+  }
+
+  if (!touched.length) return old;
+  const next = [...byId.values()]
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+    .slice(0, LIMIT);
+  writeLocalDramaHistory(next);
+
+  const saved = readAppState()[PROGRESS_STATE_KEY];
+  const map = saved && typeof saved === 'object'
+    ? { ...(saved as Record<string, { videoId: string; index: number; time: number }>) }
+    : {};
+  for (const record of touched) {
+    if (!record.videoId) continue;
+    map[record.seriesId] = { videoId: record.videoId, index: record.index, time: record.time };
+  }
+  void patchAppState({ [PROGRESS_STATE_KEY]: map });
+  return next;
 }
 
 function dramaBook(record: LocalDramaRecord, prev?: Book): Book {

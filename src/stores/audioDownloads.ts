@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import * as api from '@/services/api';
 import { rememberAudioDownload } from '@/services/audioLocal';
+import { patchAppState } from '@/services/appState';
 import { toastError, toastOk } from '@/utils/toast';
 
 export type AudioDownloadState =
@@ -26,6 +27,8 @@ export interface AudioDownloadJob {
   toneLabel: string;
   toneKind: string;
   abookId: string;
+  /** episodes=直接下载有声分集；chapters=按小说章解析主播音频 */
+  scope?: 'chapters' | 'episodes';
   chapters: AudioDownloadChapter[];
   chapterCount: number;
   nextIndex: number;
@@ -50,6 +53,7 @@ interface StartAudioDownloadInput {
   toneLabel: string;
   toneKind: string;
   abookId: string;
+  scope?: 'chapters' | 'episodes';
   chapters: AudioDownloadChapter[];
   chapterCount: number;
 }
@@ -75,8 +79,24 @@ interface RunFlag {
 
 const runs = new Map<string, RunFlag>();
 const pausedIntents = new Set<string>();
+const STATE_KEY = 'audioDownloadJobs';
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+const primeAudio = async (itemId: string, tone: number, stopped: () => boolean) => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (stopped()) return;
+    try {
+      await api.audioPlayInfo(itemId, tone);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt < 2) await sleep(1200 * (attempt + 1));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('获取音频播放信息失败');
+};
 
 const overallOf = (total: number, done: number, failed: number, activePercent: number) => {
   if (total <= 0) return 0;
@@ -94,7 +114,7 @@ const waitAudioReady = async (
   stopped: () => boolean,
   onPercent: (percent: number) => void,
 ): Promise<WaitResult> => {
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + 600_000;
   while (Date.now() < deadline) {
     if (stopped()) return 'stopped';
     try {
@@ -119,7 +139,9 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
   const patch = (key: string, next: Partial<AudioDownloadJob>) => {
     const job = get().jobs[key];
     if (!job) return;
-    set({ jobs: { ...get().jobs, [key]: { ...job, ...next } } });
+    const jobs = { ...get().jobs, [key]: { ...job, ...next } };
+    set({ jobs });
+    void patchAppState({ [STATE_KEY]: jobs });
   };
 
   const run = async (key: string) => {
@@ -138,16 +160,60 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
       try {
         let cacheItemId = chapter.id;
         let cacheTone = job.toneKey;
-        if (job.toneKind === 'narrator') {
+        if (job.scope === 'episodes') {
+          cacheTone = '0';
+          await primeAudio(chapter.id, 0, () => flag.aborted);
+        } else if (job.toneKind === 'narrator') {
           if (!job.abookId) throw new Error('主播音色缺少有声书 id');
           const narration = await api.audioNarration(job.bookId, chapter.id, job.abookId);
-          cacheItemId = narration.audioItemId || '';
           cacheTone = '0';
-          if (!cacheItemId) throw new Error('没有找到这一章的主播音轨');
+          const episodeIds = (narration.segments || [])
+            .map((segment) => segment.itemId)
+            .filter((id): id is string => !!id);
+          if (!episodeIds.length && narration.audioItemId) episodeIds.push(narration.audioItemId);
+          if (!episodeIds.length) throw new Error('没有找到这一章的主播音轨');
+          for (const episodeId of episodeIds) {
+            await primeAudio(episodeId, 0, () => flag.aborted);
+            const state = await waitAudioReady(
+              episodeId,
+              cacheTone,
+              () => flag.aborted,
+              (percent) => {
+                patch(key, {
+                  percent: Math.max(1, Math.min(99, Math.round(percent))),
+                  overall: overallOf(job.total, done, failed, percent),
+                });
+              },
+            );
+            if (state === 'stopped') break;
+            if (state !== 'done') throw new Error('音频准备超时');
+          }
+          if (flag.aborted) break;
+          rememberAudioDownload({
+            bookId: job.bookId,
+            bookTitle: job.bookTitle,
+            chapterId: chapter.id,
+            chapterTitle: chapter.title,
+            chapterIndex: chapter.index,
+            chapters: job.chapterCount,
+            scope: 'chapters',
+            abookId: job.abookId,
+            toneKey: job.toneKey,
+            toneLabel: job.toneLabel,
+          });
+          done += 1;
+          patch(key, {
+            done,
+            nextIndex: index + 1,
+            current: '',
+            percent: 0,
+            overall: overallOf(job.total, done, failed, 0),
+          });
+          continue;
         } else {
           const toneNumber = Number(job.toneKey);
           if (!Number.isFinite(toneNumber)) throw new Error('AI 音色 id 不合法');
-          await api.audioPlayInfo(chapter.id, toneNumber);
+          await primeAudio(chapter.id, toneNumber, () => flag.aborted);
         }
         const state = await waitAudioReady(
           cacheItemId,
@@ -169,6 +235,10 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
           chapterTitle: chapter.title,
           chapterIndex: chapter.index,
           chapters: job.chapterCount,
+          scope: job.scope || 'chapters',
+          abookId: job.abookId,
+          toneKey: job.toneKey,
+          toneLabel: job.toneLabel,
         });
       } catch {
         if (flag.aborted) break;
@@ -263,6 +333,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
             toneLabel: input.toneLabel || input.toneKey,
             toneKind: input.toneKind,
             abookId: input.abookId,
+            scope: input.scope || 'chapters',
             chapters: input.chapters,
             chapterCount: input.chapterCount || input.chapters.length,
             nextIndex: 0,
@@ -280,6 +351,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
           },
         },
       });
+      void patchAppState({ [STATE_KEY]: get().jobs });
       void run(key);
     },
 
@@ -315,6 +387,7 @@ export const useAudioDownloads = create<AudioDownloadsState>((set, get) => {
       const jobs = { ...get().jobs };
       delete jobs[key];
       set({ jobs });
+      void patchAppState({ [STATE_KEY]: jobs });
     },
   };
 });

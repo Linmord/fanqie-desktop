@@ -4,7 +4,7 @@
  * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
  * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
  */
-import type { AppPaths, CacheStat, UpdateInfo,
+import type { AppPaths, CacheResource, CacheStat, UpdateInfo,
   Appearance,
   AudioNarration,
   AudioTimepoint,
@@ -18,6 +18,9 @@ import type { AppPaths, CacheStat, UpdateInfo,
   CustomFont,
   DramaPlay,
   FanqieUser,
+  NarrationCue,
+  NarrationEpisode,
+  NarrationScript,
   OfflineItem,
   ParaComment,
   QrcodeStatus,
@@ -95,6 +98,12 @@ type Waiter = {
   timer: number;
 };
 
+type RpcErrorPayload = {
+   message?: string;
+   code?: string | number;
+   data?: unknown;
+};
+
 let sock: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
 let seq = 0;
@@ -114,7 +123,15 @@ function fanout(event: string, data: unknown) {
 }
 
 function receive(raw: string) {
-  let msg: { id?: string; ok?: boolean; result?: unknown; error?: { message?: string }; event?: string; data?: unknown };
+  let msg: {
+    id?: string;
+    ok?: boolean;
+    result?: unknown;
+    error?: RpcErrorPayload | string;
+    code?: string | number;
+    event?: string;
+    data?: unknown;
+  };
   try {
     msg = JSON.parse(raw);
   } catch {
@@ -129,7 +146,17 @@ function receive(raw: string) {
   waiting.delete(String(msg.id));
   window.clearTimeout(waiter.timer);
   if (msg.ok) waiter.ok(msg.result);
-  else waiter.fail(new Error(msg.error?.message || '本地服务返回失败'));
+  else {
+    const payload = typeof msg.error === 'object' ? msg.error : null;
+    const message = typeof msg.error === 'string'
+      ? msg.error
+      : payload?.message || '本地服务返回失败';
+    const error = new Error(message) as Error & { code?: string | number; data?: unknown };
+    const code = payload?.code ?? msg.code;
+    if (code !== undefined) error.code = code;
+    if (payload?.data !== undefined || msg.data !== undefined) error.data = payload?.data ?? msg.data;
+    waiter.fail(error);
+  }
 }
 
 function dropPending(reason: string) {
@@ -233,10 +260,16 @@ export const ws: NativeAPI = {
   audioTimepoints: (bookId, itemId, toneId) => call<AudioTimepoint[]>('audioTimepoints', { bookId, itemId, toneId }),
   audioNarration: (bookId, itemId, abookId) =>
     call<AudioNarration>('audioNarration', { bookId, itemId, abookId }),
-  audioCacheStats: (bookId, chapterIds, toneId) =>
-    call<AudioCacheStats>('audioCacheStats', { bookId, chapterIds, toneId }),
-  audioCacheClear: (bookId, chapterIds, toneId, keepItemId = '') =>
-    call<AudioCacheClearResult>('audioCacheClear', { bookId, chapterIds, toneId, keepItemId }),
+  narrationCatalog: (abookId) =>
+    call<NarrationEpisode[]>('narrationCatalog', { abookId }),
+  narrationScript: (abookId, itemId) =>
+    call<NarrationScript>('narrationScript', { abookId, itemId }),
+  narrationCues: (abookId, itemId) =>
+    call<NarrationCue[]>('narrationCues', { abookId, itemId }),
+  audioCacheStats: (bookId, chapterIds, toneId, scope = 'chapters') =>
+    call<AudioCacheStats>('audioCacheStats', { bookId, chapterIds, toneId, scope }),
+  audioCacheClear: (bookId, chapterIds, toneId, keepItemId = '', scope = 'chapters') =>
+    call<AudioCacheClearResult>('audioCacheClear', { bookId, chapterIds, toneId, keepItemId, scope }),
 
   categories: () => call<{ id: string; name: string; children: { id: string; name: string }[] }[]>('categories'),
   ranking: (rankId = '', page = 0) => call<SearchResult>('ranking', { rankId, page }),
@@ -262,7 +295,7 @@ export const ws: NativeAPI = {
     call<unknown>('dramaCommentFeed', { targetId, kind, count, cursor }),
   dramaReplyFeed: (commentId, groupId, count = 20, cursor = '') =>
     call<unknown>('dramaReplyFeed', { commentId, groupId, count, cursor }),
-  dramaTimePoint: (bookId) => call<unknown>('dramaTimePoint', { bookId }),
+  dramaTimePoint: (bookId, seriesId) => call<unknown>('dramaTimePoint', { bookId, seriesId }),
   dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
@@ -296,6 +329,16 @@ export const ws: NativeAPI = {
   removeVideoFromCloudShelf: (seriesId) => call<void>('removeVideoFromCloudShelf', { seriesId }),
   updateCloudProgress: (bookId, itemId, index, progress) =>
     call<void>('updateCloudProgress', { bookId, itemId, index, progress }),
+  updateVideoCloudProgress: (seriesId, videoId, index, positionMs, cumulativeMs, totalMs, episodeCount) =>
+    call<void>('updateVideoCloudProgress', {
+      seriesId,
+      videoId,
+      index,
+      positionMs,
+      cumulativeMs,
+      totalMs,
+      episodeCount,
+    }),
 
   // 离线下载：正文由网关批量拉取落盘，这里只要状态
   offlineList: () => call<OfflineItem[]>('offlineList'),
@@ -310,6 +353,9 @@ export const ws: NativeAPI = {
   // 设置页：数据目录 / 外部组件 / 缓存统计与清理
   appPaths: () => call<AppPaths>('appPaths'),
   cacheStats: () => call<CacheStat[]>('cacheStats'),
+  cacheResources: (kind) => call<CacheResource[]>('cacheResources', { kind }),
+  clearCacheEntries: (kind, keys) =>
+    call<{ removed: number; bytes: number }>('clearCacheEntries', { kind, keys }),
   clearCache: (kind) => call<{ removed: number; bytes: number }>('clearCache', { kind }),
   setDataDir: (dir) => call<{ moved: number; root: string }>('setDataDir', { dir }),
   setFFmpeg: (path) => call<{ ok: boolean }>('setFFmpeg', { path }),
@@ -319,6 +365,8 @@ export const ws: NativeAPI = {
   checkUpdate: () => call<UpdateInfo>('checkUpdate'),
   appVersion: () => call<{ version: string; repo?: string; page?: string }>('appVersion'),
 
+  getAppState: () => call<Record<string, unknown>>('getAppState'),
+  saveAppState: (state) => call<Record<string, unknown>>('saveAppState', { state }),
   getSettings: () => call<ReaderSettings>('getSettings'),
   saveSettings: (settings) => call<ReaderSettings>('saveSettings', { settings }),
   fontList: () => call<CustomFont[]>('fontList'),

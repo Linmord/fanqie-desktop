@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfigProvider, Popover, Select, Tooltip } from 'antd';
 import {
-  CaretRightFilled, ClockCircleOutlined, LoadingOutlined, PauseOutlined,
+  CaretRightFilled, ClockCircleOutlined, LoadingOutlined, PauseOutlined, ReadOutlined,
   StepBackwardFilled, StepForwardFilled,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import ProgressBar from '@/components/ProgressBar';
+import NarrationPanel from '@/components/NarrationPanel';
 import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
 
 const clock = (s: number) => {
@@ -27,10 +28,12 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
     chapters, chapterId, chapterTitle, tones, toneKey, rate,
     loading, playing, time, error, prep, toggle, step, changeTone, changeRate,
     sleepTimer, fallbackFrom,
+    narrationEpisodes, narrationIndex, narrationItemId,
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
+  const [narrationOpen, setNarrationOpen] = useState(false);
   const [hover, setHover] = useState(false);
   const holdChange = useRef(onHoldChange);
 
@@ -39,8 +42,8 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
   }, [onHoldChange]);
 
   useEffect(() => {
-    onHoldChange?.(hover || toneOpen || rateOpen || sleepOpen);
-  }, [hover, toneOpen, rateOpen, sleepOpen, onHoldChange]);
+    onHoldChange?.(hover || toneOpen || rateOpen || sleepOpen || narrationOpen);
+  }, [hover, toneOpen, rateOpen, sleepOpen, narrationOpen, onHoldChange]);
 
   useEffect(() => () => holdChange.current?.(false), []);
 
@@ -52,6 +55,13 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
     sleepTimer?.mode === mode && sleepTimer.n === n;
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
+  const narratorMode = toneKey.startsWith('abook:');
+  const episodeIdx = narrationEpisodes.findIndex((ep) => ep.id === narrationItemId);
+  const atEpisode = episodeIdx >= 0 ? episodeIdx : narrationIndex;
+  const prevDisabled = narratorMode ? atEpisode <= 0 : idx <= 0;
+  const nextDisabled = narratorMode
+    ? atEpisode < 0 || atEpisode >= narrationEpisodes.length - 1
+    : idx < 0 || idx >= chapters.length - 1;
   const selectedTone = tones.find((tone) => tone.key === toneKey);
 
   const toneGroups = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
@@ -83,13 +93,13 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
       onMouseLeave={() => setHover(false)}
     >
       <div className="audio-transport" role="group" aria-label="播放控制">
-        <button className="audio-btn" title="上一章" disabled={idx <= 0} onClick={() => step(-1)}>
+        <button className="audio-btn" title={narratorMode ? '上一集' : '上一章'} disabled={prevDisabled} onClick={() => step(-1)}>
           <StepBackwardFilled />
         </button>
         <button className="audio-btn audio-play" title={playing ? '暂停' : '播放'} onClick={toggle} disabled={!tones.length}>
           {loading ? <LoadingOutlined /> : playing ? <PauseOutlined /> : <CaretRightFilled />}
         </button>
-        <button className="audio-btn" title="下一章" disabled={idx < 0 || idx >= chapters.length - 1} onClick={() => step(1)}>
+        <button className="audio-btn" title={narratorMode ? '下一集' : '下一章'} disabled={nextDisabled} onClick={() => step(1)}>
           <StepForwardFilled />
         </button>
       </div>
@@ -100,6 +110,17 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
         </div>
       </div>
       <div className="audio-controls">
+        {narratorMode && (
+          <Tooltip title="主播分集与字幕" placement="top">
+            <button
+              className={`audio-btn audio-narration-trigger${narrationOpen ? ' active' : ''}`}
+              aria-label="主播分集与字幕"
+              onClick={() => setNarrationOpen(true)}
+            >
+              <ReadOutlined />
+            </button>
+          </Tooltip>
+        )}
         {!!tones.length && (
           <div className="audio-tone-control" title={selectedTone?.title || '音色'}>
             <Select
@@ -191,6 +212,7 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
         </Popover>
       </div>
       {loading && !error && <ProgressBar className="audio-load-progress" value={prepValue} />}
+      <NarrationPanel open={narrationOpen} onClose={() => setNarrationOpen(false)} />
     </div>
   );
 
