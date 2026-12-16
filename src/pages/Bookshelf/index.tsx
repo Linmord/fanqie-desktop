@@ -335,7 +335,7 @@ export default function Bookshelf() {
   // 听书缓存没有单独的目录接口统计，只能从实际播放过的本地记录里取章节
   const continueAudio = async (record: LocalAudioRecord) => {
     const bookId = record.book.id;
-    const episodeMode = !!record.abookId;
+    const episodeMode = !!record.abookId && !!record.episodeCache?.[record.abookId]?.length;
     if (audioStarting[bookId]) return;
     setAudioStarting((map) => ({ ...map, [bookId]: true }));
     nav(!episodeMode && record.chapterId
@@ -363,7 +363,7 @@ export default function Bookshelf() {
         chapterId: chapter.id,
         para: 0,
         toneKey: record.toneKey,
-        episodeId: record.abookId ? record.episodeId : undefined,
+        episodeId: episodeMode ? record.episodeId : undefined,
       });
     } catch {
       nav(`/book/${bookId}`);
@@ -890,7 +890,7 @@ export default function Bookshelf() {
                     const bookId = record.book.id;
                     const cached = audioRecordCacheIDs(record).length;
                     const chapters = record.chapters || cached;
-                    const episodeMode = !!record.abookId;
+                    const episodeMode = !!record.abookId && !!record.episodeCache?.[record.abookId]?.length;
                     const starting = !!audioStarting[bookId];
                     return (
                       <div

@@ -358,7 +358,7 @@ export default function OfflineCachePanel({
       toneKey: downloadTone,
       toneLabel: tone.title,
       toneKind: tone.kind,
-      abookId: downloadTone.slice('abook:'.length) || audioEditionId,
+      abookId: episodeMode ? narratorAbookId : '',
       scope: episodeMode ? 'episodes' : 'chapters',
       chapters: queue.map((item) => ({
         id: item.id,

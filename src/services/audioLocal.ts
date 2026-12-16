@@ -93,7 +93,12 @@ export function readLocalAudioHistory(): LocalAudioRecord[] {
 
 export function audioRecordCacheIDs(record: LocalAudioRecord): string[] {
   if (record.abookId) {
-    return record.episodeCache?.[record.abookId] || [];
+    const episodes = record.episodeCache?.[record.abookId] || [];
+    if (episodes.length) return episodes;
+    if (record.toneKey && record.chapterCache && record.toneKey in record.chapterCache) {
+      return record.chapterCache[record.toneKey] || [];
+    }
+    return [];
   }
   if (record.toneKey && record.chapterCache && record.toneKey in record.chapterCache) {
     return record.chapterCache[record.toneKey] || [];
@@ -164,9 +169,11 @@ export function rememberAudioDownload(input: {
   const all = readLocalAudioHistory();
   const old = all.find((it) => it.book.id === input.bookId);
   const episodeMode = input.scope === 'episodes';
-  const abookId = input.abookId || old?.abookId || '';
-  const staleEpisodeChapter = episodeMode && old
-    && (old.chapterId === input.chapterId || (old.episodeCache?.[abookId] || []).includes(old.chapterId));
+  const narrator = episodeMode || !!input.abookId || !!input.toneKey?.startsWith('abook:');
+  const abookId = narrator ? (input.abookId || old?.abookId || '') : '';
+  const staleEpisodeChapter = !!old
+    && ((episodeMode && old.chapterId === input.chapterId)
+      || (old.episodeCache?.[old.abookId || ''] || []).includes(old.chapterId));
   const base: LocalAudioRecord = old ? {
     ...old,
     ...(staleEpisodeChapter ? { chapterId: '', chapterTitle: '', chapterIndex: 0 } : {}),
@@ -204,7 +211,11 @@ export function rememberAudioDownload(input: {
       episodeId: base.episodeId || input.chapterId,
       episodeTitle: base.episodeTitle || input.chapterTitle,
       episodeIndex: base.episodeIndex ?? input.chapterIndex,
-    } : {}),
+    } : (!narrator ? {
+      episodeId: undefined,
+      episodeTitle: undefined,
+      episodeIndex: undefined,
+    } : {})),
   };
   writeLocalAudioHistory([record, ...all.filter((it) => it.book.id !== input.bookId)]);
 }
