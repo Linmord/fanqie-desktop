@@ -17,14 +17,18 @@ interface NativeAPI {
   audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
+  narrationCatalog?(abookId: string): Promise<import('./types').NarrationEpisode[]>;
+  narrationScript?(abookId: string, itemId: string): Promise<import('./types').NarrationScript>;
+  narrationCues?(abookId: string, itemId: string): Promise<import('./types').NarrationCue[]>;
   /** 按章节逐文件核对听书音频缓存 */
-  audioCacheStats?(bookId: string, chapterIds: string[], toneId: string): Promise<import('./services/audioLocal').AudioCacheStats>;
+  audioCacheStats?(bookId: string, chapterIds: string[], toneId: string, scope?: 'chapters' | 'episodes'): Promise<import('./services/audioLocal').AudioCacheStats>;
   /** 只清指定书籍/音色的音频文件，正在播放的章节由后端跳过 */
   audioCacheClear?(
     bookId: string,
     chapterIds: string[],
     toneId: string,
     keepItemId?: string,
+    scope?: 'chapters' | 'episodes',
   ): Promise<import('./services/audioLocal').AudioCacheClearResult>;
   categories(): Promise<{ id: string; name: string; children: { id: string; name: string }[] }[]>;
   ranking(rankId?: string, page?: number): Promise<import('./types').SearchResult>;
@@ -68,6 +72,16 @@ interface NativeAPI {
   addVideoToCloudShelf(seriesId: string): Promise<void>;
   removeVideoFromCloudShelf(seriesId: string): Promise<void>;
   updateCloudProgress(bookId: string, itemId: string, index: number, progress: number): Promise<void>;
+  /** 短剧进度上报：集内位置与累计观看时长都按毫秒传 */
+  updateVideoCloudProgress(
+    seriesId: string,
+    videoId: string,
+    index: number,
+    positionMs: number,
+    cumulativeMs: number,
+    totalMs: number,
+    episodeCount: number,
+  ): Promise<void>;
 
   /** 离线下载：整本书正文落盘，断网也能读（旧服务端没有时保持可选） */
   offlineList?(): Promise<import('./types').OfflineItem[]>;
@@ -89,6 +103,8 @@ interface NativeAPI {
   /** 服务端自身版本号 */
   appVersion?(): Promise<{ version: string; repo?: string; page?: string }>;
 
+  getAppState(): Promise<Record<string, unknown>>;
+  saveAppState(state: Record<string, unknown>): Promise<Record<string, unknown>>;
   getSettings(): Promise<import('./types').ReaderSettings>;
   saveSettings(settings: import('./types').ReaderSettings): Promise<import('./types').ReaderSettings>;
   fontList(): Promise<import('./types').CustomFont[]>;
@@ -112,6 +128,10 @@ interface NativeAPI {
   appPaths?(): Promise<import('./types').AppPaths>;
   /** 各缓存子目录占用（文件数 + 字节数），设置页展示用 */
   cacheStats?(): Promise<import('./types').CacheStat[]>;
+  /** 按书 / 剧集 / 音色列出可单独删除的缓存资源 */
+  cacheResources?(kind: string): Promise<import('./types').CacheResource[]>;
+  /** 只删除选中的资源 key；空数组不得删除任何内容 */
+  clearCacheEntries?(kind: string, keys: string[]): Promise<{ removed: number; bytes: number }>;
   /** 清理某个缓存子目录；kind: chapters/images/offline/audio/drama/fonts */
   clearCache?(kind: string): Promise<{ removed: number; bytes: number }>;
   /** 迁移数据目录到新路径（复制缓存树后切换根目录） */
@@ -143,7 +163,7 @@ interface NativeAPI {
     cursor?: string,
   ): Promise<unknown>;
   /** 剧集与原著章节的对应关系 */
-  dramaTimePoint?(bookId: string): Promise<unknown>;
+  dramaTimePoint?(bookId: string, seriesId?: string): Promise<unknown>;
   /** 轻量探活：这部剧还有没有可播放的分集（下架的剧会返回 playable=false） */
   dramaProbe?(seriesId: string): Promise<unknown>;
   /** App 侧表情包 */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ConfigProvider, Modal, message, Popconfirm } from 'antd';
+import { Checkbox, ConfigProvider, Modal, message } from 'antd';
 import {
   AppstoreOutlined, ClearOutlined, CloudDownloadOutlined, FolderOpenOutlined, ReloadOutlined,
   SettingOutlined,
@@ -11,7 +11,7 @@ import { SIDEBAR_TAB_LIMITS, useSidebarTabs } from '@/stores/tabs';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
 import { humanizeError } from '@/utils/toast';
-import type { AppPaths, CacheStat } from '@/types';
+import type { AppPaths, CacheResource, CacheStat } from '@/types';
 
 const KIND_LABEL: Record<string, string> = {
   chapters: '正文缓存',
@@ -24,24 +24,27 @@ const KIND_LABEL: Record<string, string> = {
 
 const KIND_ORDER = ['chapters', 'images', 'offline', 'audio', 'drama', 'fonts'];
 
+function kindOf(stat: CacheStat): string {
+  return KIND_ORDER.find((kind) => stat.dir.toLowerCase().includes(kind)) || stat.dir;
+}
+
 function humanBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
+  let value = n / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
   }
-  return `${v.toFixed(1)} ${units[i]}`;
+  return `${value.toFixed(1)} ${units[unit]}`;
 }
 
-/** 设置页：数据目录 / 外部组件 / 缓存占用与清理。只把配置文件留在用户目录，其余缓存都随数据目录走。 */
 export default function Settings() {
-  const readerTheme = useReader((s) => s.settings.theme);
-  const appDark = useTheme((s) => s.dark);
-  const tabLimit = useSidebarTabs((s) => s.limit);
-  const setTabLimit = useSidebarTabs((s) => s.setLimit);
+  const readerTheme = useReader((state) => state.settings.theme);
+  const appDark = useTheme((state) => state.dark);
+  const tabLimit = useSidebarTabs((state) => state.limit);
+  const setTabLimit = useSidebarTabs((state) => state.setLimit);
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
 
@@ -54,17 +57,17 @@ export default function Settings() {
   const [ffmpegInput, setFfmpegInput] = useState('');
   const [dirModal, setDirModal] = useState(false);
   const [ffmpegModal, setFfmpegModal] = useState(false);
+  const [cacheKind, setCacheKind] = useState('');
+  const [resources, setResources] = useState<CacheResource[]>([]);
+  const [resourceLoading, setResourceLoading] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   const refresh = useCallback(() => {
     setLoading(true);
-    api
-      .appPaths()
-      .then((p) => {
-        setPaths(p);
-        setDirInput(p.root);
-      })
-      .catch(() => undefined)
-      .finally(() => setLoading(false));
+    api.appPaths().then((result) => {
+      setPaths(result);
+      setDirInput(result.root);
+    }).catch(() => undefined).finally(() => setLoading(false));
     api.cacheStats().then(setStats).catch(() => undefined);
     api.getExternal().then(setExternal).catch(() => undefined);
   }, []);
@@ -73,35 +76,80 @@ export default function Settings() {
     refresh();
   }, [refresh]);
 
-  const total = useMemo(() => stats.reduce((s, st) => s + st.bytes, 0), [stats]);
+  const total = useMemo(() => stats.reduce((sum, stat) => sum + stat.bytes, 0), [stats]);
 
-  const clearCache = useCallback(
-    async (kind: string) => {
-      setBusy(kind);
-      try {
-        const r = await api.clearCache(kind);
-        message.success(`已清理 ${KIND_LABEL[kind] || kind}：删除 ${r.removed} 个文件，释放 ${humanBytes(r.bytes)}`);
-        refresh();
-      } catch (e) {
-        message.error(humanizeError(e, '清理失败'));
-      } finally {
-        setBusy('');
-      }
-    },
-    [refresh],
-  );
+  const openCache = useCallback(async (kind: string) => {
+    if (!api.canCacheResources) {
+      message.warning('当前服务端不支持逐条清理，请使用新版客户端');
+      return;
+    }
+    setCacheKind(kind);
+    setSelectedKeys(new Set());
+    setResources([]);
+    setResourceLoading(true);
+    try {
+      const list = await api.cacheResources(kind);
+      setResources(list);
+      if (!list.length) message.info('这一类暂时没有可清理的资源');
+    } catch (error) {
+      message.error(humanizeError(error, '读取缓存列表失败'));
+    } finally {
+      setResourceLoading(false);
+    }
+  }, []);
+
+  const closeCache = () => {
+    if (busy === 'cache') return;
+    setCacheKind('');
+    setResources([]);
+    setSelectedKeys(new Set());
+  };
+
+  const toggleResource = (key: string, checked: boolean) => {
+    setSelectedKeys((current) => {
+      const next = new Set(current);
+      if (checked) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const deletableResources = resources.filter((item) => item.deletable !== false);
+  const allSelected = deletableResources.length > 0
+    && deletableResources.every((item) => selectedKeys.has(item.key));
+  const selectedBytes = resources
+    .filter((item) => selectedKeys.has(item.key))
+    .reduce((sum, item) => sum + item.bytes, 0);
+
+  const removeSelected = useCallback(async () => {
+    const keys = [...selectedKeys];
+    if (!cacheKind || !keys.length) return;
+    setBusy('cache');
+    try {
+      const result = await api.clearCacheEntries(cacheKind, keys);
+      message.success(`已删除 ${result.removed} 个文件，释放 ${humanBytes(result.bytes)}`);
+      setSelectedKeys(new Set());
+      const list = await api.cacheResources(cacheKind);
+      setResources(list);
+      refresh();
+    } catch (error) {
+      message.error(humanizeError(error, '删除选中缓存失败'));
+    } finally {
+      setBusy('');
+    }
+  }, [cacheKind, refresh, selectedKeys]);
 
   const migrateDir = useCallback(async () => {
     const dir = dirInput.trim();
     if (!dir) return;
     setBusy('dir');
     try {
-      const r = await api.setDataDir(dir);
-      message.success(`已迁移数据目录到 ${r.root}（迁移 ${r.moved} 个缓存目录）`);
+      const result = await api.setDataDir(dir);
+      message.success(`已迁移数据目录到 ${result.root}（迁移 ${result.moved} 个缓存目录）`);
       setDirModal(false);
       refresh();
-    } catch (e) {
-      message.error(humanizeError(e, '迁移失败'));
+    } catch (error) {
+      message.error(humanizeError(error, '迁移失败'));
     } finally {
       setBusy('');
     }
@@ -116,35 +164,12 @@ export default function Settings() {
       message.success('已保存外部组件路径');
       setFfmpegModal(false);
       refresh();
-    } catch (e) {
-      message.error(humanizeError(e, '保存失败'));
+    } catch (error) {
+      message.error(humanizeError(error, '保存失败'));
     } finally {
       setBusy('');
     }
   }, [ffmpegInput, refresh]);
-
-  const row = (st: CacheStat) => (
-    <div className="settings-cache-row" key={st.dir}>
-      <div className="settings-cache-info">
-        <span className="settings-cache-name">{st.name}</span>
-        <span className="settings-cache-dir" title={st.dir}>{st.dir}</span>
-      </div>
-      <div className="settings-cache-meta">
-        <span>{st.files} 个文件 · {humanBytes(st.bytes)}</span>
-        <Popconfirm
-          title={`确定清理「${st.name}」吗？`}
-          description="清理后需要重新下载对应内容。"
-          okText="清理"
-          cancelText="取消"
-          onConfirm={() => clearCache(KIND_ORDER.find((k) => st.dir.includes(k)) || st.dir)}
-        >
-          <button className="settings-cache-clear" disabled={!!busy} title={`清理${st.name}`}>
-            <ClearOutlined /> 清理
-          </button>
-        </Popconfirm>
-      </div>
-    </div>
-  );
 
   return (
     <ConfigProvider theme={antdTheme}>
@@ -152,15 +177,13 @@ export default function Settings() {
         <h1 className="page-title">设置</h1>
 
         <section className="settings-section">
-          <h2 className="settings-section-title">
-            <AppstoreOutlined /> 侧栏标签
-          </h2>
+          <h2 className="settings-section-title"><AppstoreOutlined /> 侧栏标签</h2>
           <p className="settings-hint">
-            左侧栏「打开的标签」最多保留几本书或短剧；达到上限后，最早打开的标签会先被替换。
+            正文、漫画、短剧、听书分别保留最近 N 个标签；例如每类 6 个，总计最多 24 个。
           </p>
           <div className="settings-row">
-            <span className="settings-label">标签数量</span>
-            <div className="settings-tab-options" role="radiogroup" aria-label="侧栏标签数量">
+            <span className="settings-label">每类标签上限</span>
+            <div className="settings-tab-options" role="radiogroup" aria-label="每类侧栏标签数量">
               {SIDEBAR_TAB_LIMITS.map((value) => (
                 <button
                   type="button"
@@ -170,7 +193,7 @@ export default function Settings() {
                   key={value}
                   onClick={() => setTabLimit(value)}
                 >
-                  {value} 个
+                  {value} 个/类
                 </button>
               ))}
             </div>
@@ -178,11 +201,9 @@ export default function Settings() {
         </section>
 
         <section className="settings-section">
-          <h2 className="settings-section-title">
-            <FolderOpenOutlined /> 数据目录
-          </h2>
+          <h2 className="settings-section-title"><FolderOpenOutlined /> 数据目录</h2>
           <p className="settings-hint">
-            正文、漫画、离线、听书、短剧、字体等缓存都在数据目录里；只保留设置配置文件在用户目录。
+            缓存按类型、书名或资源 ID 分目录保存；配置与登录信息仍保存在用户配置目录。
           </p>
           <div className="settings-row">
             <span className="settings-label">当前目录</span>
@@ -208,22 +229,103 @@ export default function Settings() {
         </section>
 
         <section className="settings-section">
-          <h2 className="settings-section-title">
-            <CloudDownloadOutlined /> 缓存占用
-          </h2>
+          <h2 className="settings-section-title"><CloudDownloadOutlined /> 缓存占用</h2>
           <div className="settings-total">
-            共 <strong>{stats.length}</strong> 类缓存 · 合计 <strong>{humanBytes(total)}</strong>
+            <span>共 <strong>{stats.length}</strong> 类缓存 · 合计 <strong>{humanBytes(total)}</strong></span>
+            <span className="settings-hint-inline">点击某一类的「清理」后，再勾选具体书目，不会整类误删。</span>
           </div>
-          {loading ? (
-            <InlineLoading text="正在统计缓存…" />
-          ) : (
+          {loading ? <InlineLoading text="正在统计缓存…" /> : (
             <div className="settings-cache-list">
-              {stats.map(row)}
+              {stats.map((stat) => {
+                const kind = kindOf(stat);
+                return (
+                  <div className="settings-cache-row" key={stat.dir}>
+                    <div className="settings-cache-info">
+                      <span className="settings-cache-name">{stat.name}</span>
+                      <span className="settings-cache-dir" title={stat.dir}>{stat.dir}</span>
+                    </div>
+                    <div className="settings-cache-meta">
+                      <span>{stat.files} 个文件 · {humanBytes(stat.bytes)}</span>
+                      <button
+                        type="button"
+                        className="settings-cache-clear"
+                        disabled={!!busy || stat.bytes === 0}
+                        onClick={() => void openCache(kind)}
+                      >
+                        <ClearOutlined /> 清理
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
               {stats.length === 0 && <p className="settings-empty">暂无缓存数据</p>}
             </div>
           )}
         </section>
       </div>
+
+      <Modal
+        open={!!cacheKind}
+        title={`清理${KIND_LABEL[cacheKind] || '缓存'}`}
+        width={680}
+        okText={`删除选中${selectedKeys.size ? `（${selectedKeys.size}）` : ''}`}
+        cancelText="取消"
+        onOk={() => void removeSelected()}
+        onCancel={closeCache}
+        okButtonProps={{ danger: true, disabled: selectedKeys.size === 0, loading: busy === 'cache' }}
+        cancelButtonProps={{ disabled: busy === 'cache' }}
+        maskClosable={busy !== 'cache'}
+        keyboard={busy !== 'cache'}
+      >
+        <div className="settings-resource-toolbar">
+          <Checkbox
+            checked={allSelected}
+            indeterminate={selectedKeys.size > 0 && !allSelected}
+            disabled={!deletableResources.length || busy === 'cache'}
+            onChange={(event) => {
+              setSelectedKeys(event.target.checked
+                ? new Set(deletableResources.map((item) => item.key))
+                : new Set());
+            }}
+          >
+            全选当前列表
+          </Checkbox>
+          <span>已选 {selectedKeys.size} 项 · {humanBytes(selectedBytes)}</span>
+        </div>
+        <p className="settings-modal-hint">
+          默认不勾选任何内容。离线书籍、正在播放或下载中的资源可能受保护，无法删除。
+        </p>
+        {resourceLoading ? <InlineLoading text="正在读取已保存的资源…" /> : (
+          <div className="settings-resource-list">
+            {resources.map((item) => {
+              const disabled = item.deletable === false || busy === 'cache';
+              return (
+                <label className="settings-resource-row" key={`${item.kind}:${item.key}`}>
+                  <Checkbox
+                    checked={selectedKeys.has(item.key)}
+                    disabled={disabled}
+                    onChange={(event) => toggleResource(item.key, event.target.checked)}
+                  />
+                  <span className="settings-resource-info">
+                    <span className="settings-resource-title">
+                      {item.title || item.bookId || item.key}
+                      {item.offline && <em>离线</em>}
+                      {item.deletable === false && <em className="protected">受保护</em>}
+                    </span>
+                    <span className="settings-resource-detail" title={item.dir}>
+                      {[item.detail, item.bookId].filter(Boolean).join(' · ') || item.key}
+                    </span>
+                  </span>
+                  <span className="settings-resource-size">
+                    {item.files} 个文件<br />{humanBytes(item.bytes)}
+                  </span>
+                </label>
+              );
+            })}
+            {!resources.length && <p className="settings-empty">没有可显示的资源</p>}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={dirModal}
@@ -240,14 +342,9 @@ export default function Settings() {
         okButtonProps={{ disabled: !dirInput.trim() }}
       >
         <p className="settings-modal-hint">
-          把现有缓存合并复制到新目录，成功后立即切换并清理旧缓存；配置与小文件保存在用户配置目录，不受影响。
+          把现有缓存合并复制到新目录，成功后立即切换并清理旧缓存；配置与登录信息不受影响。
         </p>
-        <input
-          className="settings-dir-input"
-          value={dirInput}
-          onChange={(e) => setDirInput(e.target.value)}
-          placeholder="例如 D:\\fanqie-data"
-        />
+        <input className="settings-dir-input" value={dirInput} onChange={(event) => setDirInput(event.target.value)} />
       </Modal>
 
       <Modal
@@ -264,18 +361,11 @@ export default function Settings() {
         confirmLoading={busy === 'ffmpeg'}
         okButtonProps={{ disabled: !ffmpegInput.trim() }}
       >
-        <p className="settings-modal-hint">
-          填写 ffmpeg 可执行文件的完整路径；留空则使用系统 PATH 里的 ffmpeg。
-        </p>
-        <input
-          className="settings-dir-input"
-          value={ffmpegInput}
-          onChange={(e) => setFfmpegInput(e.target.value)}
-          placeholder="例如 D:\\ffmpeg\\bin\\ffmpeg.exe"
-        />
+        <p className="settings-modal-hint">填写 ffmpeg 可执行文件的完整路径；留空则使用系统 PATH。</p>
+        <input className="settings-dir-input" value={ffmpegInput} onChange={(event) => setFfmpegInput(event.target.value)} />
       </Modal>
     </ConfigProvider>
   );
 }
-// 设置页入口（侧栏/关于）用到的跳转在 App.tsx 里
+
 export const settingsRoute = '/settings';

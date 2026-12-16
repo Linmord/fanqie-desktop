@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeftOutlined,
@@ -18,13 +18,16 @@ import CommentDrawer from '@/components/CommentDrawer';
 import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
+import { useAccount } from '@/stores/account';
 import { rememberDramaWatch } from '@/services/dramaLocal';
+import { patchAppState, readAppState } from '@/services/appState';
 import { parseDramaTimePoint } from '@/services/dramaParse';
-import type { Book, Chapter, DramaPlay, DramaTimePointMap } from '@/types';
+import type { Book, Chapter, DramaPlay, DramaTimePointEntry, DramaTimePointMap } from '@/types';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
 
 // 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
 const PROGRESS_KEY = 'fanqie.drama.';
+const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_KEY = '{{SECRET_wchprssm}}';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42;
@@ -40,6 +43,17 @@ function countText(n: number | undefined, unit: string): string {
 }
 
 function readProgress(seriesId: string): Progress | null {
+  const saved = readAppState()[PROGRESS_STATE_KEY];
+  if (saved && typeof saved === 'object') {
+    const raw = (saved as Record<string, unknown>)[seriesId] as Progress | undefined;
+    if (raw?.videoId) {
+      return {
+        videoId: String(raw.videoId),
+        index: Math.max(1, Number(raw.index) || 1),
+        time: Math.max(0, Number(raw.time) || 0),
+      };
+    }
+  }
   try {
     const raw = JSON.parse(localStorage.getItem(PROGRESS_KEY + seriesId) || 'null');
     if (!raw || !raw.videoId) return null;
@@ -54,6 +68,12 @@ function readProgress(seriesId: string): Progress | null {
 }
 
 function writeProgress(seriesId: string, p: Progress) {
+  const saved = readAppState()[PROGRESS_STATE_KEY];
+  const map = saved && typeof saved === 'object'
+    ? { ...(saved as Record<string, Progress>) }
+    : {};
+  map[seriesId] = p;
+  void patchAppState({ [PROGRESS_STATE_KEY]: map });
   try {
     localStorage.setItem(PROGRESS_KEY + seriesId, JSON.stringify(p));
   } catch {
@@ -131,12 +151,14 @@ export default function Drama() {
   const pipWanted = useRef(false);
   const activeEpRef = useRef<HTMLButtonElement | null>(null);
   const lastSave = useRef(0);
+  const lastCloudSave = useRef(0);
   const gestureLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const prewarmTimerRef = useRef<number | undefined>(undefined);
   const prewarmGenerationRef = useRef(0);
   const prewarmKeyRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
+  const loggedIn = useAccount((s) => !!s.user);
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
@@ -275,9 +297,64 @@ export default function Drama() {
     activeEpRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [data?.index]);
 
+  const persistWatch = useCallback((time: number, force = false) => {
+    if (!data) return;
+    const now = Date.now();
+    if (!force && now - lastSave.current < 3000) return;
+    lastSave.current = now;
+    writeProgress(seriesId, { videoId: data.videoId, index: data.index, time });
+    rememberDramaWatch({
+      seriesId,
+      title: data.title,
+      cover: data.cover,
+      intro: data.intro,
+      index: data.index,
+      total: data.episodeCount || data.episodes.length,
+      videoId: data.videoId,
+      time,
+    });
+    if (useBookshelf.getState().isInShelf(seriesId)) {
+      void useBookshelf.getState().updateProgress(
+        seriesId,
+        data.videoId,
+        `第${data.index}集`,
+        data.index - 1,
+        data.episodeCount || data.episodes.length,
+      ).catch(() => undefined);
+    }
+    if (!loggedIn) return;
+    // 云端 12 秒一次；暂停/切集/播完这类节点用 force 立即上报
+    if (!force && now - lastCloudSave.current < 12000) return;
+    lastCloudSave.current = now;
+    const episodes = data.episodes || [];
+    const currentDuration =
+      Number(episodes.find((episode) => episode.videoId === data.videoId)?.duration) ||
+      Number(videoRef.current?.duration) ||
+      0;
+    const before = episodes
+      .filter((episode) => episode.index < data.index)
+      .reduce((sum, episode) => sum + (Number(episode.duration) || 0), 0);
+    const all = episodes.reduce((sum, episode) => sum + (Number(episode.duration) || 0), 0);
+    const totalSec =
+      all || currentDuration * Math.max(1, data.episodeCount || episodes.length);
+    api
+      .updateVideoCloudProgress(
+        seriesId,
+        data.videoId,
+        data.index,
+        Math.round(time * 1000),
+        Math.round((before + time) * 1000),
+        Math.round(totalSec * 1000),
+        data.episodeCount || episodes.length,
+      )
+      .catch(() => undefined);
+  }, [data, seriesId, loggedIn]);
+
   // 换集：重新要一次播放地址（每次地址都不同，过期也不怕）
   const playEpisode = useCallback(
     (videoId: string) => {
+      const v = videoRef.current;
+      if (v) persistWatch(v.currentTime, true);
       setSwitching(true);
       setError('');
       // 记下换集前是否在画中画里，新片源 canplay 后自动接回去
@@ -312,16 +389,20 @@ export default function Drama() {
         }
       })();
     },
-    [data, seriesId],
+    [data, persistWatch, seriesId],
   );
 
   // 元数据就绪后才能 seek，太靠前或快到结尾就不折腾了
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     const saved = savedRef.current;
-    if (!v || !saved || !data || saved.videoId !== data.videoId) return;
-    const total = v.duration || 0;
-    if (saved.time > 3 && total > 0 && saved.time < total - 3) v.currentTime = saved.time;
+    if (!v || !data) return;
+    if (saved && saved.videoId === data.videoId) {
+      const total = v.duration || 0;
+      if (saved.time > 3 && total > 0 && saved.time < total - 3) v.currentTime = saved.time;
+    }
+    // 新打开或刚切集时，元数据就绪即记入历史与书架，不等第一次 timeupdate。
+    persistWatch(v.currentTime, true);
   };
 
   /**
@@ -343,21 +424,7 @@ export default function Drama() {
   // 进度每 3 秒落一次盘，别给 localStorage 添麻烦
   const onTimeUpdate = () => {
     const v = videoRef.current;
-    if (!v || !data) return;
-    const now = Date.now();
-    if (now - lastSave.current < 3000) return;
-    lastSave.current = now;
-    writeProgress(seriesId, { videoId: data.videoId, index: data.index, time: v.currentTime });
-    rememberDramaWatch({
-      seriesId,
-      title: data.title,
-      cover: data.cover,
-      intro: data.intro,
-      index: data.index,
-      total: data.episodeCount || data.episodes.length,
-      videoId: data.videoId,
-      time: v.currentTime,
-    });
+    if (v) persistWatch(v.currentTime);
   };
 
   // 换集或首次进页后进入「准备中」，能播了再收起来
@@ -531,6 +598,13 @@ export default function Drama() {
         vertical: data.height > 0 && data.height >= data.width,
       };
       await addToShelf(book);
+      void useBookshelf.getState().updateProgress(
+        seriesKey,
+        data.videoId,
+        `第${data.index}集`,
+        data.index - 1,
+        data.episodeCount || data.episodes.length,
+      ).catch(() => undefined);
       toastOk('已收藏');
     } catch (e) {
       toastError(e, '更新短剧收藏失败');
@@ -598,7 +672,12 @@ export default function Drama() {
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
   const onEnded = () => {
-    if (nextEpisode && !nextEpisode.needUnlock) playEpisode(nextEpisode.videoId);
+    if (nextEpisode && !nextEpisode.needUnlock) {
+      playEpisode(nextEpisode.videoId);
+      return;
+    }
+    const v = videoRef.current;
+    if (v) persistWatch(v.currentTime, true);
   };
 
   const goBack = () => {
@@ -629,7 +708,7 @@ export default function Drama() {
     if (!novelBookId) return;
     let alive = true;
     api
-      .dramaTimePoint(novelBookId)
+      .dramaTimePoint(novelBookId, seriesKey)
       .then((raw) => {
         if (alive) setNovelMap(parseDramaTimePoint(raw));
       })
@@ -639,11 +718,62 @@ export default function Drama() {
     return () => {
       alive = false;
     };
-  }, [novelBookId]);
-  // 当前这一集落在原著第几章第几段；没命中就是一整集的粗粒度映射
-  const novelEntry = data && novelMap ? novelMap.videoToNovel[data.videoId]?.[0] ?? null : null;
+  }, [novelBookId, seriesKey]);
+  // 当前这一集落在原著第几章第几段。
+  // 服务端只标「一章开始的那一集」，同章后续集会查不到；这时往前找最近一个
+  // 已标注且不晚于当前集的章节，避免第 3/5 集这种「本集原著」直接消失。
+  const novelEntry = useMemo(() => {
+    if (!data || !novelMap) return null;
+    const direct = novelMap.videoToNovel[data.videoId]?.[0];
+    if (direct) return direct;
+    if (!data.episodes.length) return null;
+    const episodeOrder = new Map(data.episodes.map((ep) => [ep.videoId, ep.index]));
+    const chapterOrder = new Map(novelChapters.map((c, i) => [c.id, i]));
+    const current = episodeOrder.get(data.videoId) || data.index;
+    if (!current) return null;
+    const points = new Map<string, DramaTimePointEntry>();
+    for (const [videoId, entries] of Object.entries(novelMap.videoToNovel)) {
+      const entry = entries?.[0];
+      if (entry?.itemId) points.set(videoId, entry);
+    }
+    for (const [itemId, videos] of Object.entries(novelMap.novelToVideo)) {
+      for (const videoId of videos) {
+        if (!points.has(videoId)) {
+          points.set(videoId, { itemId, startPara: 0, startTime: 0, endTime: 0 });
+        }
+      }
+    }
+    let bestEp = -1;
+    let bestRank = -1;
+    let bestEntry: DramaTimePointEntry | null = null;
+    let nextEp = Infinity;
+    for (const [videoId, entry] of points) {
+      const ep = episodeOrder.get(videoId);
+      if (!ep) continue;
+      if (ep > current) {
+        if (ep < nextEp) nextEp = ep;
+        continue;
+      }
+      if (ep === current) return entry;
+      const itemId = entry.itemId;
+      const rank = chapterOrder.get(itemId) ?? -1;
+      if (ep > bestEp || (ep === bestEp && rank > bestRank)) {
+        bestEp = ep;
+        bestRank = rank;
+        bestEntry = entry;
+      }
+    }
+    // 只有夹在两个已知章节起点之间才敢往前归；最后一条映射之后再往后
+    // 全是未知区间，宁可退回「查看原著」也不把后面几十集都算成同一章。
+    if (!Number.isFinite(nextEp)) return null;
+    return bestEntry;
+  }, [data, novelMap, novelChapters]);
   useEffect(() => {
-    if (!novelBookId || !novelEntry) return;
+    if (!novelBookId || !novelMap) return;
+    if (
+      Object.keys(novelMap.novelToVideo).length === 0
+      && Object.keys(novelMap.videoToNovel).length === 0
+    ) return;
     let alive = true;
     api
       .chapters(novelBookId)
@@ -654,7 +784,7 @@ export default function Drama() {
     return () => {
       alive = false;
     };
-  }, [novelBookId, novelEntry?.itemId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [novelBookId, novelMap]);
   // 章号只用章节列表里查得到的序号，查不到就退成不带章号的文案，绝不编数字
   const novelChapterNo = novelEntry
     ? novelChapters.findIndex((c) => c.id === novelEntry.itemId) + 1
@@ -795,6 +925,12 @@ export default function Drama() {
                   resumePip();
                 }}
                 onTimeUpdate={onTimeUpdate}
+                onPause={() => {
+                  // 换源/切换集时 load() 也会触发 pause，别把旧集的时间写到新集上
+                  if (switching || preparing) return;
+                  const v = videoRef.current;
+                  if (v) persistWatch(v.currentTime, true);
+                }}
                 onEnded={onEnded}
                 onError={() => {
                   setPreparing(false);

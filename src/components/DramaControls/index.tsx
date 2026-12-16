@@ -16,6 +16,7 @@ import {
 } from '@ant-design/icons';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import * as api from '@/services/api';
+import { patchAppState, readAppState } from '@/services/appState';
 import { useAccount } from '@/stores/account';
 import type { DramaPlay } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
@@ -102,6 +103,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function readPlayerPrefs(): PlayerPrefs {
+  const saved = asRecord(readAppState().playerPrefs);
+  if (saved) return normalizePlayerPrefs(saved);
   try {
     const raw = asRecord(JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || 'null'));
     const rate = typeof raw?.rate === 'number' && RATES.includes(raw.rate) ? raw.rate : 1;
@@ -121,7 +124,23 @@ function readPlayerPrefs(): PlayerPrefs {
   }
 }
 
+function normalizePlayerPrefs(raw: Record<string, unknown>): PlayerPrefs {
+  const rate = typeof raw.rate === 'number' && RATES.includes(raw.rate) ? raw.rate : 1;
+  const volume = typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+    ? Math.min(1, Math.max(0, raw.volume))
+    : 1;
+  return {
+    rate,
+    volume,
+    ratio: RATIOS.includes(raw.ratio as (typeof RATIOS)[number])
+      ? (raw.ratio as (typeof RATIOS)[number])
+      : 'contain',
+    danmakuOn: raw.danmakuOn !== false,
+  };
+}
+
 function writePlayerPrefs(prefs: PlayerPrefs) {
+  void patchAppState({ playerPrefs: prefs });
   try {
     localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(prefs));
   } catch {
@@ -474,6 +493,8 @@ export default function DramaControls({
   // 弹幕正文里的表情码要和评论用同一份表情表，否则只显示 [笑哭] 原文
   const [emojis, setEmojis] = useState<Record<string, string>>({});
   const [fullscreen, setFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [shortcutHint, setShortcutHint] = useState('');
   const { user } = useAccount();
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
@@ -483,6 +504,8 @@ export default function DramaControls({
   const commentRow = useRef<HTMLDivElement | null>(null);
   const commentInput = useRef<HTMLInputElement | null>(null);
   const commentBlurTimer = useRef(0);
+  const controlsHideTimer = useRef(0);
+  const shortcutHintTimer = useRef(0);
   const lastAudible = useRef(initialPrefs.volume > 0 ? initialPrefs.volume : 1);
   const episodeDuration = Math.max(
     0,
@@ -565,6 +588,41 @@ export default function DramaControls({
     void api.isFullScreen().then(setFullscreen);
     return api.onFullScreenChange(setFullscreen);
   }, []);
+
+  const controlsPinned = volumeOpen || rateOpen || ratioOpen || resOpen || commentOpen;
+
+  useEffect(() => {
+    const player = videoRef.current?.parentElement;
+    window.clearTimeout(controlsHideTimer.current);
+    if (!playing || controlsPinned) {
+      setControlsVisible(true);
+      return;
+    }
+    const hideControls = () => setControlsVisible(false);
+    const showControls = () => {
+      setControlsVisible(true);
+      window.clearTimeout(controlsHideTimer.current);
+      controlsHideTimer.current = window.setTimeout(hideControls, 2600);
+    };
+    const onMouseLeave = () => {
+      window.clearTimeout(controlsHideTimer.current);
+      hideControls();
+    };
+    showControls();
+    player?.addEventListener('mousemove', showControls, { passive: true });
+    player?.addEventListener('mouseleave', onMouseLeave);
+    player?.addEventListener('touchstart', showControls, { passive: true });
+    player?.addEventListener('focusin', showControls);
+    window.addEventListener('keydown', showControls);
+    return () => {
+      window.clearTimeout(controlsHideTimer.current);
+      player?.removeEventListener('mousemove', showControls);
+      player?.removeEventListener('mouseleave', onMouseLeave);
+      player?.removeEventListener('touchstart', showControls);
+      player?.removeEventListener('focusin', showControls);
+      window.removeEventListener('keydown', showControls);
+    };
+  }, [controlsPinned, playing, videoRef]);
 
   // 弹幕接口按当前集拉取，归一化后驱动覆盖层。
   useEffect(() => {
@@ -658,6 +716,44 @@ export default function DramaControls({
     if (next > 0) lastAudible.current = next;
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable], .ant-slider, [role="slider"], .ant-popover')) return;
+      if (controlsPinned || event.isComposing) return;
+      const player = videoRef.current?.closest('.drama-player');
+      if (!(player instanceof HTMLElement)) return;
+      if (!target?.closest('.drama-player') && !player.matches(':hover') && !player.contains(document.activeElement)) return;
+      const modal = document.querySelector('.ant-drawer-open, .ant-modal-wrap');
+      if (modal) {
+        const style = window.getComputedStyle(modal);
+        if (style.display !== 'none' && style.visibility !== 'hidden') return;
+      }
+      const el = videoRef.current;
+      if (!el) return;
+      event.preventDefault();
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const delta = event.key === 'ArrowLeft' ? -5 : 5;
+        seek(el.currentTime + delta);
+        setShortcutHint(`${delta > 0 ? '+' : ''}${delta} 秒`);
+      } else {
+        const current = el.muted ? 0 : el.volume;
+        const delta = event.key === 'ArrowUp' ? 5 : -5;
+        const percent = Math.round(current * 100) + delta;
+        setVolumeValue(percent);
+        setShortcutHint(`音量 ${Math.min(100, Math.max(0, percent))}%`);
+      }
+      window.clearTimeout(shortcutHintTimer.current);
+      shortcutHintTimer.current = window.setTimeout(() => setShortcutHint(''), 1200);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [controlsPinned, videoRef, volume]);
+
+  useEffect(() => () => window.clearTimeout(shortcutHintTimer.current), []);
+
   const stepEpisode = (dir: number) => {
     const at = data.episodes.findIndex((e) => e.videoId === data.videoId);
     const target = data.episodes[at + dir];
@@ -699,7 +795,10 @@ export default function DramaControls({
         self={selfDanmaku}
       />
       <style>{COMMENT_CSS}</style>
-      <div className={`drama-controls${volumeOpen || resOpen ? ' show' : ''}`}>
+      {shortcutHint && <div className="drama-shortcut-hint" role="status">{shortcutHint}</div>}
+      <div
+        className={`drama-controls${controlsPinned || controlsVisible ? ' show' : ''}`}
+      >
         <div
           className="drama-controls-progress"
           onClick={(event) => {

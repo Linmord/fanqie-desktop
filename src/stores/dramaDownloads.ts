@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import * as api from '@/services/api';
+import { patchAppState } from '@/services/appState';
 import { toastError, toastOk } from '@/utils/toast';
 
 export type DramaDownloadJobState =
@@ -57,6 +58,11 @@ interface DramaDownloadsState {
 
 const controllers = new Map<string, AbortController>();
 const pausedIntents = new Set<string>();
+const STATE_KEY = 'dramaDownloadJobs';
+
+const saveJobs = (jobs: Record<string, DramaDownloadJob>) => {
+  void patchAppState({ [STATE_KEY]: jobs });
+};
 
 export const isDramaJobActive = (job?: DramaDownloadJob) =>
   job?.state === 'queued' || job?.state === 'downloading';
@@ -110,7 +116,9 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => ({
     const patch = (next: Partial<DramaDownloadJob>) => {
       const job = get().jobs[seriesId];
       if (!job) return;
-      set({ jobs: { ...get().jobs, [seriesId]: { ...job, ...next } } });
+      const jobs = { ...get().jobs, [seriesId]: { ...job, ...next } };
+      set({ jobs });
+      saveJobs(jobs);
     };
     set({
       attention: Date.now(),
@@ -138,6 +146,7 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => ({
         },
       },
     });
+    saveJobs(get().jobs);
 
     let done = 0;
     let failed = 0;
@@ -269,17 +278,17 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => ({
     const job = get().jobs[seriesId];
     if (!job || !isDramaJobActive(job)) return;
     pausedIntents.add(seriesId);
-    set({
-      jobs: {
-        ...get().jobs,
-        [seriesId]: {
-          ...job,
-          state: 'paused',
-          message: '已暂停，可随时继续',
-          endedAt: Date.now(),
-        },
+    const jobs = {
+      ...get().jobs,
+      [seriesId]: {
+        ...job,
+        state: 'paused' as const,
+        message: '已暂停，可随时继续',
+        endedAt: Date.now(),
       },
-    });
+    };
+    set({ jobs });
+    saveJobs(jobs);
     controllers.get(seriesId)?.abort();
   },
 
@@ -303,5 +312,6 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => ({
     const jobs = { ...get().jobs };
     delete jobs[seriesId];
     set({ jobs });
+    saveJobs(jobs);
   },
 }));

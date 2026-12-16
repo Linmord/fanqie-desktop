@@ -21,7 +21,7 @@ import { useBookshelf } from '@/stores/bookshelf';
 import { useTheme, appearanceLabel } from '@/stores/theme';
 import { useReader } from '@/stores/reader';
 import { useRecentHistory } from '@/stores/recent';
-import { useSidebarTabs, type SidebarTab } from '@/stores/tabs';
+import { useSidebarTabs, type SidebarTab, type SidebarTabKind } from '@/stores/tabs';
 import { THEMES } from '@/components/Reader/options';
 import type { ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
@@ -53,11 +53,25 @@ const navItems = [
   { to: '/bookshelf', icon: <BookOutlined />, label: '书架' },
 ];
 
-const tabKindLabel = {
+const tabKindLabel: Record<SidebarTabKind, string> = {
   novel: '小说',
   comic: '漫画',
   drama: '短剧',
-} as const;
+  audio: '听书',
+};
+
+const TAB_KINDS: SidebarTabKind[] = ['drama', 'novel', 'comic', 'audio'];
+
+function tabOpenedText(at: number): string {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return '';
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === now.toDateString()
+    ? `今天 ${hm}`
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
 
 export default function Layout() {
   const { user, ready, init, openLogin, logout } = useAccount();
@@ -191,42 +205,60 @@ export default function Layout() {
           </button>
           {tabsOpen && (
             <div className="sidebar-tabs-body">
-              {tabs.length > 0 ? tabs.map((tab) => (
-                <div className="sidebar-tab-row" key={`${tab.kind}:${tab.bookId}`}>
-                  <button
-                    type="button"
-                    className="sidebar-tab"
-                    title={`${tab.title} · ${tabKindLabel[tab.kind]}`}
-                    onClick={() => openSidebarTab(tab)}
-                  >
-                    <span className="sidebar-tab-cover" aria-hidden>
-                      <span>{tab.title.slice(0, 1)}</span>
-                      {tab.cover && (
-                        <img
-                          src={tab.cover}
-                          alt=""
-                          loading="lazy"
-                          draggable={false}
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      )}
-                    </span>
-                    <span className="sidebar-tab-name">{tab.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="sidebar-tab-close"
-                    title="关闭标签"
-                    aria-label={`关闭 ${tab.title}`}
-                    onClick={() => closeSidebarTab(tab.bookId)}
-                  >
-                    <CloseOutlined />
-                  </button>
-                </div>
-              )) : (
-                <div className="sidebar-tabs-empty">打开小说、漫画或短剧后会出现在这里</div>
+              {tabs.length > 0 ? TAB_KINDS.map((kind) => {
+                const list = tabs
+                  .filter((tab) => tab.kind === kind)
+                  .sort((a, b) => b.openedAt - a.openedAt);
+                return (
+                  <section className="sidebar-recent-group" key={kind}>
+                    <h3 className="sidebar-recent-title">
+                      {tabKindLabel[kind]}
+                      <span>{list.length}</span>
+                    </h3>
+                    {list.length > 0 ? list.map((tab) => (
+                      <div className="sidebar-tab-row" key={`${tab.kind}:${tab.bookId}`}>
+                        <button
+                          type="button"
+                          className="sidebar-recent-item"
+                          title={`${tab.title} · ${tabKindLabel[tab.kind]}`}
+                          onClick={() => openSidebarTab(tab)}
+                        >
+                          <span className="sidebar-recent-cover" aria-hidden>
+                            <span>{tab.title.slice(0, 1)}</span>
+                            {tab.cover && (
+                              <img
+                                src={tab.cover}
+                                alt=""
+                                loading="lazy"
+                                draggable={false}
+                                onError={(e) => {
+                                  e.currentTarget.style.display = 'none';
+                                }}
+                              />
+                            )}
+                          </span>
+                          <span className="sidebar-recent-meta">
+                            <span className="sidebar-recent-name">{tab.title}</span>
+                            <span className="sidebar-recent-sub">打开于 {tabOpenedText(tab.openedAt)}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="sidebar-tab-close"
+                          title="关闭标签"
+                          aria-label={`关闭 ${tab.title}`}
+                          onClick={() => closeSidebarTab(tab.bookId, tab.kind)}
+                        >
+                          <CloseOutlined />
+                        </button>
+                      </div>
+                    )) : (
+                      <div className="sidebar-recent-empty">暂无{tabKindLabel[kind]}标签</div>
+                    )}
+                  </section>
+                );
+              }) : (
+                <div className="sidebar-tabs-empty">打开小说、漫画、短剧或听书后会出现在这里</div>
               )}
             </div>
           )}

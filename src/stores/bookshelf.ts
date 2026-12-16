@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { Book, BookshelfItem } from '@/types';
 import * as api from '@/services/api';
 import { useAccount } from '@/stores/account';
+import { importCloudDramaProgress } from '@/services/dramaLocal';
 import { toastError, toastOk } from '@/utils/toast';
 
 interface BookshelfState {
@@ -69,6 +70,7 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
     set({ syncing: true });
     try {
       const cloud = await api.getCloudShelf();
+      importCloudDramaProgress(cloud);
       const items = await api.replaceBookshelf(merge(cloud, await api.getBookshelf()));
       set({ items });
     } catch (err) {

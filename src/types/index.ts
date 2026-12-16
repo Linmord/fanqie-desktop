@@ -180,6 +180,12 @@ export interface BookshelfItem {
   progress: number;
   addedAt: string;
   updatedAt: string;
+  /** 短剧历史额外字段：第几集、集内进度与累计观看时长（毫秒） */
+  readAt?: string;
+  videoIndex?: number;
+  videoPositionMs?: number;
+  videoDurationMs?: number;
+  videoCumulativeMs?: number;
 }
 
 /** 全应用外观模式 */
@@ -326,6 +332,50 @@ export interface AudioTimepoint {
   start: number;
   end: number;
   para: number;
+  /** 主播一章跨多集时，该时间点属于哪一段 */
+  segment?: number;
+  audioItemId?: string;
+}
+
+/** 真人主播有声书自己的分集 */
+export interface NarrationEpisode {
+  id: string;
+  title: string;
+  index: number;
+}
+
+/** 主播口播稿段落；index 是稿内顺序，idx 是 XHTML 原始段落号 */
+export interface NarrationParagraph {
+  index: number;
+  idx: number;
+  text: string;
+}
+
+/** 口播稿字幕：段落、段内字符偏移和起止毫秒 */
+export interface NarrationCue {
+  para: number;
+  startOffset: number;
+  endPara: number;
+  endOffset: number;
+  start: number;
+  end: number;
+}
+
+export interface NarrationScript {
+  abookId: string;
+  itemId: string;
+  paragraphs: NarrationParagraph[];
+}
+
+export interface AudioNarrationSegment {
+  itemId: string;
+  title?: string;
+  index?: number;
+  url: string;
+  backupUrl: string;
+  proxyUrl?: string;
+  duration?: number;
+  points: AudioTimepoint[];
 }
 
 /** 真人主播一章的音频，及每段在音频里的时间 */
@@ -337,6 +387,10 @@ export interface AudioNarration {
   /** 有声书里实际对应的一章；离线缓存按它和 tone=0 落盘 */
   audioItemId?: string;
   points: AudioTimepoint[];
+  /** 一章跨多集时的完整播放列表 */
+  segments?: AudioNarrationSegment[];
+  allPoints?: AudioTimepoint[];
+  sync?: 'para' | 'legacy' | 'title';
 }
 
 /** 段评或回复 */
@@ -439,4 +493,18 @@ export interface CacheStat {
   dir: string;
   files: number;
   bytes: number;
+}
+
+/** 可单独清理的一项资源：通常是一本书、一部剧或一个音色 */
+export interface CacheResource {
+  key: string;
+  kind: string;
+  bookId: string;
+  title: string;
+  detail?: string;
+  files: number;
+  bytes: number;
+  dir: string;
+  offline?: boolean;
+  deletable?: boolean;
 }

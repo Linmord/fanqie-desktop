@@ -3,12 +3,13 @@ import { ConfigProvider, Drawer, Select } from 'antd';
 import {
   AudioOutlined, BookOutlined, CaretRightOutlined, CloudDownloadOutlined, DeleteOutlined,
 } from '@ant-design/icons';
-import type { AudioTone, Chapter, OfflineItem } from '@/types';
+import type { AudioTone, Chapter, NarrationEpisode, OfflineItem } from '@/types';
 import type { AudioCacheStats } from '@/services/audioLocal';
-import { syncAudioDownloads } from '@/services/audioLocal';
+import { syncAudioCacheSet, syncAudioDownloads } from '@/services/audioLocal';
 import * as api from '@/services/api';
 import InlineLoading from '@/components/InlineLoading';
 import { useReader } from '@/stores/reader';
+import { peekCatalog } from '@/services/catalog';
 import { savedToneForBook, useAudio } from '@/stores/audio';
 import {
   audioJobKey, isAudioJobActive, useAudioDownloads,
@@ -56,8 +57,10 @@ export default function OfflineCachePanel({
   const audioBookId = useAudio((s) => s.bookId);
   const audioEditionId = useAudio((s) => s.audioBookId);
   const audioChapterId = useAudio((s) => s.chapterId);
+  const narrationItemId = useAudio((s) => s.narrationItemId);
   const audioToneKey = useAudio((s) => s.toneKey);
   const liveTones = useAudio((s) => s.tones);
+  const liveBook = peekCatalog(bookId)?.book;
 
   const [offline, setOffline] = useState<OfflineItem | null>(null);
   const [from, setFrom] = useState<string>('');
@@ -66,6 +69,7 @@ export default function OfflineCachePanel({
   const timer = useRef<number | null>(null);
 
   const [audioTones, setAudioTones] = useState<AudioTone[]>([]);
+  const [narrationEpisodes, setNarrationEpisodes] = useState<NarrationEpisode[]>([]);
   const [downloadTone, setDownloadTone] = useState('');
   const [audioFrom, setAudioFrom] = useState('');
   const [audioTo, setAudioTo] = useState('');
@@ -78,28 +82,59 @@ export default function OfflineCachePanel({
   const resumeAudioJob = useAudioDownloads((s) => s.resume);
   const audioBusy = isAudioJobActive(audioJob);
   const chapterIds = useMemo(() => chapters.map((c) => c.id), [chapters]);
+  const narratorAbookId = downloadTone.startsWith('abook:') ? downloadTone.slice(6) : '';
+  const episodeMode = !!narratorAbookId;
+  const audioRangeItems = useMemo(() => episodeMode
+    ? narrationEpisodes.map((episode) => ({
+      id: episode.id,
+      title: episode.title,
+      index: episode.index,
+    }))
+    : chapters.map((chapter, index) => ({ id: chapter.id, title: chapter.title, index })),
+  [episodeMode, narrationEpisodes, chapters]);
+  const audioRangeIds = useMemo(() => audioRangeItems.map((item) => item.id), [audioRangeItems]);
+  const audioStatsTone = episodeMode ? '0' : downloadTone;
 
   const refresh = useCallback(() => {
     api.offlineStatus(bookId).then(setOffline).catch(() => undefined);
   }, [bookId]);
 
   const refreshAudioStats = useCallback(async (toneId = downloadTone) => {
-    if (!bookId || !toneId || !chapterIds.length || !api.canAudioCache) {
+    const ids = episodeMode ? audioRangeIds : chapterIds;
+    const statsTone = episodeMode ? '0' : toneId;
+    if (!bookId || !toneId || !ids.length || !api.canAudioCache) {
       setAudioStats(null);
       return;
     }
     setAudioLoading(true);
     try {
-      const stats = await api.audioCacheStats(bookId, chapterIds, toneId);
+      const stats = await api.audioCacheStats(bookId, ids, statsTone, episodeMode ? 'episodes' : 'chapters');
       setAudioStats(stats);
-      syncAudioDownloads(bookId, stats.items.filter((it) => it.exists).map((it) => it.chapterId));
+      const exists = stats.items.filter((it) => it.exists).map((it) => it.chapterId);
+      if (episodeMode && narratorAbookId) {
+        syncAudioCacheSet({
+          bookId,
+          chapterIds: exists,
+          scope: 'episodes',
+          cacheKey: narratorAbookId,
+          toneKey: downloadTone,
+          toneLabel: audioTones.find((tone) => tone.key === downloadTone)?.title,
+          book: liveBook,
+        });
+      } else {
+        syncAudioDownloads(
+          bookId,
+          stats.items.filter((it) => it.exists).map((it) => it.chapterId),
+          downloadTone,
+        );
+      }
       setAudioError('');
     } catch (err) {
       setAudioError(err instanceof Error ? err.message : '读取听书缓存失败');
     } finally {
       setAudioLoading(false);
     }
-  }, [bookId, chapterIds, downloadTone]);
+  }, [bookId, chapterIds, audioRangeIds, downloadTone, episodeMode, narratorAbookId, audioTones, liveBook]);
 
   // 打开时读一次当前状态；默认选中全书前 RANGE_OPTIONS 章
   useEffect(() => {
@@ -144,6 +179,32 @@ export default function OfflineCachePanel({
       dropped = true;
     };
   }, [open, bookId, audioBookId, audioEditionId, liveTones]);
+
+  useEffect(() => {
+    if (!open || !episodeMode || !narratorAbookId) {
+      setNarrationEpisodes([]);
+      return;
+    }
+    let dropped = false;
+    setAudioLoading(true);
+    setAudioError('');
+    api.narrationCatalog(narratorAbookId)
+      .then((list) => {
+        if (!dropped) setNarrationEpisodes(list);
+      })
+      .catch((err) => {
+        if (!dropped) {
+          setNarrationEpisodes([]);
+          setAudioError(err instanceof Error ? err.message : '读取主播分集失败');
+        }
+      })
+      .finally(() => {
+        if (!dropped) setAudioLoading(false);
+      });
+    return () => {
+      dropped = true;
+    };
+  }, [open, episodeMode, narratorAbookId]);
 
   useEffect(() => {
     if (!audioTones.length) {
@@ -211,6 +272,13 @@ export default function OfflineCachePanel({
     () => chapters.map((c, i) => ({ value: c.id, label: `${i + 1}. ${c.title}` })),
     [chapters],
   );
+  const audioOptions = useMemo(
+    () => audioRangeItems.map((item, i) => ({
+      value: item.id,
+      label: `${i + 1}. ${item.title}`,
+    })),
+    [audioRangeItems],
+  );
 
   const novelChapters = offline?.chapters || offline?.total || chapters.length;
   const cached = offline?.cached ?? 0;
@@ -222,38 +290,47 @@ export default function OfflineCachePanel({
     : '未开始听书';
   const downloadToneLabel = audioTones.find((tone) => tone.key === downloadTone)?.title || downloadTone;
   const audioCurrentIndex = (() => {
-    const id = audioBookId === bookId && audioChapterId ? audioChapterId : readerCurrentId;
-    const index = chapters.findIndex((c) => c.id === id);
+    const id = episodeMode
+      ? narrationItemId
+      : audioBookId === bookId && audioChapterId ? audioChapterId : readerCurrentId;
+    const index = audioRangeItems.findIndex((item) => item.id === id);
     return index >= 0 ? index : 0;
   })();
   const audioStartIndex = (() => {
-    if (!chapters.length) return 0;
-    const index = chapters.findIndex((c) => c.id === audioFrom);
-    return index >= 0 ? index : Math.min(audioCurrentIndex, chapters.length - 1);
+    if (!audioRangeItems.length) return 0;
+    const index = audioRangeItems.findIndex((item) => item.id === audioFrom);
+    return index >= 0 ? index : Math.min(audioCurrentIndex, audioRangeItems.length - 1);
   })();
   const audioEndIndex = (() => {
-    if (!chapters.length) return -1;
-    const index = chapters.findIndex((c) => c.id === audioTo);
-    const end = index >= 0 ? index : chapters.length - 1;
-    return Math.min(Math.max(end, audioStartIndex), chapters.length - 1);
+    if (!audioRangeItems.length) return -1;
+    const index = audioRangeItems.findIndex((item) => item.id === audioTo);
+    const end = index >= 0 ? index : Math.min(audioStartIndex + RANGE_OPTIONS - 1, audioRangeItems.length - 1);
+    return Math.min(Math.max(end, audioStartIndex), audioRangeItems.length - 1);
   })();
-  const audioStartId = chapters[audioStartIndex]?.id || '';
-  const audioEndId = chapters[audioEndIndex]?.id || '';
+  const audioStartId = audioRangeItems[audioStartIndex]?.id || '';
+  const audioEndId = audioRangeItems[audioEndIndex]?.id || '';
   const audioRangeSize = audioEndIndex >= audioStartIndex
     ? audioEndIndex - audioStartIndex + 1
     : 0;
 
   const chooseAudioStart = (id: string) => {
     setAudioFrom(id);
-    const index = chapters.findIndex((c) => c.id === id);
+    const index = audioRangeItems.findIndex((item) => item.id === id);
     if (index > audioEndIndex) setAudioTo(id);
   };
 
   const chooseAudioEnd = (id: string) => {
     setAudioTo(id);
-    const index = chapters.findIndex((c) => c.id === id);
+    const index = audioRangeItems.findIndex((item) => item.id === id);
     if (index >= 0 && index < audioStartIndex) setAudioFrom(id);
   };
+
+  const audioScopeKey = `${bookId}:${episodeMode ? narratorAbookId : 'chapters'}`;
+  useEffect(() => {
+    if (!audioRangeItems.length) return;
+    setAudioFrom(audioRangeItems[0]?.id || '');
+    setAudioTo(audioRangeItems[Math.min(audioRangeItems.length, RANGE_OPTIONS) - 1]?.id || '');
+  }, [audioScopeKey, audioRangeItems.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (open) return;
@@ -269,9 +346,9 @@ export default function OfflineCachePanel({
     }
     const tone = audioTones.find((it) => it.key === downloadTone);
     if (!tone) return;
-    const queue = chapters.slice(audioStartIndex, audioEndIndex + 1);
+    const queue = audioRangeItems.slice(audioStartIndex, audioEndIndex + 1);
     if (!queue.length) {
-      toastInfo('请选择要下载的章节范围');
+      toastInfo(episodeMode ? '请选择要下载的分集范围' : '请选择要下载的章节范围');
       return;
     }
     startAudioJob({
@@ -282,20 +359,24 @@ export default function OfflineCachePanel({
       toneLabel: tone.title,
       toneKind: tone.kind,
       abookId: downloadTone.slice('abook:'.length) || audioEditionId,
-      chapters: queue.map((chapter) => ({
-        id: chapter.id,
-        title: chapter.title,
-        index: Math.max(0, chapters.findIndex((c) => c.id === chapter.id)),
+      scope: episodeMode ? 'episodes' : 'chapters',
+      chapters: queue.map((item) => ({
+        id: item.id,
+        title: item.title,
+        index: item.index,
       })),
-      chapterCount: chapters.length,
+      chapterCount: audioRangeItems.length,
     });
   };
 
   const clearAudio = async () => {
-    if (!api.canAudioCache || !downloadTone || !chapterIds.length) return;
-    const keepItemId = audioBookId === bookId && audioToneKey === downloadTone ? audioChapterId : '';
+    const ids = episodeMode ? audioRangeIds : chapterIds;
+    if (!api.canAudioCache || !downloadTone || !ids.length) return;
+    const keepItemId = audioBookId === bookId && audioToneKey === downloadTone
+      ? (episodeMode ? narrationItemId : audioChapterId)
+      : '';
     try {
-      const result = await api.audioCacheClear(bookId, chapterIds, downloadTone, keepItemId);
+      const result = await api.audioCacheClear(bookId, ids, audioStatsTone, keepItemId, episodeMode ? 'episodes' : 'chapters');
       toastOk(result.skipped.length
         ? `已清理 ${formatBytes(result.bytes)}；正在播放的章节已保留`
         : `已清理 ${formatBytes(result.bytes)} 听书音频`);
@@ -423,56 +504,56 @@ export default function OfflineCachePanel({
             />
           </label>
           <label className="cache-field">
-            <span>从</span>
+            <span>{episodeMode ? '起始集' : '从'}</span>
             <Select
               showSearch
               optionFilterProp="label"
               value={audioStartId || undefined}
               onChange={chooseAudioStart}
-              disabled={!chapters.length || audioBusy}
-              options={chapterOptions}
+              disabled={!audioRangeItems.length || audioBusy}
+              options={audioOptions}
               popupClassName="reader-select-popup"
               styles={{ popup: { root: popupStyle } }}
-              placeholder="选择起始章节"
+              placeholder={episodeMode ? '选择起始分集' : '选择起始章节'}
             />
           </label>
           <label className="cache-field">
-            <span>到</span>
+            <span>{episodeMode ? '结束集' : '到'}</span>
             <Select
               showSearch
               optionFilterProp="label"
               value={audioEndId || undefined}
               onChange={chooseAudioEnd}
-              disabled={!chapters.length || audioBusy}
-              options={chapterOptions}
+              disabled={!audioRangeItems.length || audioBusy}
+              options={audioOptions}
               popupClassName="reader-select-popup"
               styles={{ popup: { root: popupStyle } }}
-              placeholder="选择结束章节"
+              placeholder={episodeMode ? '选择结束分集' : '选择结束章节'}
             />
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '8px 0', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={chapters.length > 0 && audioStartIndex === 0}
+            checked={audioRangeItems.length > 0 && audioStartIndex === 0}
               onChange={(e) => chooseAudioStart(
                 e.target.checked
-                  ? chapters[0]?.id || ''
-                  : chapters[audioCurrentIndex]?.id || chapters[0]?.id || '',
+                  ? audioRangeItems[0]?.id || ''
+                  : audioRangeItems[audioCurrentIndex]?.id || audioRangeItems[0]?.id || '',
               )}
-              disabled={!chapters.length || audioBusy}
+              disabled={!audioRangeItems.length || audioBusy}
             />
-            从第一章开始（快捷切换起点）
+            {episodeMode ? '从第一集开始（快捷切换起点）' : '从第一章开始（快捷切换起点）'}
           </label>
 
           {!api.canAudioCache ? (
             <p className="cache-err">当前服务端不支持按书统计听书缓存</p>
           ) : audioStats ? (
             <div className="cache-stat">
-              已缓存 {audioStats.cached} / {chapters.length} 章 · {formatBytes(audioStats.bytes)}
+              已缓存 {audioStats.cached} / {audioRangeItems.length} {episodeMode ? '集' : '章'} · {formatBytes(audioStats.bytes)}
               {' · '}{downloadToneLabel}
             </div>
           ) : audioLoading ? (
-            <div className="cache-stat">正在核对本地音频文件…</div>
+            <div className="cache-stat">{episodeMode && !narrationEpisodes.length ? '正在读取主播分集…' : '正在核对本地音频文件…'}</div>
           ) : null}
 
           <div className="cache-actions">
@@ -491,13 +572,17 @@ export default function OfflineCachePanel({
               <button
                 className="btn-primary"
                 onClick={runAudioDownload}
-                disabled={!api.canAudioCache || !downloadTone || audioRangeSize === 0}
+                disabled={!api.canAudioCache || !downloadTone || !audioRangeItems.length || audioRangeSize === 0}
               >
-                <CloudDownloadOutlined /> 缓存听书音频
+                <CloudDownloadOutlined /> {episodeMode ? '缓存有声分集' : '缓存听书音频'}
               </button>
             )}
             {audioStats && audioStats.cached > 0 && !audioBusy && (
-              <button className="btn-secondary" onClick={clearAudio} title="只清这本书当前音色的音频">
+              <button
+                className="btn-secondary"
+                onClick={clearAudio}
+                title={episodeMode ? '清除这本有声书的全部分集音频' : '只清这本书当前音色的音频'}
+              >
                 <DeleteOutlined /> 清除音频
               </button>
             )}

@@ -1,3 +1,4 @@
+import { patchAppState, readAppState } from './appState';
 import type { Book, BookshelfItem } from '@/types';
 
 /** 本地听书记录：服务端历史不收听书进度，这里补一份最近收听与音频缓存清单。 */
@@ -10,6 +11,14 @@ export interface LocalAudioRecord {
   updatedAt: string;
   /** 后端按文件实际核对过的已缓存章节 */
   cachedChapterIds: string[];
+  abookId?: string;
+  toneKey?: string;
+  toneLabel?: string;
+  chapterCache?: Record<string, string[]>;
+  episodeCache?: Record<string, string[]>;
+  episodeId?: string;
+  episodeTitle?: string;
+  episodeIndex?: number;
 }
 
 /** 后端逐章 stat 后的音频缓存结果 */
@@ -41,13 +50,20 @@ interface RememberAudio {
   chapterIndex: number;
   chapters: number;
   book?: Book | null;
+  abookId?: string;
+  toneKey?: string;
+  toneLabel?: string;
+  episodeId?: string;
+  episodeTitle?: string;
+  episodeIndex?: number;
 }
 
 const KEY = 'fanqie.audio.local.v1';
+const STATE_KEY = 'audioHistory';
 const LIMIT = 40;
 const MAX_CACHED_CHAPTERS = 2000;
 
-const fallbackBook = (bookId: string, bookTitle: string, book?: Book | null): Book => ({
+const fallbackBook = (bookId: string, bookTitle: string, book?: Partial<Book> | null): Book => ({
   ...(book ?? {}),
   id: bookId,
   title: book?.title || bookTitle || bookId,
@@ -62,6 +78,8 @@ const fallbackBook = (bookId: string, bookTitle: string, book?: Book | null): Bo
 });
 
 export function readLocalAudioHistory(): LocalAudioRecord[] {
+  const saved = readAppState()[STATE_KEY];
+  if (Array.isArray(saved)) return normalizeAudioRecords(saved);
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
     if (!Array.isArray(raw)) return [];
@@ -73,7 +91,27 @@ export function readLocalAudioHistory(): LocalAudioRecord[] {
   }
 }
 
+export function audioRecordCacheIDs(record: LocalAudioRecord): string[] {
+  if (record.abookId) {
+    const episodes = record.episodeCache?.[record.abookId];
+    if (episodes?.length) return episodes;
+  }
+  if (record.toneKey && record.chapterCache?.[record.toneKey]?.length) {
+    return record.chapterCache[record.toneKey];
+  }
+  return record.cachedChapterIds || [];
+}
+
+function normalizeAudioRecords(value: unknown): LocalAudioRecord[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((it): it is LocalAudioRecord => !!it && typeof it === 'object' && !!it.book?.id)
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+    .slice(0, LIMIT);
+}
+
 function writeLocalAudioHistory(items: LocalAudioRecord[]) {
+  void patchAppState({ [STATE_KEY]: items.slice(0, LIMIT) });
   try {
     localStorage.setItem(KEY, JSON.stringify(items.slice(0, LIMIT)));
   } catch {
@@ -93,6 +131,14 @@ export function rememberAudioListen(input: RememberAudio) {
     chapters: Math.max(0, input.chapters),
     updatedAt: new Date().toISOString(),
     cachedChapterIds,
+    abookId: input.abookId ?? old?.abookId,
+    toneKey: input.toneKey ?? old?.toneKey,
+    toneLabel: input.toneLabel ?? old?.toneLabel,
+    chapterCache: old?.chapterCache,
+    episodeCache: old?.episodeCache,
+    episodeId: input.episodeId ?? old?.episodeId,
+    episodeTitle: input.episodeTitle ?? old?.episodeTitle,
+    episodeIndex: input.episodeIndex ?? old?.episodeIndex,
   };
   writeLocalAudioHistory([
     record,
@@ -108,41 +154,158 @@ export function rememberAudioDownload(input: {
   chapterTitle: string;
   chapterIndex: number;
   chapters: number;
+  scope?: 'chapters' | 'episodes';
+  abookId?: string;
+  toneKey?: string;
+  toneLabel?: string;
 }) {
   const all = readLocalAudioHistory();
   const old = all.find((it) => it.book.id === input.bookId);
-  const base: LocalAudioRecord = old ?? {
+  const episodeMode = input.scope === 'episodes';
+  const abookId = input.abookId || old?.abookId || '';
+  const staleEpisodeChapter = episodeMode && old
+    && (old.chapterId === input.chapterId || (old.episodeCache?.[abookId] || []).includes(old.chapterId));
+  const base: LocalAudioRecord = old ? {
+    ...old,
+    ...(staleEpisodeChapter ? { chapterId: '', chapterTitle: '', chapterIndex: 0 } : {}),
+  } : {
     book: fallbackBook(input.bookId, input.bookTitle),
-    chapterId: input.chapterId,
-    chapterTitle: input.chapterTitle,
-    chapterIndex: input.chapterIndex,
+    chapterId: episodeMode ? '' : input.chapterId,
+    chapterTitle: episodeMode ? '' : input.chapterTitle,
+    chapterIndex: episodeMode ? 0 : input.chapterIndex,
     chapters: input.chapters,
     updatedAt: new Date().toISOString(),
     cachedChapterIds: [],
   };
-  const cached = new Set(base.cachedChapterIds);
-  cached.add(input.chapterId);
+  const cached = new Set(episodeMode ? [] : base.cachedChapterIds);
+  if (!episodeMode) cached.add(input.chapterId);
+  const episodeCache = { ...(base.episodeCache || {}) };
+  const chapterCache = { ...(base.chapterCache || {}) };
+  if (episodeMode && abookId) {
+    episodeCache[abookId] = [...new Set([...(episodeCache[abookId] || []), input.chapterId])]
+      .slice(-MAX_CACHED_CHAPTERS);
+  } else if (input.toneKey) {
+    chapterCache[input.toneKey] = [...new Set([...(chapterCache[input.toneKey] || []), input.chapterId])]
+      .slice(-MAX_CACHED_CHAPTERS);
+  }
   const record: LocalAudioRecord = {
     ...base,
     book: { ...base.book, audio: true },
     chapters: Math.max(base.chapters, input.chapters),
-    cachedChapterIds: [...cached].slice(-MAX_CACHED_CHAPTERS),
+    cachedChapterIds: episodeMode ? base.cachedChapterIds : [...cached].slice(-MAX_CACHED_CHAPTERS),
+    abookId: abookId || undefined,
+    toneKey: input.toneKey || base.toneKey,
+    toneLabel: input.toneLabel || base.toneLabel,
+    chapterCache,
+    episodeCache,
+    ...(episodeMode ? {
+      episodeId: base.episodeId || input.chapterId,
+      episodeTitle: base.episodeTitle || input.chapterTitle,
+      episodeIndex: base.episodeIndex ?? input.chapterIndex,
+    } : {}),
   };
   writeLocalAudioHistory([record, ...all.filter((it) => it.book.id !== input.bookId)]);
 }
 
 /** 用后端真实文件统计覆盖旧记录，清缓存或换设备后不会继续误报。 */
-export function syncAudioDownloads(bookId: string, chapterIds: string[]) {
+export function syncAudioDownloads(bookId: string, chapterIds: string[], toneKey?: string) {
   const all = readLocalAudioHistory();
   const index = all.findIndex((it) => it.book.id === bookId);
   if (index < 0) return;
+  const ids = [...new Set(chapterIds)].slice(-MAX_CACHED_CHAPTERS);
+  const old = all[index];
   const record: LocalAudioRecord = {
-    ...all[index],
-    cachedChapterIds: [...new Set(chapterIds)].slice(-MAX_CACHED_CHAPTERS),
+    ...old,
+    cachedChapterIds: ids,
+    ...(toneKey ? {
+      chapterCache: { ...(old.chapterCache || {}), [toneKey]: ids },
+    } : {}),
   };
   const next = [...all];
   next[index] = record;
   writeLocalAudioHistory(next);
+}
+
+export function syncAudioCacheSet(input: {
+  bookId: string;
+  chapterIds: string[];
+  scope: 'chapters' | 'episodes';
+  cacheKey: string;
+  toneKey?: string;
+  toneLabel?: string;
+  book?: Partial<Book> | null;
+  bookTitle?: string;
+}) {
+  const all = readLocalAudioHistory();
+  const old = all.find((record) => record.book.id === input.bookId);
+  if (!old && input.chapterIds.length === 0) return;
+  const episodeMode = input.scope === 'episodes';
+  const staleEpisodeChapter = episodeMode && old
+    && (input.chapterIds.includes(old.chapterId)
+      || (old.episodeCache?.[input.cacheKey] || []).includes(old.chapterId));
+  const base: LocalAudioRecord = old ? {
+    ...old,
+    ...(staleEpisodeChapter ? { chapterId: '', chapterTitle: '', chapterIndex: 0 } : {}),
+  } : {
+    book: fallbackBook(input.bookId, input.book?.title || input.bookTitle || input.bookId, input.book),
+    chapterId: '',
+    chapterTitle: '',
+    chapterIndex: 0,
+    chapters: 0,
+    updatedAt: new Date().toISOString(),
+    cachedChapterIds: [],
+  };
+  const ids = [...new Set(input.chapterIds)].slice(-MAX_CACHED_CHAPTERS);
+  const book: Book = { ...base.book, id: input.bookId, audio: true };
+  for (const [key, value] of Object.entries(input.book || {})) {
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value === 'number' && value <= 0) continue;
+    if (typeof value === 'boolean' && !value) continue;
+    (book as unknown as Record<string, unknown>)[key] = value;
+  }
+  if (input.bookTitle?.trim()) book.title = input.bookTitle.trim();
+  book.id = input.bookId;
+  book.audio = true;
+  const record: LocalAudioRecord = {
+    ...base,
+    book,
+    toneKey: input.toneKey || base.toneKey,
+    toneLabel: input.toneLabel || base.toneLabel,
+    abookId: input.scope === 'episodes' ? input.cacheKey : base.abookId,
+    ...(episodeMode
+      ? { episodeCache: { ...(base.episodeCache || {}), [input.cacheKey]: ids } }
+      : { chapterCache: { ...(base.chapterCache || {}), [input.cacheKey]: ids } }),
+  };
+  if (episodeMode && input.cacheKey === record.abookId) {
+    record.cachedChapterIds = ids;
+  }
+  if (episodeMode && !record.episodeId && ids.length) {
+    record.episodeId = ids[0];
+  }
+  writeLocalAudioHistory([record, ...all.filter((it) => it.book.id !== input.bookId)]);
+}
+
+/** 只清除离线清单，不删除听书历史与上次收听位置。 */
+export function forgetAudioDownloads(bookIds: string[]) {
+  const ids = new Set(bookIds);
+  if (!ids.size) return;
+  const all = readLocalAudioHistory();
+  let changed = false;
+  const next = all.map((record) => {
+    if (!ids.has(record.book.id)) return record;
+    const hasCache = record.cachedChapterIds.length > 0
+      || Object.values(record.chapterCache || {}).some((items) => items.length > 0)
+      || Object.values(record.episodeCache || {}).some((items) => items.length > 0);
+    if (!hasCache) return record;
+    changed = true;
+    return {
+      ...record,
+      cachedChapterIds: [],
+      chapterCache: {},
+      episodeCache: {},
+    };
+  });
+  if (changed) writeLocalAudioHistory(next);
 }
 
 export function mergeLocalAudioHistory(

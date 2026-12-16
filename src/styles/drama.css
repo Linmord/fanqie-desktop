@@ -330,12 +330,26 @@
     transform 0.18s ease;
 }
 
-.drama-player:hover .drama-controls,
 .drama-controls.show,
-.drama-controls:focus-within {
+.drama-player:has(.drama-ctrl:focus-visible) .drama-controls {
   opacity: 1;
   pointer-events: auto;
   transform: none;
+}
+
+.drama-shortcut-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.68);
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
 }
 
 .drama-controls-progress {
@@ -813,14 +827,6 @@
 .drama-ep:disabled {
   opacity: 0.38;
   cursor: not-allowed;
-}
-
-@media (hover: none) {
-  .drama-controls {
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-  }
 }
 
 @media (max-width: 1100px) {
