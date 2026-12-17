@@ -302,7 +302,11 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
     setError('');
     try {
       const page = await loadReplies(comment, cursor);
-      setReplies((prev) => [...prev, ...page.replies]);
+      setReplies((prev) => {
+        const seen = new Set(prev.map((reply) => reply.id));
+        const fresh = page.replies.filter((reply) => !seen.has(reply.id));
+        return fresh.length ? [...prev, ...fresh] : prev;
+      });
       setCursor(page.cursor);
       setHasMore(page.hasMore && page.replies.length > 0);
     } catch (err) {
@@ -310,6 +314,14 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
     } finally {
       setLoading(false);
     }
+  };
+
+  const openReplies = () => {
+    if (replies.length > 0) {
+      setOpen(true);
+      return;
+    }
+    void load();
   };
 
   const visibleReplies = replies.filter((reply) => !deletedIds.has(reply.id));
@@ -330,7 +342,7 @@ function Replies({ comment, mine }: { comment: ParaComment; mine: ParaComment[] 
         </div>
       )}
       {!open && comment.replyCount > 0 && (
-        <button className="cmt-link" onClick={load}>查看 {comment.replyCount} 条回复</button>
+        <button className="cmt-link" onClick={openReplies}>查看 {comment.replyCount} 条回复</button>
       )}
       {open && loading && !shown.length && <Spin size="small" />}
     </>

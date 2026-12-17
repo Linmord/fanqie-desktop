@@ -15,6 +15,7 @@ import { audioJobKey, useAudioDownloads } from '@/stores/audioDownloads';
 import { useFonts } from '@/stores/fonts';
 import { useReader } from '@/stores/reader';
 import { syncAudioCacheSet } from '@/services/audioLocal';
+import { canTurnReaderPage, turnReaderPage } from '@/services/readerPageTurn';
 import * as api from '@/services/api';
 
 const clock = (seconds: number) => {
@@ -148,10 +149,14 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
         if (paragraph) audio.seekNarrationPara(paragraph.index);
         return;
       }
+      const dir = event.key === 'ArrowRight' ? 1 : -1;
+      if (turnReaderPage(audio.bookId, dir)) {
+        event.preventDefault();
+        return;
+      }
       if (!Number.isFinite(audio.time.total) || audio.time.total <= 0) return;
       event.preventDefault();
-      const direction = event.key === 'ArrowRight' ? 1 : -1;
-      audio.seek(Math.min(audio.time.total, Math.max(0, audio.time.cur + direction * 10)));
+      audio.seek(Math.min(audio.time.total, Math.max(0, audio.time.cur + dir * 10)));
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
@@ -292,7 +297,13 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                     })}
                   </div>
                 )}
-                {!!script.length && <div className="narration-script-hint">点击任意段落跳转；上下切段，左右快退/快进 10 秒</div>}
+                {!!script.length && (
+                  <div className="narration-script-hint">
+                    {canTurnReaderPage(bookId)
+                      ? '点击任意段落跳转；上下切段，左右翻页'
+                      : '点击任意段落跳转；上下切段，左右快退/快进 10 秒'}
+                  </div>
+                )}
               </div>
             ),
           },

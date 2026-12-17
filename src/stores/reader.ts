@@ -48,7 +48,7 @@ function fetchChapter(id: string, force = false): Promise<ChapterData> {
     return hit;
   }
   if (hit) cache.delete(id);
-  const p = api.chapterContent(id).then((r) => {
+  const p = api.chapterContent(id, force).then((r) => {
     // 漫画章只有图片没有正文，不能按正文判空
     const images = r.images || [];
     if (!r.content && images.length === 0) throw new Error('未能获取正文，可能需要登录或网络异常');
@@ -87,7 +87,7 @@ interface ReaderState {
   openAt: (chapter: Chapter) => void;
   appendNext: () => void;
   prependPrev: () => void;
-  retry: (chapterId: string) => void;
+  retry: (chapterId: string) => Promise<void>;
   setCurrent: (chapterId: string) => void;
   addCommentCount: (chapterId: string, paraIndex: number) => void;
   reset: () => void;
@@ -183,19 +183,24 @@ export const useReader = create<ReaderState>((set, get) => {
      */
     retry: (chapterId) => {
       const seg = get().segments.find((g) => g.chapter.id === chapterId);
-      if (!seg) return;
+      if (!seg) return Promise.resolve();
       // ready 但正文明显偏少 = 疑似服务端/网络截断的半章，同样允许重拉
       const empty = !seg.content && (seg.images?.length || 0) === 0;
       const short = seg.status === 'ready' && !empty && isShortContent(seg.content);
-      if (seg.status !== 'error' && !(seg.status === 'ready' && (empty || short))) return;
-      patchSeg(chapterId, { status: 'loading', error: undefined });
-      fetchChapter(chapterId, true).then(
+      const comicImages = seg.status === 'ready' && !seg.content && (seg.images?.length || 0) > 0;
+      if (seg.status !== 'error' && !(seg.status === 'ready' && (empty || short || comicImages))) {
+        return Promise.resolve();
+      }
+      // 单张漫画重试时保留旧图继续显示，避免整条连读突然缩掉一话。
+      if (!comicImages) patchSeg(chapterId, { status: 'loading', error: undefined });
+      return fetchChapter(chapterId, true).then(
         (d) => {
           // 重拉后仍然偏少，保留 ready 但标记为疑似截断，供 UI 提示可再重试
           patchSeg(chapterId, { status: 'ready', ...d });
         },
         (err: Error) => {
-          patchSeg(chapterId, { status: 'error', error: humanizeError(err, '本章加载失败') });
+          if (comicImages) patchSeg(chapterId, { status: 'ready', error: humanizeError(err, '图片刷新失败') });
+          else patchSeg(chapterId, { status: 'error', error: humanizeError(err, '本章加载失败') });
         },
       );
     },
@@ -233,6 +238,7 @@ export const useReader = create<ReaderState>((set, get) => {
         ...patch,
         ...(patch.readerZoom !== undefined ? { readerZoom: clampReaderZoom(patch.readerZoom) } : {}),
         ...(patch.comicZoom !== undefined ? { comicZoom: clampReaderZoom(patch.comicZoom) } : {}),
+        ...(patch.followAudio !== undefined ? { followAudioAuto: patch.followAudio } : {}),
       };
       set({ settings });
       await api.saveSettings(settings);

@@ -17,7 +17,7 @@ const noopSettings = () => Promise.resolve({
   readerZoom: 1,
   comicZoom: 1,
   followAudio: true,
-  followAudioAuto: false,
+  followAudioAuto: true,
   comicMode: 'vertical' as const,
   comicWidth: 0,
   autoReadMs: 3000,
@@ -49,6 +49,7 @@ const fallback: NativeAPI = {
   narrationCatalog: noopArr,
   narrationScript: () => Promise.reject(new Error('请在桌面客户端中查看主播稿')),
   narrationCues: noopArr,
+  narrationEpisodeLocation: () => Promise.resolve({ marks: [] }),
   cacheNarrationText: () => Promise.resolve({ abookId: '', itemId: '', script: false, cues: false }),
   preheatNarrationNext: () => Promise.resolve({ queued: 0, itemIds: [] }),
   categories: () => Promise.resolve([]),
@@ -136,6 +137,10 @@ export const narrationScript = (abookId: string, itemId: string) =>
   api.narrationScript ? api.narrationScript(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播口播稿'));
 export const narrationCues = (abookId: string, itemId: string) =>
   api.narrationCues ? api.narrationCues(abookId, itemId) : Promise.reject(new Error('当前客户端不支持主播字幕'));
+export const narrationEpisodeLocation = (abookId: string, itemId: string) =>
+  api.narrationEpisodeLocation
+    ? api.narrationEpisodeLocation(abookId, itemId)
+    : Promise.reject(new Error('当前客户端不支持主播章节映射'));
 export const cacheNarrationText = (abookId: string, itemId: string): Promise<NarrationTextCacheState> =>
   api.cacheNarrationText
     ? api.cacheNarrationText(abookId, itemId)

@@ -266,7 +266,11 @@ export default function MiniPlayer() {
         <span className="mini-grip" title="拖动播放器" onPointerDown={onGripPointerDown}>
           <HolderOutlined />
         </span>
-        <button className="mini-main" title="回到正文" onClick={() => nav(`/reader/${bookId}/${chapterId}`)}>
+        <button
+          className="mini-main"
+          title="回到正文"
+          onClick={() => nav(`/reader/${bookId}/${chapterId}?listen=1`)}
+        >
           <span className="mini-title">{bookTitle || '番茄小说'}</span>
           <span className="mini-chapter">{error || chapterTitle}</span>
           <span className="mini-time">{error ? '' : `${clock(time.cur)} / ${clock(time.total)}`}</span>
