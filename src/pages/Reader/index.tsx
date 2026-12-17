@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
+import { registerReaderPageTurn } from '@/services/readerPageTurn';
 import CommentDrawer from '@/components/CommentDrawer';
 import InlineLoading from '@/components/InlineLoading';
 import ProgressBar from '@/components/ProgressBar';
@@ -689,6 +690,11 @@ export default function Reader() {
   const followJumpRef = useRef(false);
   const followJumpTimer = useRef(0);
   const forceRevealRef = useRef(false);
+  const suppressListenRevealUntilRef = useRef(0);
+  const pagedAudioTurnRef = useRef<{ timer: number } | null>(null);
+  const scrollAudioTurnRef = useRef<{ beforeTop: number; timer: number } | null>(null);
+  const manualAudioPageTurnRef = useRef(false);
+  const pageTurnBridgeRef = useRef<(dir: 1 | -1) => boolean>(() => false);
   const [wakeTick, setWakeTick] = useState(0);
 
   // 「自动」跟随：用户一操作就暂停跟随，停手 5s 或鼠标离开后再回到听书位置
@@ -794,8 +800,28 @@ export default function Reader() {
     }
   };
 
+  /** 翻页后把听书进度落到新页首段，并立刻把高亮挂到对应段落 */
+  const syncAudioToReaderPara = useCallback((chapterId: string, rawPara: number) => {
+    const audio = useAudio.getState();
+    if (!audio.open || audio.bookId !== bookId) return;
+    const seg = useReader.getState().segments.find((g) => g.chapter.id === chapterId);
+    const paraIdx = Math.max(0, seg?.paraIdx?.[rawPara] ?? 0);
+    suppressListenRevealUntilRef.current = performance.now() + 900;
+    audio.seekPara(chapterId, paraIdx);
+    const root = containerRef.current;
+    const scope = root?.querySelector<HTMLElement>(`[data-seg="${CSS.escape(chapterId)}"]`);
+    if (!scope) return;
+    let el = scope.querySelector<HTMLElement>(`.reader-para[data-para="${rawPara}"]`);
+    if (!el && rawPara === 0) el = scope.querySelector<HTMLElement>('.reader-para');
+    if (!el) return;
+    root?.querySelectorAll('.reader-listening').forEach((node) => node.classList.remove('reader-listening'));
+    el.classList.add('reader-listening');
+    hlElRef.current = el;
+    hlKeyRef.current = `${chapterId}:${paraIdx}`;
+  }, [bookId]);
+
   const listenElVisible = () => {
-    if (!listening || !settings.followAudio || autoHoldRef.current) return false;
+    if (!listening || !settings.followAudio || autoHoldRef.current || manualAudioPageTurnRef.current) return false;
     const el = hlElRef.current;
     const body = bodyRef.current;
     if (!el?.isConnected || !body) return false;
@@ -814,6 +840,7 @@ export default function Reader() {
       clearListenHighlight();
       return;
     }
+    if (manualAudioPageTurnRef.current) return;
     const seg = segments.find((g) => g.chapter.id === audioChapterId);
     const chapter = chapters.find((c) => c.id === audioChapterId);
     const force = forceRevealRef.current;
@@ -859,7 +886,10 @@ export default function Reader() {
     }
     forceRevealRef.current = false;
     // 鼠标操作/浮层打开时只暂停自动翻页和滚动，高亮本身始终跟随朗读段
-    if (settings.followAudio && !autoPaused && (changed || force)) revealListenEl(el, force);
+    if (
+      settings.followAudio && !autoPaused && (changed || force)
+      && performance.now() >= suppressListenRevealUntilRef.current
+    ) revealListenEl(el, force);
   }, [
     listening, audioChapterId, audioPara, manualAudioPara, settings.followAudio, segments, chapters,
     currentId, paged, isComic, jump, setCurrent, wakeTick, autoPaused,
@@ -1039,11 +1069,14 @@ export default function Reader() {
   useEffect(() => () => {
     if (saveTimer.current) savePosRef.current();
     window.clearTimeout(followJumpTimer.current);
+    if (pagedAudioTurnRef.current) window.clearTimeout(pagedAudioTurnRef.current.timer);
+    if (scrollAudioTurnRef.current) window.clearTimeout(scrollAudioTurnRef.current.timer);
+    manualAudioPageTurnRef.current = false;
     useReader.getState().reset();
   }, []);
 
   /** 找视口顶部的那一段（二分，段落按文档顺序排列） */
-  const topAnchor = () => {
+  const topAnchor = useCallback(() => {
     const body = bodyRef.current;
     if (!body) return null;
     const list = body.querySelectorAll<HTMLElement>('.reader-anchor');
@@ -1057,7 +1090,49 @@ export default function Reader() {
       else hi = mid;
     }
     return list[lo];
-  };
+  }, []);
+
+  const armPagedAudioTurn = useCallback(() => {
+    if (pagedAudioTurnRef.current) window.clearTimeout(pagedAudioTurnRef.current.timer);
+    const pending = { timer: 0 };
+    pending.timer = window.setTimeout(() => {
+      if (pagedAudioTurnRef.current === pending) pagedAudioTurnRef.current = null;
+    }, 800);
+    pagedAudioTurnRef.current = pending;
+  }, []);
+
+  const consumePagedAudioTurn = useCallback(() => {
+    const pending = pagedAudioTurnRef.current;
+    if (!pending) return false;
+    window.clearTimeout(pending.timer);
+    pagedAudioTurnRef.current = null;
+    return true;
+  }, []);
+
+  const finishScrollAudioTurn = useCallback(() => {
+    const pending = scrollAudioTurnRef.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    scrollAudioTurnRef.current = null;
+    manualAudioPageTurnRef.current = false;
+    const body = bodyRef.current;
+    if (!body || Math.abs(body.scrollTop - pending.beforeTop) <= 2) return;
+    const anchor = topAnchor();
+    const chapterId = anchor?.dataset.ch;
+    if (!anchor || !chapterId) return;
+    syncAudioToReaderPara(chapterId, Number(anchor.dataset.para) || 0);
+  }, [syncAudioToReaderPara, topAnchor]);
+
+  const beginScrollAudioTurn = useCallback(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    if (scrollAudioTurnRef.current) window.clearTimeout(scrollAudioTurnRef.current.timer);
+    manualAudioPageTurnRef.current = true;
+    scrollAudioTurnRef.current = {
+      beforeTop: body.scrollTop,
+      timer: window.setTimeout(finishScrollAudioTurn, 900),
+    };
+  }, [finishScrollAudioTurn]);
 
   /** 记下锚点、当前章、章内进度 */
   const track = () => {
@@ -1137,6 +1212,11 @@ export default function Reader() {
     if (Math.abs(delta) > 2) setChromeVisible(false);
     track();
     grow();
+    if (scrollAudioTurnRef.current) {
+      const pending = scrollAudioTurnRef.current;
+      window.clearTimeout(pending.timer);
+      pending.timer = window.setTimeout(finishScrollAudioTurn, 160);
+    }
 
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => savePosRef.current(), 600);
@@ -1155,7 +1235,8 @@ export default function Reader() {
       jump(target);
       pendingRef.current = goal;
     }
-    syncAudioChapter(target.id);
+    if (consumePagedAudioTurn()) syncAudioToReaderPara(target.id, 0);
+    else syncAudioChapter(target.id);
   };
 
   /** 漫画读到哪一话第几页也记下来：刷新、重开都要落回这一页 */
@@ -1168,11 +1249,12 @@ export default function Reader() {
 
   /** 翻页模式下记下当前页开头的段落，翻停后再写盘 */
   const onPagedPosition = useCallback((ch: string, para: number) => {
+    if (consumePagedAudioTurn()) syncAudioToReaderPara(ch, para);
     posRef.current = { ch, para };
     setPosKey(`${ch}:${para}`);
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => savePosRef.current(), 600);
-  }, []);
+  }, [consumePagedAudioTurn, syncAudioToReaderPara]);
 
   /** 跳到前后章的章首：已经在流里就直接滚过去，否则重置章节流 */
   const goChapter = (delta: number) => {
@@ -1248,6 +1330,22 @@ export default function Reader() {
     const overlap = effFontSize * settings.lineHeight * 2;
     body.scrollBy({ top: dir * (body.clientHeight - overlap), behavior: 'smooth' });
   };
+
+  const turnListeningPage = (dir: 1 | -1): boolean => {
+    const audio = useAudio.getState();
+    if (!audio.open || audio.bookId !== bookId || isComic) return false;
+    if (paged) armPagedAudioTurn();
+    else beginScrollAudioTurn();
+    stepReaderPage(dir);
+    return true;
+  };
+
+  pageTurnBridgeRef.current = turnListeningPage;
+
+  useEffect(() => {
+    if (!bookId || isComic) return;
+    return registerReaderPageTurn(bookId, (dir) => pageTurnBridgeRef.current(dir));
+  }, [bookId, isComic]);
 
   /** 听书时上下键：切到上一段/下一段，并让高亮立刻跟上 */
   const stepAudioPara = (dir: 1 | -1) => {
@@ -1353,20 +1451,17 @@ export default function Reader() {
         setTocOpen(true);
         return;
       }
-      // 听书时：上下切上一段/下一段；真人讲书左右再负责快退/快进 10 秒
+      // 听书时：上下切上一段/下一段；左右翻页，并让听书进度跟到新页首段
       const audioNow = useAudio.getState();
-      if (audioNow.open && audioNow.bookId === bookId) {
+      if (!isComic && audioNow.open && audioNow.bookId === bookId) {
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
           stepAudioPara(e.key === 'ArrowDown' ? 1 : -1);
           return;
         }
-        if (audioNow.toneKey.startsWith('abook:') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
-          const total = audioNow.time.total;
-          if (Number.isFinite(total) && total > 0) {
-            audioNow.seek(Math.min(total, Math.max(0, audioNow.time.cur + (e.key === 'ArrowRight' ? 10 : -10))));
-          }
+          turnListeningPage(e.key === 'ArrowRight' ? 1 : -1);
           return;
         }
       }
