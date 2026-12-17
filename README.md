@@ -2,8 +2,20 @@
 
 Go + React + TypeScript + Webview_go
 
+
+> ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
+
+## 前端展示
 <p align="center">
-  <img src="./docs/screenshots/home.jpg" width="880" height="500" alt="发现页：实时榜单，左侧栏带打开的标签、下载任务与最近在看">
+  <img src="./docs/screenshots/home.png" width="880" height="500" alt="发现页：实时榜单，左侧栏带打开的标签、下载任务与最近在看">
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/audio-book.png" width="880" height="500" alt="听书：正文高亮与真人主播播放条">
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/audio-man.png" width="880" height="500" alt="真人主播：口播稿与字幕时间轴">
 </p>
 
 <p align="center">
@@ -16,13 +28,10 @@ Go + React + TypeScript + Webview_go
       <img src="./docs/screenshots/comic-portrait.jpg" width="200" height="400" alt="漫画竖屏：单页大图，适合条漫与竖版分镜">
     </td>
     <td align="right" valign="top">
-      <img src="./docs/screenshots/drama.jpg" width="700" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
+      <img src="./docs/screenshots/drama.png" width="700" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
     </td>
-
-  </tr>
+    </tr>
 </table>
-
-> ⚠️ 仅供学习与技术研究，严禁商用。见[免责声明](./DISCLAIMER.md)。
 
 ## 功能
 
