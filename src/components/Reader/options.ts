@@ -131,7 +131,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   readerZoom: READER_ZOOM.fallback,
   comicZoom: READER_ZOOM.fallback,
   followAudio: true,
-  followAudioAuto: false,
+  followAudioAuto: true,
   comicMode: 'vertical',
   comicWidth: 0,
   autoReadMs: AUTO_READ.fallback,
@@ -158,6 +158,7 @@ const pick = <T,>(list: { value: T }[], v: unknown, fallback: T): T =>
 export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unknown>> | null | undefined): ReaderSettings {
   const d = DEFAULT_SETTINGS;
   const size = Number(raw?.fontSize);
+  const followAudio = typeof raw?.followAudio === 'boolean' ? raw.followAudio : d.followAudio;
   return {
     fontSize: Number.isFinite(size) ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(size))) : d.fontSize,
     lineHeight: pick(LINE_HEIGHTS, raw?.lineHeight, d.lineHeight),
@@ -172,8 +173,8 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     indent: typeof raw?.indent === 'boolean' ? raw.indent : d.indent,
     readerZoom: clampZoom(raw?.readerZoom, d.readerZoom),
     comicZoom: clampZoom(raw?.comicZoom, d.comicZoom),
-    followAudio: typeof raw?.followAudio === 'boolean' ? raw.followAudio : d.followAudio,
-    followAudioAuto: typeof raw?.followAudioAuto === 'boolean' ? raw.followAudioAuto : d.followAudioAuto,
+    followAudio,
+    followAudioAuto: followAudio,
     comicMode: pick(COMIC_MODES, raw?.comicMode, d.comicMode),
     comicWidth: pick(COMIC_WIDTHS, raw?.comicWidth, d.comicWidth),
     autoReadMs: clampNum(raw?.autoReadMs, AUTO_READ.min, AUTO_READ.max, d.autoReadMs),

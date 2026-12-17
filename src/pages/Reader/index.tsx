@@ -74,6 +74,13 @@ function opacityIsZero(value: string) {
   return Number.isFinite(parsed) && parsed <= 0.01;
 }
 
+const AUDIO_CONTROL_SURFACE = '.audio-bar, .narration-stage, .mini-dock';
+
+function isAudioControlTarget(target: EventTarget | null) {
+  const el = target as Element | null;
+  return !!el?.closest?.(AUDIO_CONTROL_SURFACE);
+}
+
 export default function Reader() {
   const { bookId, chapterId } = useParams<{ bookId: string; chapterId: string }>();
   const nav = useNavigate();
@@ -691,9 +698,14 @@ export default function Reader() {
   const followJumpTimer = useRef(0);
   const forceRevealRef = useRef(false);
   const suppressListenRevealUntilRef = useRef(0);
+  const revealListenFrameRef = useRef(0);
   const pagedAudioTurnRef = useRef<{ timer: number } | null>(null);
   const scrollAudioTurnRef = useRef<{ beforeTop: number; timer: number } | null>(null);
   const manualAudioPageTurnRef = useRef(false);
+  const returnAudioRef = useRef(false);
+  const returnAudioHandledRef = useRef(false);
+  if (searchParams.get('listen') !== '1') returnAudioHandledRef.current = false;
+  else if (!returnAudioHandledRef.current) returnAudioRef.current = true;
   const pageTurnBridgeRef = useRef<(dir: 1 | -1) => boolean>(() => false);
   const [wakeTick, setWakeTick] = useState(0);
 
@@ -701,6 +713,9 @@ export default function Reader() {
   const [autoHold, setAutoHold] = useState(false);
   const autoHoldRef = useRef(false);
   const autoTimerRef = useRef(0);
+  const autoCountdownTimerRef = useRef(0);
+  const autoResumeAtRef = useRef(0);
+  const [autoCountdown, setAutoCountdown] = useState(0);
 
   const setAutoHoldBoth = useCallback((v: boolean) => {
     if (autoHoldRef.current === v) return;
@@ -708,33 +723,54 @@ export default function Reader() {
     setAutoHold(v);
   }, []);
 
+  const clearAutoCountdown = useCallback(() => {
+    window.clearInterval(autoCountdownTimerRef.current);
+    autoCountdownTimerRef.current = 0;
+    autoResumeAtRef.current = 0;
+    setAutoCountdown(0);
+  }, []);
+
   const releaseAutoHold = useCallback(() => {
     window.clearTimeout(autoTimerRef.current);
+    clearAutoCountdown();
     if (!autoHoldRef.current) return;
     setAutoHoldBoth(false);
     forceRevealRef.current = true;
     setWakeTick((v) => v + 1);
-  }, [setAutoHoldBoth]);
+  }, [clearAutoCountdown, setAutoHoldBoth]);
 
   const markUserBusy = useCallback(() => {
     if (!settings.followAudio || !settings.followAudioAuto) return;
     setAutoHoldBoth(true);
+    const resumeAt = Date.now() + 5000;
+    autoResumeAtRef.current = resumeAt;
+    setAutoCountdown(5);
+    window.clearInterval(autoCountdownTimerRef.current);
+    autoCountdownTimerRef.current = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((autoResumeAtRef.current - Date.now()) / 1000));
+      setAutoCountdown((prev) => (prev === left ? prev : left));
+    }, 250);
     window.clearTimeout(autoTimerRef.current);
     autoTimerRef.current = window.setTimeout(() => {
       setAutoHoldBoth(false);
+      clearAutoCountdown();
       forceRevealRef.current = true;
       setWakeTick((v) => v + 1);
     }, 5000);
-  }, [settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
+  }, [clearAutoCountdown, settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
 
   useEffect(() => {
     if (!settings.followAudio || !settings.followAudioAuto) {
       window.clearTimeout(autoTimerRef.current);
+      clearAutoCountdown();
       setAutoHoldBoth(false);
     }
-  }, [settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
+  }, [clearAutoCountdown, settings.followAudio, settings.followAudioAuto, setAutoHoldBoth]);
 
-  useEffect(() => () => window.clearTimeout(autoTimerRef.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(autoTimerRef.current);
+    window.clearInterval(autoCountdownTimerRef.current);
+  }, []);
 
   const wakePointer = useCallback(() => {
     window.clearTimeout(pointerIdleTimerRef.current);
@@ -798,6 +834,20 @@ export default function Reader() {
       const top = r.top - view.top - body.clientHeight * 0.3;
       body.scrollBy({ top, behavior: 'smooth' });
     }
+  };
+
+  /**
+   * 章节刚加载完时，PagedView 会在同一个 layout 提交里先初始化到第 1 页。
+   * 高亮翻页必须等它完成这次排版后再执行，否则会被 setPage(0) 覆盖，
+   * 看起来像“要到下一段才肯翻页”。
+   */
+  const scheduleListenReveal = (el: HTMLElement, instant = false) => {
+    window.cancelAnimationFrame(revealListenFrameRef.current);
+    revealListenFrameRef.current = window.requestAnimationFrame(() => {
+      revealListenFrameRef.current = 0;
+      if (!el.isConnected || manualAudioPageTurnRef.current) return;
+      revealListenEl(el, instant);
+    });
   };
 
   /** 翻页后把听书进度落到新页首段，并立刻把高亮挂到对应段落 */
@@ -889,13 +939,49 @@ export default function Reader() {
     if (
       settings.followAudio && !autoPaused && (changed || force)
       && performance.now() >= suppressListenRevealUntilRef.current
-    ) revealListenEl(el, force);
+    ) scheduleListenReveal(el, force);
   }, [
     listening, audioChapterId, audioPara, manualAudioPara, settings.followAudio, segments, chapters,
     currentId, paged, isComic, jump, setCurrent, wakeTick, autoPaused,
   ]);
 
+  // 从迷你播放器点回正文：不是恢复上次阅读位置，而是明确回到正在朗读的那一段。
+  // 这一步刻意不受「跟随 / 自动暂停」影响；用户都点“回到正文”了，就该立刻翻到高亮页。
+  useEffect(() => {
+    if (!returnAudioRef.current || !listening || !audioChapterId || isComic) return;
+    const seg = segments.find((g) => g.chapter.id === audioChapterId);
+    if (!seg || seg.status !== 'ready' || currentId !== audioChapterId) return;
+    const trackedPara = manualAudioPara >= 0 ? manualAudioPara : audioPara;
+    const raw = trackedPara === TITLE_PARA ? -1 : seg.paraIdx.indexOf(trackedPara);
+    const scope = containerRef.current?.querySelector<HTMLElement>(
+      `[data-seg="${CSS.escape(audioChapterId)}"]`,
+    );
+    const el = trackedPara === TITLE_PARA
+      ? scope?.querySelector<HTMLElement>('.reader-chapter-title') || null
+      : raw >= 0
+        ? scope?.querySelector<HTMLElement>(`.reader-para[data-para="${raw}"]`) || null
+        : null;
+    if (!el) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      revealListenEl(el, true);
+      returnAudioRef.current = false;
+      returnAudioHandledRef.current = true;
+      if (chapterId === currentId) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('listen');
+        setSearchParams(next, { replace: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    listening, audioChapterId, audioPara, manualAudioPara, currentId, segments, isComic,
+    paged, chapterId, searchParams, setSearchParams,
+  ]);
+
   // 最小化再打开 / 从别的窗口切回来：强制把当前高亮段露出来一次
+  useEffect(() => () => window.cancelAnimationFrame(revealListenFrameRef.current), []);
+
   useEffect(() => {
     if (!listening || !settings.followAudio) return;
     let resizeTimer = 0;
@@ -1198,7 +1284,7 @@ export default function Reader() {
     grow();
     // 版面重排（补章、改字号、缩放）后，锚点恢复可能把听书高亮顶出视野；跟随时再钉回去。
     if (listening && settings.followAudio && hlElRef.current?.isConnected) {
-      revealListenEl(hlElRef.current, true);
+      scheduleListenReveal(hlElRef.current, true);
     }
   }, [segments, effFontSize, settings.lineHeight, settings.pageWidth, settings.fontFamily, fontsReady, settings.paraSpacing, settings.indent, listening, settings.followAudio]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1852,6 +1938,10 @@ export default function Reader() {
       : paged
         ? `第 ${pageInfo.page + 1} / ${pageInfo.count} 页`
         : `${Math.round(progress * 100)}%`;
+  const showAutoFollowHud = listening && !isComic;
+  const autoFollowStatus = autoHold && autoCountdown > 0
+    ? `自动跟随：${autoCountdown}秒后`
+    : '自动跟随：停止';
 
   return (
     <ConfigProvider theme={readerAntd} getPopupContainer={() => containerRef.current || document.body}>
@@ -1866,20 +1956,36 @@ export default function Reader() {
         }}
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse') wakePointer();
+          if (isAudioControlTarget(e.target)) {
+            // 听书条、主播分集面板里的上一集/下一集/选集都是明确的音频指令，
+            // 不能当成“用户在翻正文”而触发自动暂停，否则要等 5 秒才跟过去。
+            suppressListenRevealUntilRef.current = 0;
+            manualAudioPageTurnRef.current = false;
+            if (scrollAudioTurnRef.current) {
+              window.clearTimeout(scrollAudioTurnRef.current.timer);
+              scrollAudioTurnRef.current = null;
+            }
+            if (pagedAudioTurnRef.current) {
+              window.clearTimeout(pagedAudioTurnRef.current.timer);
+              pagedAudioTurnRef.current = null;
+            }
+            releaseAutoHold();
+            return;
+          }
           markUserBusy();
         }}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') wakePointer();
         }}
         onPointerMove={(e) => {
-          markUserBusy();
+          if (!isAudioControlTarget(e.target)) markUserBusy();
           if (e.pointerType !== 'mouse') return;
           wakePointer();
           const side = detectSideAt(e.clientX, e.clientY);
           setSideHot((prev) => (prev === side ? prev : side));
         }}
-        onWheel={() => {
-          markUserBusy();
+        onWheel={(e) => {
+          if (!isAudioControlTarget(e.target)) markUserBusy();
           setSideHot((prev) => (prev === null ? prev : null));
         }}
         onMouseLeave={() => {
@@ -2070,7 +2176,7 @@ export default function Reader() {
             }}
             bodyRef={comicBodyRef}
             advanceRef={comicAdvanceRef}
-            onRetry={() => retry(currentId)}
+            onRetry={(columnId) => retry(columnId)}
             preload={settings.comicPreload}
           />
         ) : paged && segments.length > 0 ? (
@@ -2141,14 +2247,22 @@ export default function Reader() {
         </div>
         )}
 
-        {curIdx >= 0 && curReady && (
-          <div className="reader-progress">
-            第 {curIdx + 1}/{chapters.length} 章 · 本章 {isComic
-              ? `${(comicCurPage?.page ?? 0) + 1}/${comicCurPage?.total ?? 0} 页`
-              : paged
-                ? `${pageInfo.page + 1}/${pageInfo.count} 页`
-                : `${Math.round(progress * 100)}%`}
-          </div>
+        <div className="reader-bottom-status">
+          {paged && showAutoFollowHud && (
+            <div className="auto-follow-status">{autoFollowStatus}</div>
+          )}
+          {curIdx >= 0 && curReady && (
+            <div className="reader-progress">
+              第 {curIdx + 1}/{chapters.length} 章 · 本章 {isComic
+                ? `${(comicCurPage?.page ?? 0) + 1}/${comicCurPage?.total ?? 0} 页`
+                : paged
+                  ? `${pageInfo.page + 1}/${pageInfo.count} 页`
+                  : `${Math.round(progress * 100)}%`}
+            </div>
+          )}
+        </div>
+        {!paged && showAutoFollowHud && (
+          <div className="auto-follow-status left">{autoFollowStatus}</div>
         )}
 
         <div

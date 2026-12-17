@@ -20,6 +20,7 @@ import type { AppPaths, CacheResource, CacheStat, UpdateInfo,
   FanqieUser,
   NarrationCue,
   NarrationEpisode,
+  NarrationEpisodeLocation,
   NarrationScript,
   NarrationTextCacheState,
   OfflineItem,
@@ -242,7 +243,8 @@ export const ws: NativeAPI = {
   search: (query, page) => call<SearchResult>('search', { query, page }),
   bookDetail: (bookId) => call<Book | null>('bookDetail', { bookId }),
   chapters: (bookId) => call<Chapter[]>('chapters', { bookId }),
-  chapterContent: (itemId) => call<ChapterContent>('chapterContent', { itemId }),
+  chapterContent: (itemId, force) =>
+    call<ChapterContent>('chapterContent', { itemId, ...(force ? { force: true } : {}) }),
 
   commentStats: (itemId) => call<Record<string, number>>('commentStats', { itemId }),
   commentList: (itemId, bookId, paraIndex, cursor = '', sort = 1) =>
@@ -267,6 +269,8 @@ export const ws: NativeAPI = {
     call<NarrationScript>('narrationScript', { abookId, itemId }),
   narrationCues: (abookId, itemId) =>
     call<NarrationCue[]>('narrationCues', { abookId, itemId }),
+  narrationEpisodeLocation: (abookId, itemId) =>
+    call<NarrationEpisodeLocation>('narrationEpisodeLocation', { abookId, itemId }),
   cacheNarrationText: (abookId, itemId) =>
     call<NarrationTextCacheState>('cacheNarrationText', { abookId, itemId }),
   preheatNarrationNext: (abookId, itemId) =>

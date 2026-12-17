@@ -231,18 +231,17 @@ export default function SettingsPanel({ comic, canPage = true }: { comic?: boole
         <span
           className="rs-label"
           style={{ width: 52 }}
-          title="自动：操作时暂停跟随，停手后回到听书位置"
+          title="自动：操作时暂停跟随，停手后回到听书位置；不跟随：只高亮，不翻正文"
         >
           听书跟随
         </span>
         <Seg
           options={[
-            { value: 'on', label: '跟随' },
             { value: 'auto', label: '自动' },
             { value: 'off', label: '不跟随' },
           ]}
-          value={settings.followAudio ? (settings.followAudioAuto ? 'auto' : 'on') : 'off'}
-          onChange={(v) => updateSettings({ followAudio: v !== 'off', followAudioAuto: v === 'auto' })}
+          value={settings.followAudio ? 'auto' : 'off'}
+          onChange={(v) => updateSettings({ followAudio: v !== 'off', followAudioAuto: v !== 'off' })}
         />
       </div>
       <div className="rs-row">

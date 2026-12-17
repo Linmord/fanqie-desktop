@@ -1453,17 +1453,41 @@ body {
   break-inside: avoid;
 }
 
-/* 绔犲唴杩涘害锛氬父椹诲彸涓嬭锛屽緢娣★紝涓嶆姠姝ｆ枃 */
-.reader-progress {
+/* 右下角状态：章节进度 + 翻页模式下的自动跟随倒计时 */
+.reader-bottom-status {
   position: fixed;
   right: 20px;
   bottom: 14px;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  pointer-events: none;
+}
+
+.reader-progress {
   font-size: 12px;
   color: var(--accent);
   opacity: 0.6;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+  white-space: nowrap;
+}
+
+.auto-follow-status {
+  font-size: 12px;
+  color: var(--accent);
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.auto-follow-status.left {
+  position: fixed;
+  left: 20px;
+  bottom: 14px;
+  z-index: 1;
 }
 
 .detail-back {
@@ -3543,22 +3567,54 @@ body {
 
 /* 婕敾椤靛彇涓嶅洖鏉ユ椂鍘熶綅缁欎釜鍙偣鏂瑰潡锛屽埆涓€鐩存寕鐫€涓€寮?502 鐨勭┖鍥?*/
 .comic-fail {
+  position: relative;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 160px;
-  margin: 0 auto;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  margin: 0;
+  padding: 24px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 38%, var(--border));
+  border-radius: 10px;
   color: var(--text-secondary);
   font-size: 13px;
   cursor: pointer;
-  background: var(--hover-bg);
-  border-radius: 8px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, transparent) 25%, transparent 25%) 0 0 / 24px 24px,
+    linear-gradient(315deg, color-mix(in srgb, var(--accent) 7%, transparent) 25%, transparent 25%) 0 0 / 24px 24px,
+    var(--hover-bg);
+}
+.comic-fail:disabled {
+  cursor: wait;
+  opacity: .78;
+}
+.comic-fail-art {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-primary) 82%, var(--accent));
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.comic-fail-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
 }
 .comic-fail-retry {
   color: var(--accent);
   font-size: 12px;
+  font-weight: 600;
 }
 
 /* ---- short drama player ---- */
@@ -5300,6 +5356,12 @@ html[data-app-background] .reader-header {
   inset: 0;
   z-index: 1;
   pointer-events: none;
+}
+
+/* 图片失败占位本身是重试按钮：它落在页边时，别让翻页热区把点击抢走。 */
+.reader-container:has(.comic-fail) .reader-hotzone,
+.reader-container:has(.comic-fail) .reader-sidezone {
+  pointer-events: none !important;
 }
 
 .reader-hotzone-slot {

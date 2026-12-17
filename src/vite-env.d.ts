@@ -5,7 +5,7 @@ interface NativeAPI {
   search(query: string, page?: number): Promise<import('./types').SearchResult>;
   bookDetail(bookId: string): Promise<import('./types').Book | null>;
   chapters(bookId: string): Promise<import('./types').Chapter[]>;
-  chapterContent(itemId: string): Promise<import('./types').ChapterContent>;
+  chapterContent(itemId: string, force?: boolean): Promise<import('./types').ChapterContent>;
   commentStats(itemId: string): Promise<Record<string, number>>;
   commentList(itemId: string, bookId: string, paraIndex: number, cursor?: string, sort?: number): Promise<import('./types').CommentPage>;
   commentReplies(commentId: string, cursor?: string): Promise<import('./types').ReplyPage>;
@@ -20,6 +20,7 @@ interface NativeAPI {
   narrationCatalog?(abookId: string): Promise<import('./types').NarrationEpisode[]>;
   narrationScript?(abookId: string, itemId: string): Promise<import('./types').NarrationScript>;
   narrationCues?(abookId: string, itemId: string): Promise<import('./types').NarrationCue[]>;
+  narrationEpisodeLocation?(abookId: string, itemId: string): Promise<import('./types').NarrationEpisodeLocation>;
   cacheNarrationText?(abookId: string, itemId: string): Promise<import('./types').NarrationTextCacheState>;
   preheatNarrationNext?(abookId: string, itemId: string): Promise<{ queued: number; itemIds: string[] }>;
   /** 按章节逐文件核对听书音频缓存 */

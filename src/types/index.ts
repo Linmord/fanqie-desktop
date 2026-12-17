@@ -264,7 +264,7 @@ export interface ReaderSettings {
   comicZoom: number;
   /** 听书时正文是否跟随高亮 */
   followAudio: boolean;
-  /** 自动跟随：用户操作时暂停跟随，停手后再回到听书位置 */
+  /** 自动跟随开关；兼容旧存档，开启跟随时恒为 true（只剩自动 / 不跟随） */
   followAudioAuto: boolean;
   /** 漫画翻页方式，和文字阅读的 readingMode 分开存 */
   comicMode: ComicMode;
@@ -344,6 +344,18 @@ export interface NarrationEpisode {
   id: string;
   title: string;
   index: number;
+}
+
+/** 一集有声内容在某毫秒起点对应的小说章节 */
+export interface NarrationEpisodeChapterMark {
+  startMs: number;
+  chapterId: string;
+  chapterTitle: string;
+  para: number;
+}
+
+export interface NarrationEpisodeLocation {
+  marks: NarrationEpisodeChapterMark[];
 }
 
 /** 主播口播稿段落；index 是稿内顺序，idx 是 XHTML 原始段落号 */

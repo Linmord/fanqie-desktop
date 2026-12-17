@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type {
   AudioNarration, AudioNarrationSegment, AudioTimepoint, AudioTone, Book, Chapter,
-  NarrationCue, NarrationEpisode, NarrationParagraph,
+  NarrationCue, NarrationEpisode, NarrationEpisodeChapterMark, NarrationParagraph,
 } from '@/types';
 import * as api from '@/services/api';
 import { peekCatalog } from '@/services/catalog';
@@ -16,6 +16,15 @@ export const TITLE_PARA = 10000;
 export const AUDIO_RATES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const TONE_KEY = 'fq-audio-tone';
 const RATE_KEY = 'fq-audio-rate';
+
+const narrationMarkAt = (marks: NarrationEpisodeChapterMark[], ms: number) => {
+  let active: NarrationEpisodeChapterMark | undefined;
+  for (const mark of marks) {
+    if (mark.startMs <= ms) active = mark;
+    else break;
+  }
+  return active || marks[0];
+};
 
 const isMissingNarrationError = (e: unknown) => {
   const message = e instanceof Error ? e.message : String(e ?? '');
@@ -149,6 +158,8 @@ interface AudioState {
   narrationEpisodes: NarrationEpisode[];
   narrationItemId: string;
   narrationIndex: number;
+  /** 当前有声集覆盖的小说章节边界；按播放毫秒切换 chapterId */
+  narrationChapterMarks: NarrationEpisodeChapterMark[];
   narrationDirect: boolean;
   narrationScript: NarrationParagraph[];
   narrationCues: NarrationCue[];
@@ -207,6 +218,8 @@ const el = new Audio();
 let token = 0;
 let pollTimer = 0;
 let points: AudioTimepoint[] = [];
+let pointsChapterId = '';
+let pendingSeekMs = -1;
 let backup = '';
 let chapterPoints: AudioTimepoint[] = [];
 let queue: AudioNarrationSegment[] = [];
@@ -518,13 +531,15 @@ export const useAudio = create<AudioState>((set, get) => {
 
   const playChapter = async (
     chId: string, para: number, tone: string, allowFallback = true, tried: string[] = [],
-    narrationSelection?: NarrationSelection, manualPara = -1,
+    narrationSelection?: NarrationSelection, manualPara = -1, advanceIfDone = false,
   ) => {
     const tk = ++token;
     sleepPaused = false;
     el.pause();
     stopPoll();
     points = [];
+    pointsChapterId = '';
+    pendingSeekMs = -1;
     chapterPoints = [];
     queue = [];
     queueIndex = 0;
@@ -548,6 +563,7 @@ export const useAudio = create<AudioState>((set, get) => {
       prep: null,
       time: { cur: 0, total: NaN },
       narrationDirect: false,
+      narrationChapterMarks: [],
       narrationManualPara: narrator ? -1 : manualPara,
       ...(preserveNarrationText ? {} : {
         narrationItemId: narrationSelection?.itemId || '',
@@ -582,16 +598,34 @@ export const useAudio = create<AudioState>((set, get) => {
           }];
         chapterPoints = (info.allPoints?.length ? info.allPoints : queue.flatMap((seg, index) =>
           (seg.points || []).map((point) => ({ ...point, segment: index, audioItemId: seg.itemId }))));
+        pointsChapterId = chId;
         let startSegment = 0;
         let startMs = 0;
-        if (para > 0) {
-          const from = chapterPoints.find((p) => p.para !== TITLE_PARA && p.para >= para);
+        let startPara: number | undefined;
+        if (chapterPoints.length) {
+          // 这一段音频有时从上一章中途开始，para 为 0 也必须跳到本章首段的起点，不能从整集 0 秒起播。
+          const wanted = para > 0 ? para : 0;
+          const from = chapterPoints.find((p) => p.para !== TITLE_PARA && p.para >= wanted);
           if (from) {
             startSegment = Math.max(0, from.segment || 0);
-            startMs = from.start || 0;
-          } else {
+            startMs = Math.max(0, from.start || 0);
+            startPara = Math.max(0, from.para);
+          } else if (para > 0) {
+            // 自动续播时请求的段已超出本章末段：接着下一章，而不是从本章开头重播。
+            if (advanceIfDone) {
+              const chapterIndex = get().chapters.findIndex((c) => c.id === chId);
+              const nextChapter = get().chapters[chapterIndex + 1];
+              if (nextChapter) {
+                void playChapter(nextChapter.id, 0, tone);
+                return;
+              }
+              set({ playing: false, loading: false });
+              return;
+            }
             toastInfo('本章真人主播音频暂未支持听读同步');
           }
+        } else if (para > 0) {
+          toastInfo('本章真人主播音频暂未支持听读同步');
         }
         if (abook) void fetchNarrationCatalog(abook);
         const playQueueAt = async (index: number, seekMs = 0, targetPara?: number): Promise<boolean> => {
@@ -602,6 +636,7 @@ export const useAudio = create<AudioState>((set, get) => {
           const startAtMs = Math.max(clipStartMs, seekMs || 0);
           queueIndex = index;
           points = seg.points || [];
+          pendingSeekMs = startAtMs > 0 ? startAtMs : -1;
           backup = '';
           const episodes = get().narrationEpisodes;
           const ep = episodes.find((item) => item.id === seg.itemId);
@@ -615,6 +650,7 @@ export const useAudio = create<AudioState>((set, get) => {
             loading: true,
             error: '',
             time: { cur: startAtMs / 1000, total: seg.duration || NaN },
+            narrationChapterMarks: [],
             ...(sameText ? {} : {
               narrationScript: [],
               narrationCues: [],
@@ -625,6 +661,26 @@ export const useAudio = create<AudioState>((set, get) => {
           if (abook && seg.itemId) {
             void requestNarrationText(abook, seg.itemId);
             pollProgress(tk, seg.itemId, '0');
+            const itemId = seg.itemId;
+            void api.narrationEpisodeLocation(abook, itemId).then((location) => {
+              if (tk !== token || generation !== queueGeneration) return;
+              const marks = (location.marks || [])
+                .filter((mark) => !!mark.chapterId)
+                .slice()
+                .sort((a, b) => a.startMs - b.startMs);
+              if (!marks.length) return;
+              const current = get();
+              if (!current.open || current.narrationItemId !== itemId) return;
+              const liveMs = Math.max(0, current.time.cur) * 1000;
+              const probeMs = pendingSeekMs >= 0 ? Math.max(pendingSeekMs, liveMs) : liveMs;
+              const active = narrationMarkAt(marks, probeMs);
+              if (!active?.chapterId) return;
+              set({
+                narrationChapterMarks: marks,
+                chapterId: active.chapterId,
+                ...(active.para >= 0 ? { para: active.para } : {}),
+              });
+            }).catch(() => undefined);
           }
           el.onerror = () => {
             if (generation === queueGeneration) failPlayback(tk, tone);
@@ -632,18 +688,27 @@ export const useAudio = create<AudioState>((set, get) => {
           el.onloadedmetadata = () => {
             if (generation !== queueGeneration || tk !== token) return;
             if (startAtMs > 0) el.currentTime = startAtMs / 1000;
+            pendingSeekMs = -1;
             el.onloadedmetadata = null;
           };
           endedHandler = () => {
             if (tk !== token || generation !== queueGeneration) return;
             if (index + 1 < queue.length) {
               void playQueueAt(index + 1);
-            } else {
-              const novelIndex = get().chapters.findIndex((c) => c.id === chId);
-              const nextChapter = get().chapters[novelIndex + 1];
-              if (nextChapter) void playChapter(nextChapter.id, 0, tone);
-              else set({ playing: false });
+              return;
             }
+            const current = get();
+            // 跨章分集：本集已经播进了后面的章节，按当前章节/段落接着播，别回到起播章重播。
+            if (current.narrationChapterMarks.length && current.chapterId && current.chapterId !== chId) {
+              void playChapter(
+                current.chapterId, Math.max(0, current.para) + 1, tone, true, [], undefined, -1, true,
+              );
+              return;
+            }
+            const novelIndex = current.chapters.findIndex((c) => c.id === chId);
+            const nextChapter = current.chapters[novelIndex + 1];
+            if (nextChapter) void playChapter(nextChapter.id, 0, tone);
+            else set({ playing: false });
           };
           el.src = seg.proxyUrl || seg.url;
           el.playbackRate = get().rate;
@@ -668,13 +733,14 @@ export const useAudio = create<AudioState>((set, get) => {
           if (index === queueIndex) {
             const active = queue[queueIndex];
             el.currentTime = Math.max(Number(active?.startMs) || 0, match.start || 0) / 1000;
+            pendingSeekMs = -1;
             set({ para: wanted });
             return true;
           }
           void playQueueAt(index, match.start || 0, wanted);
           return true;
         };
-        const ok = await playQueueAt(startSegment, startMs);
+        const ok = await playQueueAt(startSegment, startMs, startPara);
         if (ok) void syncProgress(tk, chId).catch(() => undefined);
       } else {
         const ttsInfo = info as AudioNarration;
@@ -682,6 +748,7 @@ export const useAudio = create<AudioState>((set, get) => {
         backup = ttsInfo.backupUrl;
         pollProgress(tk, chId, tone);
         points = ttsInfo.points || [];
+        pointsChapterId = chId;
         const targetPara = get().narrationManualPara >= 0 ? get().narrationManualPara : para;
         const targetPoint = targetPara > 0
           ? points.find((p) => p.para !== TITLE_PARA && p.para >= targetPara)
@@ -754,6 +821,8 @@ export const useAudio = create<AudioState>((set, get) => {
     stopPoll();
     textToken++;
     points = [];
+    pointsChapterId = '';
+    pendingSeekMs = -1;
     chapterPoints = [];
     queue = [{ itemId: id, url: '', backupUrl: '', points: [] }];
     queueIndex = 0;
@@ -768,6 +837,7 @@ export const useAudio = create<AudioState>((set, get) => {
       narrationDirect: true,
       narrationItemId: id,
       narrationIndex: episode?.index ?? st.narrationIndex,
+      narrationChapterMarks: [],
       chapterTitle: episode?.title || st.chapterTitle,
       para: -1,
       ...(sameEpisode ? {} : {
@@ -781,6 +851,24 @@ export const useAudio = create<AudioState>((set, get) => {
       time: { cur: 0, total: NaN },
     });
     void requestNarrationText(abook, id);
+    void api.narrationEpisodeLocation(abook, id).then((location) => {
+      if (tk !== token) return;
+      const marks = (location.marks || [])
+        .filter((mark) => !!mark.chapterId)
+        .slice()
+        .sort((a, b) => a.startMs - b.startMs);
+      if (!marks.length) return;
+      const current = get();
+      if (!current.open || current.bookId !== st.bookId || current.narrationItemId !== id) return;
+      const active = narrationMarkAt(marks, Math.max(0, current.time.cur) * 1000);
+      if (!active?.chapterId) return;
+      set({
+        narrationChapterMarks: marks,
+        chapterId: active.chapterId,
+        ...(active.para >= 0 ? { para: active.para } : {}),
+      });
+      void syncProgress(tk, active.chapterId).catch(() => undefined);
+    }).catch(() => undefined);
     pollProgress(tk, id, '0');
     try {
       const info = await api.audioPlayInfo(id, 0);
@@ -852,6 +940,7 @@ export const useAudio = create<AudioState>((set, get) => {
     narrationEpisodes: [],
     narrationItemId: '',
     narrationIndex: -1,
+    narrationChapterMarks: [],
     narrationDirect: false,
     narrationScript: [],
     narrationCues: [],
@@ -894,6 +983,7 @@ export const useAudio = create<AudioState>((set, get) => {
         narrationEpisodes: freshBook ? [] : get().narrationEpisodes,
         narrationItemId: '',
         narrationIndex: -1,
+        narrationChapterMarks: [],
         narrationDirect: false,
         narrationScript: [],
         narrationCues: [],
@@ -955,6 +1045,11 @@ export const useAudio = create<AudioState>((set, get) => {
       sleepPaused = false;
       clearSleepTimer();
       stopPoll();
+      points = [];
+      chapterPoints = [];
+      queue = [];
+      pointsChapterId = '';
+      pendingSeekMs = -1;
       el.pause();
       el.removeAttribute('src');
       set({
@@ -974,6 +1069,7 @@ export const useAudio = create<AudioState>((set, get) => {
         narrationEpisodes: [],
         narrationItemId: '',
         narrationIndex: -1,
+        narrationChapterMarks: [],
         narrationDirect: false,
         narrationScript: [],
         narrationCues: [],
@@ -1160,11 +1256,39 @@ const previewParas = (data: PreviewParas, para: number) => {
 const syncCurrentText = async () => {
   const st = useAudio.getState();
   if (!st.open || !st.chapterId) return;
-  if (st.narrationDirect) {
-    const at = st.narrationScript.findIndex((p) => p.index === st.narrationScriptPara);
+  if (st.toneKey.startsWith('abook:')) {
+    let at = st.narrationScriptPara >= 0
+      ? st.narrationScript.findIndex((p) => p.index === st.narrationScriptPara)
+      : -1;
+    if (at < 0 && st.narrationScriptPara >= 0) {
+      at = st.narrationScript.findIndex((p) => p.idx === st.narrationScriptPara);
+    }
+    if (at < 0) {
+      at = st.narrationScript.findIndex((p) => p.idx === st.para || p.index === st.para);
+    }
+    if (at < 0 && st.narrationCues.length) {
+      const ms = Math.max(0, st.time.cur) * 1000;
+      let cue: NarrationCue | undefined;
+      for (const item of st.narrationCues) {
+        if (item.start <= ms) cue = item;
+        else break;
+      }
+      if (cue) {
+        at = st.narrationScript.findIndex((p) => p.idx === cue!.para || p.index === cue!.para);
+      }
+    }
+    if (at < 0 && st.narrationScript.length) {
+      const total = st.time.total;
+      const ratio = Number.isFinite(total) && total > 0 ? Math.min(1, Math.max(0, st.time.cur / total)) : 0;
+      at = Math.min(st.narrationScript.length - 1, Math.floor(ratio * st.narrationScript.length));
+    }
     const texts = at >= 0
-      ? [st.narrationScript[at - 1]?.text || '', st.narrationScript[at]?.text || '', st.narrationScript[at + 1]?.text || '']
-      : ['', st.chapterTitle || '正在准备主播口播稿…', ''];
+      ? [
+        st.narrationScript[at - 1]?.text || '',
+        st.narrationScript[at]?.text || '',
+        st.narrationScript[at + 1]?.text || '',
+      ]
+      : ['', st.narrationTextError || '正在准备主播口播稿…', ''];
     useAudio.setState({ currentText: texts[1], currentTexts: texts });
     return;
   }
@@ -1210,9 +1334,15 @@ useAudio.subscribe((s, prev) => {
     || s.chapterId !== prev.chapterId
     || s.para !== prev.para
     || s.chapterTitle !== prev.chapterTitle
+    || s.toneKey !== prev.toneKey
+    || s.audioBookId !== prev.audioBookId
     || s.narrationDirect !== prev.narrationDirect
     || s.narrationScriptPara !== prev.narrationScriptPara
     || s.narrationScript !== prev.narrationScript
+    || s.narrationCues !== prev.narrationCues
+    || s.narrationTextLoading !== prev.narrationTextLoading
+    || s.narrationTextError !== prev.narrationTextError
+    || s.narrationTextPending !== prev.narrationTextPending
   ) {
     void syncCurrentText();
   }
@@ -1235,6 +1365,26 @@ if (!(window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound) {
       return;
     }
     const nextTime = { cur: el.currentTime, total: el.duration };
+    if (pendingSeekMs >= 0 && ms >= pendingSeekMs) pendingSeekMs = -1;
+    let markDrivesPara = false;
+    if (st.narrationChapterMarks.length) {
+      // 刚换集时还没完成起播定位，先按本段的起播点取章节，避免用 0 秒处（上一章）误切章。
+      const markMs = pendingSeekMs >= 0 ? Math.max(ms, pendingSeekMs) : ms;
+      const mark = narrationMarkAt(st.narrationChapterMarks, markMs);
+      if (mark?.chapterId) {
+        // 与本次 chapterPoints 同一章时段落仍交给 points 更新；
+        // 播进后面的章（或分集直播没有 chapterPoints）时由 marks 同时驱动章节和段落。
+        markDrivesPara = st.narrationDirect || !pointsChapterId || mark.chapterId !== pointsChapterId;
+        const chapterChanged = mark.chapterId !== st.chapterId;
+        const paraChanged = markDrivesPara && mark.para >= 0 && mark.para !== st.para;
+        if (chapterChanged || paraChanged) {
+          useAudio.setState({
+            chapterId: mark.chapterId,
+            ...(mark.para >= 0 ? { para: mark.para } : {}),
+          });
+        }
+      }
+    }
     if (st.toneKey.startsWith('abook:') && st.narrationCues.length) {
       const cue = st.narrationCues.find((item) => ms >= item.start && ms < item.end);
       if (cue) {
@@ -1257,7 +1407,7 @@ if (!(window as unknown as { __fqAudioBound?: boolean }).__fqAudioBound) {
       } else {
         useAudio.setState({ time: nextTime });
       }
-    } else if (p && p.para !== st.para && !st.narrationDirect) {
+    } else if (!markDrivesPara && p && p.para !== st.para && !st.narrationDirect) {
       useAudio.setState({ time: nextTime, para: p.para });
     } else {
       useAudio.setState({ time: nextTime });

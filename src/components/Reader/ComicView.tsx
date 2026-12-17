@@ -43,7 +43,7 @@ function ComicPage({ im, label, onRetry, width, onReady, eager }: {
   im: ComicImage;
   /** 页码文案，按章内的序号算 */
   label: number;
-  onRetry?: () => void;
+  onRetry?: () => Promise<void> | void;
   /** 左右模式才需要限宽；上下模式由容器 max-width 管 */
   width?: number;
   /** 图片加载完通知父级重新量一遍宽度，左右模式靠真实宽度排版 */
@@ -55,24 +55,52 @@ function ComicPage({ im, label, onRetry, width, onReady, eager }: {
   eager?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  // 换了一页（md5 变了）就把失败状态清掉，否则翻回来还是灰的
-  useEffect(() => { setFailed(false); }, [im.md5]);
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  // 换图或父级刷新出新的回源地址后，把失败状态清掉重新加载。
+  useEffect(() => { setFailed(false); }, [im.md5, im.url, im.originUrl, im.local, im.gateway]);
+
+  const retry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await onRetry?.();
+    } finally {
+      setAttempt((v) => v + 1);
+      setFailed(false);
+      setRetrying(false);
+    }
+  };
 
   if (failed) {
     return (
-      <div className="comic-fail" onClick={onRetry} title="点一下重新获取这一话">
-        <span>第 {label} 页没取到</span>
-        {onRetry && <span className="comic-fail-retry">点此重试</span>}
-      </div>
+      <button
+        type="button"
+        className="comic-fail"
+        onClick={(e) => {
+          e.stopPropagation();
+          void retry();
+        }}
+        disabled={retrying}
+        title="重新获取图片源并加载这一页"
+      >
+        <span className="comic-fail-art" aria-hidden="true">{label}</span>
+        <span className="comic-fail-title">第 {label} 页暂未取到</span>
+        <span className="comic-fail-retry">{retrying ? '正在重新获取…' : '点击重试'}</span>
+      </button>
     );
   }
+  const baseSrc = comicSrc(im);
+  const retrySrc = attempt > 0 && (baseSrc.startsWith('/comic-img/') || baseSrc.startsWith('/offline-img/'))
+    ? baseSrc + (baseSrc.includes('?') ? '&' : '?') + 'retry=' + attempt
+    : baseSrc;
   return (
     // 带上 intrinsic 宽高是必需的：只给 CSS 的 max-height/max-width 时，浏览器要等解码完
     // 才知道这张图占多大，那段时间这一格的宽度是 0，轨道按 0 算平移量就会跳一下。
     // 有了 width/height，布局立刻按比例占好位，解码完只是把像素画进去。
     <img
       className="comic-img"
-      src={comicSrc(im)}
+      src={retrySrc}
       alt={'第 ' + label + ' 页'}
       width={im.width > 0 ? im.width : undefined}
       height={im.height > 0 ? im.height : undefined}
@@ -125,7 +153,7 @@ function VerticalStrip({ pages, width, zoom, index, settled, onIndex, onRetry, b
    */
   settled: boolean;
   onIndex: (i: number) => void;
-  onRetry?: () => void;
+  onRetry?: (chapterId: string) => Promise<void> | void;
   /** 自动阅读要拿这个容器做 scrollBy */
   bodyRef?: React.MutableRefObject<HTMLDivElement | null>;
   /** 把「滚到下一张图」交给外面：一步正好停在一张图的开头，不会把一张图拦腰截断 */
@@ -258,7 +286,11 @@ function VerticalStrip({ pages, width, zoom, index, settled, onIndex, onRetry, b
               ref={(el) => { itemRefs.current[i] = el; }}
               style={{ aspectRatio: p.im.width > 0 && p.im.height > 0 ? p.im.width + ' / ' + p.im.height : undefined }}
             >
-              <ComicPage im={p.im} label={p.page + 1} onRetry={onRetry} />
+              <ComicPage
+                im={p.im}
+                label={p.page + 1}
+                onRetry={() => onRetry?.(p.chapterId)}
+              />
             </div>
           </div>
         ))}
@@ -384,7 +416,7 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
   onIndex: (i: number) => void;
   /** 连读条上也没有下一页了：让外面接更多章 */
   onMore: (dir: 1 | -1) => void;
-  onRetry?: () => void;
+  onRetry?: (chapterId: string) => Promise<void> | void;
   /** 把「翻一页」交给外面：自动阅读不直接改页码，而是走同一条滑动动画 */
   advanceRef?: React.MutableRefObject<(() => boolean) | null>;
   /** 两侧各铺几张，来自设置里的「预载」 */
@@ -793,7 +825,7 @@ function PagedComic({ pages, width, zoom, mode, view, index, onIndex, onMore, on
                 <ComicPage
                   im={cell.im}
                   label={cell.page + 1}
-                  onRetry={onRetry}
+                  onRetry={() => onRetry?.(cell.chapterId)}
                   // 自然模式限宽用 maxWidth；固定视野的宽度由容器等分算出来，
                   // 再叠一层 maxWidth 会把整屏撑不满、页面之间露出空隙
                   width={perView > 1 ? undefined : (width > 0 && zoom && zoom !== 1 ? Math.round(width * zoom) : width)}
@@ -831,7 +863,7 @@ const ComicView = memo(function ComicView({ pages, mode, view, width, zoom, inde
   onMore: (dir: 1 | -1) => void;
   bodyRef?: React.MutableRefObject<HTMLDivElement | null>;
   /** 图片取不回来时，让父级重新拉一次本章正文补密钥 */
-  onRetry?: () => void;
+  onRetry?: (chapterId: string) => Promise<void> | void;
   /** 自动阅读调它往前推一步，返回 false 表示连读条到头了 */
   advanceRef?: React.MutableRefObject<(() => boolean) | null>;
   /** 左右模式两侧各铺几张，来自设置里的「预载」 */
