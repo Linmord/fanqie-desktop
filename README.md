@@ -19,7 +19,7 @@ Go + React + TypeScript + Webview_go
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/comic.jpg" width="880" height="500" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
+  <img src="./docs/screenshots/drama.png" width="880" height="500" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
 </p>
 
 <table align="center">
@@ -28,7 +28,7 @@ Go + React + TypeScript + Webview_go
       <img src="./docs/screenshots/comic-portrait.jpg" width="200" height="400" alt="漫画竖屏：单页大图，适合条漫与竖版分镜">
     </td>
     <td align="right" valign="top">
-      <img src="./docs/screenshots/drama.png" width="700" alt="短剧播放页：选集、弹幕字幕与本地转码播放">
+      <img src="./docs/screenshots/comic.jpg" width="700" alt="漫画阅读：双页视野，底部导航带自动阅读开关">
     </td>
     </tr>
 </table>
