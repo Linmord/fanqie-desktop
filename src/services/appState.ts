@@ -47,3 +47,7 @@ export async function patchAppState(patch: AppState) {
 export function readAppState(): AppState {
   return current;
 }
+
+export function isAppStateHydrated(): boolean {
+  return hydrated;
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftOutlined, CloudDownloadOutlined, CustomerServiceOutlined, DeleteOutlined,
@@ -6,8 +6,13 @@ import {
 import InlineLoading from '@/components/InlineLoading';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
+import { imageSrc } from '@/utils/image';
 import * as api from '@/services/api';
 import { loadCatalog, peekCatalog } from '@/services/catalog';
+import { loadDramaAdaptations, type DramaAdaptation } from '@/services/dramaAdaptations';
+import {
+  dramaAdaptationCategory, dramaSeasonLabel, isAudiobookAdaptation, splitDramaAdaptationLayout,
+} from '@/services/dramaAdaptationGroups';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useReader } from '@/stores/reader';
 import { useAudio } from '@/stores/audio';
@@ -43,18 +48,94 @@ export default function BookDetail() {
   const [listenErr, setListenErr] = useState('');
   const [chapterHint, setChapterHint] = useState('');
   const [listenStarting, setListenStarting] = useState(false);
+  // 同一本书可能有多季/多部改编剧；探活成功才放出来
+  const [adaptations, setAdaptations] = useState<DramaAdaptation[]>([]);
+  const [adaptationLoading, setAdaptationLoading] = useState(true);
+  const [adaptationKind, setAdaptationKind] = useState<'comic' | 'live' | 'ai' | 'audio' | ''>('');
+  const [otherExpanded, setOtherExpanded] = useState(false);
+  const [seriesExpanded, setSeriesExpanded] = useState(false);
+  const [gridColumns, setGridColumns] = useState(8);
+  const [expandedSeries, setExpandedSeries] = useState('');
   // 下载在网关后台跑，这里靠轮询拿进度，页面关掉也不影响下载
   const timer = useRef<number>(0);
   const autoListenRef = useRef('');
 
   const inShelf = id ? isInShelf(id) : false;
   const contentRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const root = contentRef.current;
+    if (!root) return;
+    const measure = () => {
+      const next = Math.max(1, Math.floor((root.clientWidth + 14) / (100 + 14)));
+      setGridColumns((current) => (current === next ? current : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [book?.id]);
   const listening = useAudio((s) => !!id && s.open && s.bookId === id);
   const audioPlaying = useAudio((s) => !!id && s.open && s.bookId === id && s.playing);
   const audioLoading = useAudio((s) => !!id && s.open && s.bookId === id && s.loading);
   const audioChapterId = useAudio((s) => (id && s.open && s.bookId === id ? s.chapterId : ''));
   const audioError = useAudio((s) => (id && s.open && s.bookId === id ? s.error : ''));
   const autoListen = searchParams.get('listen') === '1';
+  const autoAbook = searchParams.get('abook') || '';
+  const originId = searchParams.get('originId') || '';
+  const narrationAuto = searchParams.get('narration') === '1';
+  const kindCounts = { comic: 0, live: 0, ai: 0, audio: 0 };
+  for (const item of adaptations) {
+    const kind = dramaAdaptationCategory(item);
+    if (kind) kindCounts[kind] += 1;
+  }
+  const availableKinds = [
+    { key: 'comic', label: '漫剧' },
+    { key: 'live', label: '真人剧' },
+    { key: 'ai', label: 'AI剧' },
+    { key: 'audio', label: '听书' },
+  ].filter(({ key }) => kindCounts[key as keyof typeof kindCounts] > 0) as Array<{ key: 'comic' | 'live' | 'ai' | 'audio'; label: string }>;
+  const effectiveKind = adaptationKind && kindCounts[adaptationKind] > 0 ? adaptationKind : availableKinds[0]?.key || '';
+  const shownAdaptations = adaptations.filter((item) => dramaAdaptationCategory(item) === effectiveKind);
+  const shownLayout = useMemo(() => splitDramaAdaptationLayout(shownAdaptations), [shownAdaptations]);
+  const seriesNeedsMore = shownLayout.series.length > gridColumns;
+  const seriesInlineMore = seriesNeedsMore && gridColumns > 1;
+  const seriesShown = seriesExpanded
+    ? shownLayout.series
+    : shownLayout.series.slice(0, Math.max(1, gridColumns - (seriesInlineMore ? 1 : 0)));
+  const otherNeedsMore = shownLayout.other.length > gridColumns;
+  const otherInlineMore = otherNeedsMore && gridColumns > 1;
+  const otherShown = otherExpanded
+    ? shownLayout.other
+    : shownLayout.other.slice(0, Math.max(1, gridColumns - (otherInlineMore ? 1 : 0)));
+  const expandedGroup = shownLayout.series.find((group) => group.base === expandedSeries);
+  useEffect(() => {
+    setOtherExpanded(false);
+    setSeriesExpanded(false);
+    setExpandedSeries('');
+  }, [effectiveKind]);
+
+  const openAdaptation = (item: DramaAdaptation) => {
+    if (isAudiobookAdaptation(item)) {
+      const audioId = item.seriesId;
+      const baseId = book?.id || id || '';
+      const go = (readId: string) => {
+        const query = new URLSearchParams({ listen: '1' });
+        if (audioId) query.set('abook', audioId);
+        nav(`/reader/${encodeURIComponent(readId)}?${query.toString()}`);
+      };
+      // 小说自己的听书改编：当前书就是正文，直接进；
+      // 漫画（小说漫改）的听书改编背后是原小说：先用有声版反查 novelId，别落进漫画正文。
+      if (!book?.comic || !audioId) {
+        go(baseId);
+        return;
+      }
+      void api.audioOrigin(audioId).then((origin) => {
+        go(origin?.novelId || baseId);
+      }).catch(() => go(baseId));
+      return;
+    }
+    nav(`/drama/${encodeURIComponent(item.seriesId)}`);
+  };
   // 本地书架里的短剧条目优先：云端同 ID 详情可能返回普通书，不能拿它覆盖剧对象
   const shelfBook = useBookshelf((s) => (id ? s.items.find((i) => i.book.id === id)?.book : undefined));
 
@@ -105,21 +186,61 @@ export default function BookDetail() {
     };
   }, [id]);
 
-  const startListeningAt = useCallback(async (chapterId: string) => {
-    if (!book?.audio || book.id !== id) return;
+  useEffect(() => {
+    if (!id) {
+      setAdaptations([]);
+      setAdaptationLoading(false);
+      return;
+    }
+    let alive = true;
+    setAdaptations([]);
+    setAdaptationLoading(true);
+    setOtherExpanded(false);
+    setSeriesExpanded(false);
+    setExpandedSeries('');
+    loadDramaAdaptations(id, '', (items) => {
+      if (alive) setAdaptations(items.filter((item) => item.playable));
+    })
+      .then((items) => {
+        if (!alive) return;
+        setAdaptations(items.filter((item) => item.playable));
+      })
+      .catch(() => {
+        if (alive) setAdaptations([]);
+      })
+      .finally(() => {
+        if (alive) setAdaptationLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  const startListeningAt = useCallback(async (chapterId: string, forceFromAudio = false) => {
+    if (!book || book.id !== id || (!book.audio && !autoAbook && !originId)) return;
     setListenErr('');
     setChapterHint('');
     setListenStarting(true);
     try {
       // useAudio.start() 会从 reader store 拷贝目录快照，不能只等详情页自己的 chapters。
       await useReader.getState().loadChapters(book.id);
-      const ready = useReader.getState().chapters.some((c) => c.id === chapterId);
+      const ready = forceFromAudio || useReader.getState().chapters.some((c) => c.id === chapterId);
       if (!ready) {
         setListenErr(useReader.getState().loadError || '章节列表还未准备好');
         return;
       }
       const audio = useAudio.getState();
       if (audio.open && audio.bookId === book.id) {
+        if ((autoAbook || originId) && audio.toneKey !== `abook:${autoAbook || originId}`) {
+          await audio.start({
+            bookId: book.id,
+            bookTitle: book.title,
+            chapterId,
+            para: 0,
+            toneKey: `abook:${autoAbook || originId}`,
+          });
+          return;
+        }
         if (audio.chapterId !== chapterId) audio.seekPara(chapterId, 0);
         return;
       }
@@ -128,23 +249,35 @@ export default function BookDetail() {
         bookTitle: book.title,
         chapterId,
         para: 0,
+        ...(autoAbook || originId ? { toneKey: `abook:${autoAbook || originId}` } : {}),
       });
     } catch (e) {
       setListenErr(errText(e));
     } finally {
       setListenStarting(false);
     }
-  }, [book, id]);
+  }, [autoAbook, book, id, originId]);
 
   useEffect(() => {
-    if (!book?.audio || book.id !== id || !autoListen || chapters.length === 0) return;
+    if (!book || book.id !== id || (!book.audio && !autoAbook && !originId) || !autoListen) return;
+    if (chapters.length === 0) {
+      // 纯有声书偶尔没有可展示的正文目录，但主播接口仍能按书 id 起播。
+      if (originId && !autoListenRef.current) {
+        autoListenRef.current = book.id;
+        void startListeningAt(book.id, true);
+      }
+      return;
+    }
     if (autoListenRef.current === book.id) return;
     autoListenRef.current = book.id;
     const next = new URLSearchParams(searchParams);
     next.delete('listen');
+    next.delete('abook');
+    next.delete('originId');
+    if (narrationAuto || autoAbook || originId) next.set('narration', '1');
     setSearchParams(next, { replace: true });
     void startListeningAt(chapters[0].id);
-  }, [autoListen, book, chapters, id, searchParams, setSearchParams, startListeningAt]);
+  }, [autoAbook, autoListen, book, chapters, id, narrationAuto, originId, searchParams, setSearchParams, startListeningAt]);
 
   // 记住滚动位置：.content 才是滚动容器（整个 #root 不滚），回来时还原
   useEffect(() => {
@@ -333,7 +466,7 @@ export default function BookDetail() {
           ) : (
             <img
               className="detail-cover"
-              src={book.cover}
+              src={imageSrc(book.cover)}
               alt={book.title}
               onError={() => setCoverErr(true)}
             />
@@ -381,7 +514,11 @@ export default function BookDetail() {
             )}
             <button
               className="btn-secondary"
-              onClick={() => inShelf ? remove(book.id) : add(book)}
+          onClick={() => {
+            void (inShelf
+              ? remove(book.id, book.bookType === '1' || book.audio ? '1' : '0')
+              : add(book));
+          }}
             >
               {inShelf ? '移出书架' : '加入书架'}
             </button>
@@ -409,6 +546,215 @@ export default function BookDetail() {
           {offlineErr && <p className="offline-hint error">{offlineErr}</p>}
         </div>
       </div>
+
+      {adaptationLoading && adaptations.length === 0 && (
+        <>
+          <h2 className="section-title">其他改编</h2>
+          <div className="detail-drama-loading" role="status" aria-live="polite">
+            <InlineLoading text="正在查找其他改编" hint="短剧、漫剧和听书会陆续出现" />
+            <div className="drama-switch-other-list detail-drama-other detail-drama-loading-grid" aria-hidden="true">
+              {Array.from({ length: 8 }, (_, index) => (
+                <div className="skeleton-card detail-drama-skeleton-card" key={index}>
+                  <div className="skeleton-cover" />
+                  <div className="skeleton-line" />
+                  <div className="skeleton-line short" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {adaptations.length > 0 && (
+        <>
+          <h2 className="section-title">其他改编（{adaptations.length}部）</h2>
+          <div className="category-tabs detail-drama-filters" role="group" aria-label="其他改编类型筛选">
+            {availableKinds.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                className={`category-tab${effectiveKind === key ? ' active' : ''}`}
+                aria-pressed={effectiveKind === key}
+                onClick={() => setAdaptationKind(key)}
+              >
+                {label}<span className="tab-count">{kindCounts[key]}</span>
+              </button>
+            ))}
+          </div>
+          {adaptationLoading && (
+            <div className="detail-drama-progress" role="status" aria-live="polite">
+              <InlineLoading
+                inline
+                text="正在继续查找同书改编"
+                extra={`已发现 ${adaptations.length} 部`}
+              />
+            </div>
+          )}
+          {shownLayout.series.length > 0 && (
+            <>
+              <div className="detail-drama-series detail-drama-series-grid">
+                {seriesShown.map((group) => {
+                  const latest = group.items[group.items.length - 1];
+                  const expanded = expandedSeries === group.base;
+                  return (
+                    <button
+                      key={group.base}
+                      type="button"
+                      className="drama-switch-other-card detail-drama-series-card"
+                      aria-expanded={expanded}
+                      title={`${group.title} · 共${group.items.length}季`}
+                      onClick={() => setExpandedSeries(expanded ? '' : group.base)}
+                    >
+                      <span className="drama-switch-other-cover">
+                        {latest.cover ? (
+                          <img src={imageSrc(latest.cover)} alt="" referrerPolicy="no-referrer" loading="lazy" />
+                        ) : (
+                          <span className="drama-switch-cover-empty" />
+                        )}
+                        <i className="drama-switch-kind-badge">系列 · {group.items.length}季</i>
+                      </span>
+                      <span className="drama-switch-other-info">
+                        <span className="drama-switch-other-title">{group.title}</span>
+                        <span className="drama-switch-other-meta">
+                          {group.latestSeason ? `最新${group.latestSeason}` : `共${group.items.length}季`} · 选季
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+                {seriesNeedsMore && !seriesExpanded && seriesInlineMore && (
+                  <button
+                    type="button"
+                    className="detail-drama-more-cell"
+                    onClick={() => setSeriesExpanded(true)}
+                  >
+                    <span className="detail-drama-more-count">
+                      +{shownLayout.series.length - seriesShown.length}
+                    </span>
+                    <span className="detail-drama-more-label">展开其余系列</span>
+                  </button>
+                )}
+              </div>
+              {seriesNeedsMore && !seriesExpanded && !seriesInlineMore && (
+                <button
+                  type="button"
+                  className="detail-drama-more"
+                  onClick={() => setSeriesExpanded(true)}
+                >
+                  展开其余 {shownLayout.series.length - seriesShown.length} 组
+                </button>
+              )}
+              {seriesExpanded && seriesNeedsMore && (
+                <button
+                  type="button"
+                  className="detail-drama-more"
+                  onClick={() => setSeriesExpanded(false)}
+                >
+                  收起系列剧
+                </button>
+              )}
+              {expandedGroup && (
+                <section className="detail-drama-series-panel">
+                  <button
+                    type="button"
+                    className="detail-drama-series-panel-head"
+                    aria-expanded
+                    onClick={() => setExpandedSeries('')}
+                  >
+                    <span className="detail-drama-series-panel-title">
+                      <span className="drama-switch-series-prefix">系列剧 ·</span>
+                      {expandedGroup.title}
+                    </span>
+                    <span className="detail-drama-series-panel-meta">
+                      共{expandedGroup.items.length}季 · 收起
+                    </span>
+                  </button>
+                  <div className="drama-switch-season-row detail-drama-season-row themed-hscroll">
+                    {expandedGroup.items.map((it) => {
+                      const season = dramaSeasonLabel(it.title);
+                      return (
+                        <button
+                          key={it.seriesId}
+                          type="button"
+                          className="drama-switch-season-card"
+                          title={it.title}
+                          onClick={() => openAdaptation(it)}
+                        >
+                          <span className="drama-switch-season-cover">
+                            {it.cover ? (
+                              <img src={imageSrc(it.cover)} alt="" referrerPolicy="no-referrer" loading="lazy" />
+                            ) : (
+                              <span className="drama-switch-cover-empty" />
+                            )}
+                            {season && <i className="drama-switch-season-tag">{season}</i>}
+                            {it.isMain && <i className="drama-switch-main">主改编</i>}
+                          </span>
+                          <span className="drama-switch-season-count">
+                            {it.episodeCount > 0 ? `共${it.episodeCount}集` : '短剧'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+          {shownLayout.other.length > 0 && (
+            <div className="drama-switch-other-list detail-drama-other">
+              {otherShown.map((item) => {
+                const kind = dramaAdaptationCategory(item);
+                return (
+                  <button
+                    key={item.seriesId}
+                    type="button"
+                    className="drama-switch-other-card"
+                    title={item.title}
+                    onClick={() => openAdaptation(item)}
+                  >
+                    <span className="drama-switch-other-cover">
+                      {item.cover ? (
+                        <img src={imageSrc(item.cover)} alt="" referrerPolicy="no-referrer" loading="lazy" />
+                      ) : (
+                        <span className="drama-switch-cover-empty" />
+                      )}
+                      <i className="drama-switch-kind-badge">{kind === 'audio' ? '听书' : item.dramaType || '改编'}</i>
+                      {item.isMain && <i className="drama-switch-main">主改编</i>}
+                    </span>
+                    <span className="drama-switch-other-info">
+                      <span className="drama-switch-other-title">{item.title}</span>
+                      <span className="drama-switch-other-meta">
+                        {item.episodeCount > 0 ? `共${item.episodeCount}集` : '短剧'}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+              {otherNeedsMore && !otherExpanded && otherInlineMore && (
+                <button
+                  type="button"
+                  className="detail-drama-more-cell"
+                  onClick={() => setOtherExpanded(true)}
+                >
+                  <span className="detail-drama-more-count">
+                    +{shownLayout.other.length - otherShown.length}
+                  </span>
+                  <span className="detail-drama-more-label">展开其余改编</span>
+                </button>
+              )}
+            </div>
+          )}
+          {otherNeedsMore && (otherExpanded || !otherInlineMore) && (
+            <button
+              type="button"
+              className="detail-drama-more"
+              onClick={() => setOtherExpanded((v) => !v)}
+            >
+              {otherExpanded ? '收起' : `展开其余 ${shownLayout.other.length - otherShown.length} 部`}
+            </button>
+          )}
+        </>
+      )}
 
       <h2 className="section-title">目录（{chapters.length}章）</h2>
       <ul className="chapter-list">

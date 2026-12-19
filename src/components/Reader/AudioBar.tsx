@@ -49,6 +49,13 @@ export default function AudioBar({ hidden, onHoldChange }: { hidden?: boolean; o
 
   useEffect(() => () => holdChange.current?.(false), []);
 
+  // 从听书榜/书架进正文并自动起播后，若起的是真人主播，阅读页负责把口播稿面板弹出来
+  useEffect(() => {
+    const openNarration = () => setNarrationOpen(true);
+    window.addEventListener('fq:open-narration', openNarration);
+    return () => window.removeEventListener('fq:open-narration', openNarration);
+  }, []);
+
   const sleepLabel = (() => {
     if (!sleepTimer) return '定时';
     return sleepTimer.mode === 'chapters' ? `${sleepTimer.n} 章后` : `${sleepTimer.n} 分钟后`;

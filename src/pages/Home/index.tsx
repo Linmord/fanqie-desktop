@@ -5,9 +5,10 @@ import InlineLoading from '@/components/InlineLoading';
 import BookBadges from '@/components/BookBadges';
 import type { Book, RankBoardMeta } from '@/types';
 import { humanizeError } from '@/utils/toast';
+import { imageSrc } from '@/utils/image';
 
 // 每个榜的当前批次存在本地，刷新页面时原样恢复，不再重新请求
-const BOARD_CACHE_KEY = 'fanqie.board.v2.';
+const BOARD_CACHE_KEY = 'fanqie.board.v4.';
 // 上次看的榜：从书详情返回首页时不要把用户甩回「推荐榜」
 const HOME_TAB_KEY = 'fanqie.home.tab';
 
@@ -69,13 +70,28 @@ export default function Home() {
   // 本地缓存恢复完之前不请求，否则刷新页面会先闪一下旧数据再被新数据覆盖
   const [hydrated, setHydrated] = useState(false);
   const inflight = useRef<Set<string>>(new Set());
+  const openSeqRef = useRef(0);
 
   const round = rounds[active] ?? 0;
   const key = `${active}@${round}`;
   const data = store[key];
+  let previousData: BoardData | undefined;
+  let previousRound = -Infinity;
+  const prefix = `${active}@`;
+  for (const [storeKey, value] of Object.entries(store)) {
+    if (!storeKey.startsWith(prefix)) continue;
+    const storeRound = Number(storeKey.slice(prefix.length));
+    if (!Number.isFinite(storeRound) || storeRound === round || storeRound <= previousRound) continue;
+    previousRound = storeRound;
+    previousData = value;
+  }
+  const visibleData = data || previousData;
   const error = errors[key] || '';
 
   useEffect(() => {
+    // 听书榜直达口播稿后会从目录页一路返回首页；此时保留 URL 上刚选过的榜，
+    // 不要被 HOME_TAB_KEY 里上次缓存的榜覆盖，否则看起来像点击没生效。
+    if (new URLSearchParams(window.location.search).has('fromRank')) return;
     try { localStorage.setItem(HOME_TAB_KEY, active); } catch { /* 存不了就退回默认榜 */ }
   }, [active]);
 
@@ -113,12 +129,18 @@ export default function Home() {
     inflight.current.add(key);
     setLoadingSet((s) => ({ ...s, [key]: true }));
     api
-      .rankBoard(active, active === 'random' || active === 'drama' ? 24 : 0)
+      .rankBoard(active, active === 'random' || active === 'drama' || active === 'audio' ? 24 : 0)
       .then((res) => {
         if (cancelled) return;
         const desc = res.desc || board?.desc || '';
         setStore((s) => ({ ...s, [key]: { books: res.books, desc } }));
         writeBoardCache(active, round, res.books, desc);
+        setErrors((current) => {
+          if (!(key in current)) return current;
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
         setFadeKey((k) => k + 1);
       })
       .catch((e: Error) => {
@@ -138,6 +160,18 @@ export default function Home() {
     };
   }, [hydrated, active, key]);
 
+  // 听书榜/听书推荐里的书可能是纯有声版 id：不等待接口，直接用榜单带的 novelId（或原 id）进正文；
+  // 有声版 id 的原小说映射由阅读页后台补。是否真人主播也由阅读页拿到音色后判断。
+  const openBook = useCallback((book: Book) => {
+    ++openSeqRef.current;
+    if (!book.audio) {
+      nav(`/book/${book.id}`);
+      return;
+    }
+    const textId = book.novelId && book.novelId !== book.id ? book.novelId : book.id;
+    nav(`/reader/${encodeURIComponent(textId)}?listen=1`);
+  }, [nav]);
+
   // random 是换一批的兜底通道，不作为 tab 出现
   const tabs = boards.filter((b) => b.id !== 'random');
 
@@ -147,9 +181,11 @@ export default function Home() {
   }, [active]);
 
   const refreshing = !!loadingSet[key];
-  const desc = data?.desc || board?.desc || '';
+  const desc = visibleData?.desc || board?.desc || '';
   // 短剧榜里的是剧不是书：卡片点开是播放页，标题也不该叫「发现好书」
   const isDrama = active === 'drama';
+  // 番茄听书榜是按实时听书热度排的固定榜单，不给「换一批」
+  const canRefresh = active !== 'audio_hot';
 
   return (
     <div className="rank-page">
@@ -158,15 +194,17 @@ export default function Home() {
           <h1 className="rank-title">{isDrama ? '刷会儿短剧' : '发现好书'}</h1>
           <p className="rank-sub">{desc || '\u00a0'}</p>
         </div>
-        <button
-          className={`rank-refresh${refreshing ? ' loading' : ''}`}
-          onClick={refresh}
-          disabled={refreshing || boards.length === 0}
-          title="重新拉一次这个榜，每次都是新的一批"
-        >
-          <RefreshIcon />
-          {refreshing ? '换着…' : '换一批'}
-        </button>
+        {canRefresh && (
+          <button
+            className={`rank-refresh${refreshing ? ' loading' : ''}`}
+            onClick={refresh}
+            disabled={refreshing || boards.length === 0}
+            title="重新拉一次这个榜，每次都是新的一批"
+          >
+            <RefreshIcon />
+            {refreshing ? '换着…' : '换一批'}
+          </button>
+        )}
       </header>
 
       {boards.length === 0 ? (
@@ -187,9 +225,15 @@ export default function Home() {
             ))}
           </nav>
 
-          {error && !data ? (
+          {error && visibleData && (
+            <div className="home-refresh-error" role="alert">
+              <span>刷新失败：{error}</span>
+              <button type="button" onClick={refresh}>重试</button>
+            </div>
+          )}
+          {error && !visibleData ? (
             <div className="empty-state"><p>{error}</p></div>
-          ) : !data ? (
+          ) : !visibleData ? (
             <div className="rank-grid">
               {Array.from({ length: 12 }).map((_, i) => (
                 <div className="rank-item skeleton-item" key={i}>
@@ -199,29 +243,33 @@ export default function Home() {
                 </div>
               ))}
             </div>
-          ) : data.books.length === 0 ? (
+          ) : visibleData.books.length === 0 ? (
             <div className="empty-state">
               <p>{isDrama ? '暂时没拉到短剧，过会儿换个再试' : '这个榜单暂时没有数据，请稍后再试'}</p>
             </div>
           ) : (
             // key 跟着批次走，换一批时整块重挂一次，触发淡入动画
-            <div className="rank-grid board-fade" key={fadeKey}>
-              {data.books.map((b, i) => {
+            <div className="rank-grid board-fade" key={fadeKey} aria-busy={refreshing || undefined}>
+              {visibleData.books.map((b, i) => {
                 // 短剧卡片显示集数 + 热度，点开是播放页而不是书详情
-                const meta = b.drama
+                const meta = (active === 'audio_hot' ? b.rankScore : '') || (b.drama
                   ? [b.episodeCount ? `${b.episodeCount} 集` : '', readCountText(b.readCount)].filter(Boolean).join(' · ')
-                  : readCountText(b.readCount);
+                  : readCountText(b.readCount));
                 const href = b.drama && b.seriesId ? `/drama/${b.seriesId}` : `/book/${b.id}`;
                 return (
                   <article
                     key={b.id}
                     className="rank-item"
-                    onClick={() => nav(href)}
+                    onClick={() => {
+                      ++openSeqRef.current;
+                      if (b.drama && b.seriesId) nav(href);
+                      else openBook(b);
+                    }}
                     title={b.title}
                   >
                     <div className="rank-cover">
                       <img
-                        src={b.cover || undefined}
+                        src={imageSrc(b.cover) || undefined}
                         alt={b.title}
                         loading="lazy"
                         onError={(e) => {
@@ -229,7 +277,9 @@ export default function Home() {
                         }}
                       />
                       <BookBadges book={b} className="rank-badges" />
-                      <span className={`rank-no${i < 3 ? ' hot' : ''}`}>{i + 1}</span>
+                      {active !== 'comic' && (
+                        <span className={`rank-no${i < 3 ? ' hot' : ''}`}>{i + 1}</span>
+                      )}
                     </div>
                     <h3 className="rank-name">{b.title}</h3>
                     <p className="rank-meta">

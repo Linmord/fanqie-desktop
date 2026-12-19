@@ -43,6 +43,7 @@ const fallback: NativeAPI = {
   commentDigg: () => Promise.reject(new Error('请在桌面客户端中点赞')),
   commentEmojis: () => Promise.resolve({}),
   audioTones: noopArr,
+  audioOrigin: () => Promise.resolve({ novelId: '', audioBookId: '', fromAudio: false }),
   audioPlayInfo: () => Promise.reject(new Error('请在桌面客户端中听书')),
   audioTimepoints: noopArr,
   audioNarration: () => Promise.reject(new Error('请在桌面客户端中听书')),
@@ -128,6 +129,13 @@ export const commentAdd = api.commentAdd.bind(api);
 export const commentReply = api.commentReply.bind(api);
 export const commentDigg = api.commentDigg.bind(api);
 export const audioTones = api.audioTones.bind(api);
+export const audioOrigin = (bookId: string): Promise<{
+  novelId: string;
+  audioBookId: string;
+  fromAudio: boolean;
+}> => api.audioOrigin
+  ? api.audioOrigin(bookId)
+  : Promise.resolve({ novelId: '', audioBookId: '', fromAudio: false });
 export const audioPlayInfo = api.audioPlayInfo.bind(api);
 export const audioTimepoints = api.audioTimepoints.bind(api);
 export const audioNarration = api.audioNarration.bind(api);
@@ -182,6 +190,12 @@ export const saveShelfGroups = api.saveShelfGroups.bind(api);
 export const getQrcode = api.getQrcode.bind(api);
 export const checkQrcode = api.checkQrcode.bind(api);
 export const getUser = api.getUser.bind(api);
+export const listAccounts = () => api.listAccounts?.() ?? Promise.resolve([]);
+export const switchAccount = (accountId: string) =>
+  api.switchAccount?.(accountId) ?? Promise.reject(new Error('当前服务端不支持多账号'));
+export const removeAccount = (accountId: string) =>
+  api.removeAccount?.(accountId) ?? Promise.reject(new Error('当前服务端不支持多账号'));
+export const cancelLogin = () => api.cancelLogin?.() ?? Promise.resolve({ ok: true });
 export const logout = api.logout.bind(api);
 export const history = api.history.bind(api);
 export const getCloudShelf = api.getCloudShelf.bind(api);
@@ -248,6 +262,11 @@ export const setFullScreen = (on: boolean) =>
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
+export const dramaResolutions = (
+  videoId: string,
+): Promise<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }> =>
+  api.dramaResolutions?.(videoId) ??
+  Promise.resolve({ resolutions: [], defaultResolution: '' });
 export const dramaCommentFeed = ((targetId: string, kind: 'series' | 'ep', count = 100, cursor = '') =>
   api.dramaCommentFeed
     ? api.dramaCommentFeed(targetId, kind, count, cursor)
@@ -274,6 +293,10 @@ export const dramaTimePoint = ((bookId: string, seriesId = '') =>
 export const dramaProbe = ((seriesId: string) =>
   api.dramaProbe ? api.dramaProbe(seriesId) : Promise.resolve({ playable: false })) as (
   seriesId: string,
+) => Promise<unknown>;
+export const dramaProbeBatch = ((seriesIds: string[]) =>
+  api.dramaProbeBatch ? api.dramaProbeBatch(seriesIds) : Promise.resolve(null)) as (
+  seriesIds: string[],
 ) => Promise<unknown>;
 export const dramaEmoticon = ((bookId = '') =>
   api.dramaEmoticon ? api.dramaEmoticon(bookId) : Promise.resolve({ emojis: {} })) as (
@@ -340,8 +363,11 @@ export const dramaReplyAdd = ((
   toReplyId: string,
   text: string,
 ) => Promise<unknown>;
-export const dramaCached = (videoIds: string[]): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
-  api.dramaCached?.(videoIds) ?? Promise.resolve({ items: [] });
+export const dramaCached = (
+  videoIds: string[],
+  quality = '',
+): Promise<{ items: import('@/types').DramaCachedFile[] }> =>
+  api.dramaCached?.(videoIds, quality) ?? Promise.resolve({ items: [] });
 export const dramaDownload = (
   videoId: string,
   meta?: import('@/types').DramaDownloadMeta,
@@ -378,6 +404,16 @@ export const setDataDir = (dir: string) =>
 export const setFFmpeg = (path: string) =>
   api.setFFmpeg ? api.setFFmpeg(path) : Promise.reject(new Error('当前客户端不支持设置外部组件'));
 export const getExternal = () => api.getExternal?.() ?? Promise.resolve({});
+export const canDeviceRegistration = typeof api.deviceRegistration === 'function';
+export const deviceRegistration = () =>
+  api.deviceRegistration?.() ?? Promise.reject(new Error('当前服务端不支持设备注册管理'));
+export const renewDevice = () =>
+  api.renewDevice?.() ?? Promise.reject(new Error('当前服务端不支持重新注册设备'));
+export const updateDeviceProfile = (profile: import('@/types').DeviceProfileInput) =>
+  api.updateDeviceProfile?.(profile) ?? Promise.reject(new Error('当前服务端不支持修改设备参数'));
+export const setDeviceIdentity = (deviceId: string, installId: string) =>
+  api.setDeviceIdentity?.(deviceId, installId)
+  ?? Promise.reject(new Error('当前服务端不支持手动设置设备身份'));
 export const dramaDanmaku = (
   videoId: string,
   seriesId: string,

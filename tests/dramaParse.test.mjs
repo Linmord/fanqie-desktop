@@ -115,3 +115,67 @@ test('legacy is_vip fallback remains SVIP and sent flat comments keep normalized
   assert.equal(sent?.vipLevel, 'svip');
   assert.equal(sent?.isVip, true);
 });
+
+test('drama comment keeps image_data_list stickers and image-only comments', () => {
+  const sticker = comment({ id: 'sticker-1', name: '奶龙天堂神圣' });
+  sticker.common.content_type = 2;
+  sticker.common.content = {
+    text: '哎，这些神明看着好搞笑啊。',
+    image_data_list: {
+      image_data: [{
+        dynamic_url: 'http://p3-reading-sign.fqnovelpic.com/ies.fe.effect/a~tplv-s85hriknmn-jpeg-v1:300:0.awebp?x=1',
+        web_url: 'https://p3-reading-sign.fqnovelpic.com/ies.fe.effect/a~tplv-s85hriknmn-jpeg-v1:300:0.awebp?x=1',
+        width: 240,
+        height: 240,
+        image_type: 2,
+        thumb_nails: [{ dynamic_url: 'https://p3-reading-sign.fqnovelpic.com/thumb.webp', width: 120, height: 120 }],
+      }],
+    },
+  };
+  const imageOnly = comment({ id: 'image-1' });
+  imageOnly.common.content_type = 2;
+  imageOnly.common.content = {
+    text: '',
+    image_data_list: {
+      image_data: [{
+        web_url: 'https://p3-reading-sign.fqnovelpic.com/photo.jpeg?x=1',
+        format: 'jpeg',
+        width: 262,
+        height: 262,
+      }],
+    },
+  };
+  const page = parseDramaCommentPage({ data_list: [{ comment: sticker }, { comment: imageOnly }] });
+  assert.equal(page.comments.length, 2);
+  assert.equal(page.comments[0].images.length, 1);
+  assert.equal(page.comments[0].images[0].sticker, true);
+  assert.equal(
+    page.comments[0].images[0].url,
+    'https://p3-reading-sign.fqnovelpic.com/ies.fe.effect/a~tplv-s85hriknmn-jpeg-v1:300:0.awebp?x=1',
+  );
+  assert.equal(page.comments[0].images[0].thumb, 'https://p3-reading-sign.fqnovelpic.com/thumb.webp');
+  assert.equal(page.comments[0].images[0].width, 240);
+  assert.equal(page.comments[1].text, '');
+  assert.equal(page.comments[1].images.length, 1);
+  assert.equal(page.comments[1].images[0].sticker, undefined);
+});
+
+test('drama comment page marks empty object as transient but keeps real empty list', () => {
+  const glitch = parseDramaCommentPage({});
+  assert.equal(glitch.comments.length, 0);
+  assert.equal(glitch.transientEmpty, true);
+
+  const realEmpty = parseDramaCommentPage({
+    common_list_info: { cursor: '', has_more: false, total: 0 },
+    data_list: [],
+  });
+  assert.equal(realEmpty.comments.length, 0);
+  assert.equal(realEmpty.transientEmpty, false);
+  assert.equal(realEmpty.hasMore, false);
+
+  const emptyWithMore = parseDramaCommentPage({
+    common_list_info: { cursor: 'next', has_more: true, total: 30 },
+    data_list: [],
+  });
+  assert.equal(emptyWithMore.hasMore, true);
+});

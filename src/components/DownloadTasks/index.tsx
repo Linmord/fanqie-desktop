@@ -21,6 +21,7 @@ import {
   type AudioDownloadJob,
 } from '@/stores/audioDownloads';
 import '@/styles/download-tasks.css';
+import { imageSrc } from '@/utils/image';
 
 interface DownloadTasksProps {
   open: boolean;
@@ -158,7 +159,7 @@ export default function DownloadTasks({ open, onToggle, onOpen }: DownloadTasksP
                       <span>{title.slice(0, 1) || (row.kind === 'drama' ? '剧' : '书')}</span>
                       {cover && (
                         <img
-                          src={cover}
+                          src={imageSrc(cover)}
                           alt=""
                           loading="lazy"
                           draggable={false}

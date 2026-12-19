@@ -1,22 +1,46 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Modal } from 'antd';
 import {
-  CloudDownloadOutlined, GithubOutlined, MessageOutlined, ReloadOutlined,
+  ApiOutlined,
+  ArrowUpOutlined,
+  CheckCircleOutlined,
+  CloseOutlined,
+  CloudDownloadOutlined,
+  CloudSyncOutlined,
+  ExclamationCircleOutlined,
+  GithubOutlined,
+  MessageOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SyncOutlined,
+  TagOutlined,
 } from '@ant-design/icons';
-import InlineLoading from '@/components/InlineLoading';
 import logo from '@/assets/logo.png';
 import * as api from '@/services/api';
 import { humanizeError } from '@/utils/toast';
 import type { UpdateInfo } from '@/types';
 
-// 本 fork 自己的仓库：按钮、issue、完整声明都指这里
 const REPO = 'https://github.com/Linmord/fanqie-desktop';
 const GATEWAY_REPO = 'https://github.com/Linmord/fanqie-go';
+const ISSUES_URL = `${REPO}/issues`;
+const RELEASES_URL = `${REPO}/releases`;
 
 const references = [
-  { name: 'Jees996/fanqie-novel-downloader', url: 'https://github.com/Jees996/fanqie-novel-downloader', note: 'App 接口签名与正文解密' },
-  { name: 'naiyQAQ/fanqie-assistant', url: 'https://github.com/naiyQAQ/fanqie-assistant', note: '上游参考的加解密实现' },
-  { name: 'MoYiC6/fanqie-desktop', url: 'https://github.com/MoYiC6/fanqie-desktop', note: 'Tauri 上游项目' },
+  {
+    name: 'Jees996/fanqie-novel-downloader',
+    url: 'https://github.com/Jees996/fanqie-novel-downloader',
+    note: 'App 接口签名与正文解密',
+  },
+  {
+    name: 'naiyQAQ/fanqie-assistant',
+    url: 'https://github.com/naiyQAQ/fanqie-assistant',
+    note: '上游参考的加解密实现',
+  },
+  {
+    name: 'MoYiC6/fanqie-desktop',
+    url: 'https://github.com/MoYiC6/fanqie-desktop',
+    note: 'Tauri 上游项目',
+  },
 ];
 
 interface Props {
@@ -24,29 +48,55 @@ interface Props {
   onClose: () => void;
 }
 
-// 一次会话里查到的结果留着，反复开关弹窗不必每次都打网络
 let cachedUpdate: UpdateInfo | null = null;
 let cachedAt = 0;
 const CACHE_MS = 10 * 60 * 1000;
 
-// 外链统一 target=_blank，由 installExternalLinks 交给系统浏览器打开
+type UpdateState = 'checking' | 'error' | 'update' | 'latest' | 'idle';
+
+function updateCopy(state: UpdateState, info: UpdateInfo | null, error: string) {
+  if (state === 'checking') {
+    return { title: '正在检查更新…', detail: '正在连接 GitHub 发布页，请稍候' };
+  }
+  if (state === 'error') {
+    return { title: '检查更新失败', detail: error || '请稍后再试' };
+  }
+  if (state === 'update' && info) {
+    return {
+      title: `发现新版本 v${info.latest}`,
+      detail: `当前版本 v${info.current}，可前往发布页下载安装`,
+    };
+  }
+  if (state === 'latest' && info) {
+    return { title: '已是最新版本', detail: `当前版本 v${info.current}` };
+  }
+  return { title: '检查更新', detail: '查看是否有新的发布版本' };
+}
+
+function updateIcon(state: UpdateState) {
+  if (state === 'checking') return <SyncOutlined spin />;
+  if (state === 'error') return <ExclamationCircleOutlined />;
+  if (state === 'update') return <CloudDownloadOutlined />;
+  if (state === 'latest') return <CheckCircleOutlined />;
+  return <CloudSyncOutlined />;
+}
+
 export default function AboutModal({ open, onClose }: Props) {
   const [checking, setChecking] = useState(false);
   const [info, setInfo] = useState<UpdateInfo | null>(cachedUpdate);
   const [error, setError] = useState('');
-  // 版本号以后端为准：网关二进制在构建时注入 tag 版本，前端不用跟着改
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
 
   useEffect(() => {
     let alive = true;
     api
       .serverVersion()
-      .then((v) => {
+      .then((value) => {
         if (!alive) return;
-        const ver = (v as { version?: string } | undefined)?.version;
-        if (ver && ver !== 'dev') setAppVersion(ver);
+        const version = (value as { version?: string } | undefined)?.version;
+        if (version && version !== 'dev') setAppVersion(version);
       })
-      .catch(() => {});
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -60,10 +110,10 @@ export default function AboutModal({ open, onClose }: Props) {
     setChecking(true);
     setError('');
     try {
-      const res = await api.checkUpdate();
-      cachedUpdate = res;
+      const result = await api.checkUpdate();
+      cachedUpdate = result;
       cachedAt = Date.now();
-      setInfo(res);
+      setInfo(result);
     } catch (err) {
       setError(humanizeError(err, '检查更新失败'));
     } finally {
@@ -71,100 +121,191 @@ export default function AboutModal({ open, onClose }: Props) {
     }
   }, []);
 
-  // 打开弹窗就静默查一次，有更新直接显示出来
   useEffect(() => {
     if (!open) return;
     if (Date.now() - cachedAt < CACHE_MS && cachedUpdate) {
       setInfo(cachedUpdate);
       return;
     }
-    check();
+    void check();
   }, [open, check]);
 
-  const versionLine = info?.hasUpdate ? (
-    <span className="about-version-badge">有新版本 v{info.latest}</span>
-  ) : null;
+  const updateState: UpdateState = checking
+    ? 'checking'
+    : error
+      ? 'error'
+      : info?.hasUpdate
+        ? 'update'
+        : info
+          ? 'latest'
+          : 'idle';
+  const update = updateCopy(updateState, info, error);
+
+  const quickLinks = [
+    {
+      href: REPO,
+      icon: <GithubOutlined />,
+      title: '前端仓库',
+      tag: 'fanqie-desktop',
+      desc: '界面、阅读器与主题',
+    },
+    {
+      href: GATEWAY_REPO,
+      icon: <ApiOutlined />,
+      title: 'Go 网关',
+      tag: 'fanqie-go',
+      desc: '接口、同步与离线能力',
+    },
+    {
+      href: ISSUES_URL,
+      icon: <MessageOutlined />,
+      title: '反馈问题',
+      tag: 'Issues',
+      desc: '问题反馈与功能建议',
+    },
+    {
+      href: info?.url || RELEASES_URL,
+      icon: <TagOutlined />,
+      title: '版本发布',
+      tag: 'Releases',
+      desc: '更新记录与安装包',
+    },
+  ];
 
   return (
-    <Modal open={open} onCancel={onClose} footer={null} width={420} centered>
+    <Modal
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={680}
+      centered
+      closeIcon={<CloseOutlined />}
+      className="about-dialog"
+      rootClassName="about-dialog-root"
+    >
       <div className="about-modal">
-        <img className="about-logo" src={logo} alt="" />
-        <h2 className="about-title">番茄小说桌面版</h2>
-        <p className="about-version">
-          v{appVersion} · 开源 · MIT 协议{versionLine}
-        </p>
+        <header className="about-hero">
+          <div className="about-hero-glow" aria-hidden="true" />
+          <div className="about-brand">
+            <div className="about-logo-wrap">
+              <img className="about-logo" src={logo} alt="" draggable={false} />
+            </div>
+            <div className="about-brand-copy">
+              <div className="about-kicker-row">
+                <span className="about-kicker">OPEN SOURCE</span>
+                <span className="about-kicker-dot" aria-hidden="true" />
+                <span className="about-kicker">MIT LICENSE</span>
+              </div>
+              <h2 className="about-title">番茄小说桌面版</h2>
+              <div className="about-version-row">
+                <span className="about-version-chip">v{appVersion}</span>
+                <span className="about-version-desc">第三方开源阅读器</span>
+                {info?.hasUpdate && (
+                  <span className="about-update-badge">可更新至 v{info.latest}</span>
+                )}
+              </div>
+            </div>
+          </div>
+          <p className="about-desc">
+            基于 Go 网关构建的第三方番茄小说客户端，支持小说、漫画、短剧、听书与离线缓存。
+            前端与网关均开源，桌面端和浏览器可共用同一套服务，专注干净、流畅的阅读体验。
+          </p>
+        </header>
 
-        <p className="about-desc">
-          开源的第三方番茄小说客户端。后端是 Go 网关，浏览器里也能直接读；
-          这一版补上了漫画书：竖向长图、日漫与普通三种翻页，离线会连图一起下到本地。
-        </p>
-
-        <div className="about-update">
-          {checking ? (
-            <span className="about-update-text">
-              <InlineLoading inline text="正在检查更新…" />
-            </span>
-          ) : error ? (
-            <span className="about-update-text error">
-              <span>检查更新失败：{error}</span>
-            </span>
-          ) : info?.hasUpdate ? (
-            <span className="about-update-text">
-              <span>发现新版本 v{info.latest}，当前 v{info.current}</span>
-              <a className="about-update-btn" href={info.url} target="_blank" rel="noreferrer">
+        <div className="about-body">
+          <section className={`about-update-card is-${updateState}`} aria-live="polite">
+            <span className="about-update-icon" aria-hidden="true">{updateIcon(updateState)}</span>
+            <div className="about-update-copy">
+              <strong className="about-update-title">{update.title}</strong>
+              <span className="about-update-detail">{update.detail}</span>
+            </div>
+            {updateState === 'update' && info && (
+              <a className="about-update-cta" href={info.url} target="_blank" rel="noreferrer">
                 <CloudDownloadOutlined /> 去下载
               </a>
-            </span>
-          ) : info ? (
-            <span className="about-update-text ok">
-              <span>已是最新版本（v{info.current}）</span>
-            </span>
-          ) : (
-            <span className="about-update-text">
-              <span>想知道有没有新版本？</span>
-            </span>
-          )}
-          <button className="about-update-refresh" onClick={() => check(true)} disabled={checking} title="重新检查更新">
-            {checking ? <InlineLoading inline text="" /> : <ReloadOutlined />}
-          </button>
-        </div>
+            )}
+            <button
+              type="button"
+              className="about-refresh-btn"
+              onClick={() => void check(true)}
+              disabled={checking}
+              title="重新检查更新"
+              aria-label="重新检查更新"
+            >
+              <ReloadOutlined spin={checking} />
+            </button>
+          </section>
 
-        <div className="about-actions">
-          <a className="about-btn primary" href={REPO} target="_blank" rel="noreferrer">
-            <GithubOutlined /> 项目仓库
-          </a>
-          <a className="about-btn" href={`${REPO}/issues`} target="_blank" rel="noreferrer">
-            <MessageOutlined /> 反馈问题
-          </a>
-        </div>
-
-        <p className="about-links">
-          <a href={REPO} target="_blank" rel="noreferrer">前端仓库</a>
-          <i aria-hidden="true" />
-          <a href={GATEWAY_REPO} target="_blank" rel="noreferrer">Go 网关</a>
-          <i aria-hidden="true" />
-          <a href={info?.url || `${REPO}/releases`} target="_blank" rel="noreferrer">版本发布</a>
-        </p>
-
-        <section className="about-section">
-          <h3>参考的开源项目</h3>
-          <ul className="about-refs">
-            {references.map((r) => (
-              <li key={r.url}>
-                <a href={r.url} target="_blank" rel="noreferrer">{r.name}</a>
-                <span>{r.note}</span>
-              </li>
+          <div className="about-link-grid" aria-label="开源与支持入口">
+            {quickLinks.map((item) => (
+              <a
+                className="about-link-card"
+                href={item.href}
+                target="_blank"
+                rel="noreferrer"
+                key={item.title}
+              >
+                <span className="about-link-icon" aria-hidden="true">{item.icon}</span>
+                <span className="about-link-copy">
+                  <span className="about-link-title-row">
+                    <strong>{item.title}</strong>
+                    <em>{item.tag}</em>
+                  </span>
+                  <span className="about-link-desc">{item.desc}</span>
+                </span>
+                <ArrowUpOutlined className="about-link-arrow" aria-hidden="true" />
+              </a>
             ))}
-          </ul>
-        </section>
+          </div>
 
-        <section className="about-section">
-          <h3>免责声明</h3>
-          <p>
-            本软件与番茄小说及北京字节跳动科技有限公司无任何关联，仅供学习与技术研究，严禁商用。
-            <a href={`${REPO}/blob/main/DISCLAIMER.md`} target="_blank" rel="noreferrer">完整声明</a>
-          </p>
-        </section>
+          <section className="about-refs-section" aria-labelledby="about-refs-title">
+            <div className="about-section-head">
+              <div>
+                <span className="about-eyebrow">CREDITS</span>
+                <h3 id="about-refs-title">参考的开源项目</h3>
+              </div>
+              <span className="about-section-note">感谢这些项目铺路</span>
+            </div>
+            <div className="about-reference-list">
+              {references.map((reference, index) => (
+                <a
+                  className="about-reference-row"
+                  href={reference.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  key={reference.url}
+                >
+                  <span className="about-reference-index" aria-hidden="true">
+                    {String(index + 1).padStart(2, '0')}
+                  </span>
+                  <span className="about-reference-main">
+                    <strong>{reference.name}</strong>
+                    <small>{reference.note}</small>
+                  </span>
+                  <ArrowUpOutlined className="about-reference-arrow" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          </section>
+
+          <footer className="about-disclaimer">
+            <span className="about-disclaimer-icon" aria-hidden="true">
+              <SafetyCertificateOutlined />
+            </span>
+            <p className="about-disclaimer-copy">
+              <strong>免责声明 · </strong>
+              本软件与番茄小说及字节跳动无任何关联，仅供学习与技术研究，严禁商用。
+            </p>
+            <a
+              className="about-disclaimer-link"
+              href={`${REPO}/blob/main/DISCLAIMER.md`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              完整声明
+            </a>
+          </footer>
+        </div>
       </div>
     </Modal>
   );

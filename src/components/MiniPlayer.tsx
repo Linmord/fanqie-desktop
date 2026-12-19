@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ConfigProvider, Popover } from 'antd';
 import {
-  CaretRightFilled, ClockCircleOutlined, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
+  CaretLeftFilled, CaretRightFilled, ClockCircleOutlined, CloseOutlined, HolderOutlined, LoadingOutlined, PauseOutlined, StepBackwardFilled, StepForwardFilled,
   ReadOutlined, TeamOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
@@ -23,8 +23,10 @@ const clock = (s: number) => {
 
 const POS_KEY = 'fanqie.miniPlayerPos';
 const VIEWPORT_GAP = 8;
+const EDGE_SNAP = 24;
 
 type Point = { x: number; y: number };
+type DockEdge = 'left' | 'right' | null;
 
 const readPos = (): Point | null => {
   try {
@@ -59,6 +61,13 @@ const clampPos = (p: Point, width: number, height: number): Point => {
   };
 };
 
+const edgeAt = (p: Point, width: number): DockEdge => {
+  const maxX = Math.max(VIEWPORT_GAP, window.innerWidth - width - VIEWPORT_GAP);
+  if (p.x <= VIEWPORT_GAP + EDGE_SNAP) return 'left';
+  if (p.x >= maxX - EDGE_SNAP) return 'right';
+  return null;
+};
+
 interface DragState {
   pointerId: number;
   startX: number;
@@ -87,6 +96,7 @@ export default function MiniPlayer() {
   } = useAudio();
   const [sleepOpen, setSleepOpen] = useState(false);
   const [narrationOpen, setNarrationOpen] = useState(false);
+  const narrationAutoOpened = useRef('');
 
 
   const toneItems = ([['narrator', '真人主播'], ['tts', 'AI 朗读']] as const)
@@ -96,11 +106,14 @@ export default function MiniPlayer() {
 
   const [pos, setPos] = useState<Point | null>(() => readPos());
   const [dragging, setDragging] = useState(false);
+  const [dockEdge, setDockEdge] = useState<DockEdge>(null);
+  const [dockPeek, setDockPeek] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const posRef = useRef<Point | null>(pos);
   const hasCustomPosRef = useRef(!!pos);
   const dragRef = useRef<DragState | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const dockTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const aliveRef = useRef(true);
 
@@ -124,6 +137,7 @@ export default function MiniPlayer() {
     const next = clampPos(current ?? fallback, rect.width, rect.height);
     posRef.current = next;
     setPos(next);
+    setDockEdge(edgeAt(next, rect.width));
     if (hasCustomPosRef.current) writePos(next);
   }, [hidden, loc.pathname]);
 
@@ -138,26 +152,38 @@ export default function MiniPlayer() {
         y: window.innerHeight - rect.height - 20,
       };
       const current = hasCustomPosRef.current ? posRef.current : null;
-      const next = clampPos(current ?? fallback, rect.width, rect.height);
-      if (posRef.current?.x === next.x && posRef.current?.y === next.y) return;
+      let next = clampPos(current ?? fallback, rect.width, rect.height);
+      if (dockEdge === 'left') next = { ...next, x: VIEWPORT_GAP };
+      if (dockEdge === 'right') {
+        next = { ...next, x: Math.max(VIEWPORT_GAP, window.innerWidth - rect.width - VIEWPORT_GAP) };
+      }
+      if (posRef.current?.x === next.x && posRef.current?.y === next.y) {
+        setDockEdge(edgeAt(next, rect.width));
+        return;
+      }
       posRef.current = next;
       setPos(next);
+      setDockEdge(edgeAt(next, rect.width));
       if (hasCustomPosRef.current) writePos(next);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [loc.pathname]);
+  }, [dockEdge, loc.pathname]);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       cleanupDragRef.current?.();
+      if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (hidden) cleanupDragRef.current?.();
+    if (hidden) {
+      cleanupDragRef.current?.();
+      setDockPeek(false);
+    }
   }, [hidden]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -165,14 +191,15 @@ export default function MiniPlayer() {
     const dock = dockRef.current;
     if (!dock) return;
     const rect = dock.getBoundingClientRect();
+    const base = posRef.current || { x: rect.left, y: rect.top };
     const drag: DragState = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
+      left: base.x,
+      top: base.y,
+      width: dock.offsetWidth || rect.width,
+      height: dock.offsetHeight || rect.height,
       moved: false,
     };
     dragRef.current = drag;
@@ -193,7 +220,19 @@ export default function MiniPlayer() {
       if (dragRef.current !== drag || ev.pointerId !== drag.pointerId) return;
       if (drag.moved) {
         const current = posRef.current;
-        if (current) writePos(current);
+        if (current) {
+          const maxX = Math.max(VIEWPORT_GAP, window.innerWidth - drag.width - VIEWPORT_GAP);
+          const snapped = current.x <= VIEWPORT_GAP + EDGE_SNAP
+            ? { ...current, x: VIEWPORT_GAP }
+            : current.x >= maxX - EDGE_SNAP
+              ? { ...current, x: maxX }
+              : current;
+          posRef.current = snapped;
+          setPos(snapped);
+          writePos(snapped);
+          setDockEdge(edgeAt(snapped, drag.width));
+          setDockPeek(false);
+        }
         window.setTimeout(() => { suppressClickRef.current = false; }, 0);
       }
       cleanup();
@@ -208,6 +247,11 @@ export default function MiniPlayer() {
         drag.moved = true;
         hasCustomPosRef.current = true;
         suppressClickRef.current = true;
+        if (dockEdge) {
+          if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
+          setDockEdge(null);
+          setDockPeek(false);
+        }
         setDragging(true);
         try { dock?.setPointerCapture(ev.pointerId); } catch { /* 指针已经释放 */ }
       }
@@ -228,12 +272,36 @@ export default function MiniPlayer() {
     onPointerDown(e as ReactPointerEvent<HTMLDivElement>);
   };
 
+  const openDocked = () => {
+    if (!dockEdge) return;
+    if (dockTimerRef.current !== null) {
+      window.clearTimeout(dockTimerRef.current);
+      dockTimerRef.current = null;
+    }
+    setDockPeek(true);
+  };
+
+  const scheduleDockCollapse = () => {
+    if (!dockEdge || !dockPeek || dragging) return;
+    if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
+    dockTimerRef.current = window.setTimeout(() => {
+      dockTimerRef.current = null;
+      setDockPeek(false);
+    }, 220);
+  };
+
   if (!open) return null;
   // 任意阅读页都隐藏迷你播放器，避免跨书听书时落在半透明阅读层后面
   if (loc.pathname.startsWith('/reader/')) return null;
+  // 听书榜 / 真人讲书的全屏口播稿页已有完整播放器，不再露出迷你播放器
+  if (loc.pathname.startsWith('/audio/')) return null;
 
   const idx = chapters.findIndex((c) => c.id === chapterId);
   const narratorMode = toneKey.startsWith('abook:');
+  const narratingFromRank = narratorMode && loc.pathname.startsWith('/book/')
+    && new URLSearchParams(loc.search).get('narration') === '1';
+  const shouldAutoNarration = narratingFromRank && narrationAutoOpened.current !== `${bookId}:${toneKey}:${chapterId}`;
+  if (shouldAutoNarration) narrationAutoOpened.current = `${bookId}:${toneKey}:${chapterId}`;
   const episodeIdx = narrationEpisodes.findIndex((ep) => ep.id === narrationItemId);
   const atEpisode = episodeIdx >= 0 ? episodeIdx : narrationIndex;
   const prevDisabled = narratorMode ? atEpisode <= 0 : idx <= 0;
@@ -250,11 +318,24 @@ export default function MiniPlayer() {
     <ConfigProvider theme={antdReaderTheme}>
     <div
       ref={dockRef}
-      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}${narrationOpen ? ' narration-covered' : ''}`}
-      aria-hidden={narrationOpen || undefined}
+      className={`mini-dock${inReader ? ' in-reader' : ''}${dragging ? ' dragging' : ''}${(narrationOpen || shouldAutoNarration) ? ' narration-covered' : ''}${dockEdge ? ` docked-${dockEdge}` : ''}${dockPeek ? ' dock-peek' : ''}`}
+      aria-hidden={(narrationOpen || shouldAutoNarration) || undefined}
       style={pos ? { left: pos.x, top: pos.y } : undefined}
       onPointerDown={onPointerDown}
+      onMouseLeave={scheduleDockCollapse}
     >
+      {dockEdge && (
+        <button
+          type="button"
+          className="mini-dock-tab"
+          aria-label="展开迷你播放器"
+          title="展开迷你播放器"
+          onClick={openDocked}
+        >
+          {dockEdge === 'left' ? <CaretRightFilled /> : <CaretLeftFilled />}
+          <span>听</span>
+        </button>
+      )}
       <div className="mini-preview">
         <div className="mini-preview-track" key={previewKey}>
           <p className="prev">{currentTexts[0]}</p>
@@ -411,7 +492,7 @@ export default function MiniPlayer() {
       </div>
     </div>
     <NarrationPanel
-      open={narrationOpen}
+      open={narrationOpen || shouldAutoNarration}
       onClose={() => setNarrationOpen(false)}
       themeVars={themeVars}
       antdTheme={antdReaderTheme}

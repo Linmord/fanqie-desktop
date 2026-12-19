@@ -1,4 +1,4 @@
-import type { DramaTimePointEntry, DramaTimePointMap, ParaComment } from '@/types';
+import type { CommentSticker, CommentTitleBadge, DramaTimePointEntry, DramaTimePointMap, ParaComment } from '@/types';
 
 /**
  * 短剧接口返回的是 App 原始 JSON（data 节点原样透传），字段层级和段评完全不同，
@@ -160,11 +160,115 @@ function dramaWriterOf(tag: unknown): boolean {
   return false;
 }
 
+/** user_title_info 铺平：活动称号可以有多个，label 里带底色，icon 里带图片 */
+function parseUserTitles(tag: unknown): CommentTitleBadge[] {
+  const out: CommentTitleBadge[] = [];
+  for (const raw of arrOf(pick(tag, 'user_title_info'))) {
+    const title = asRecord(raw);
+    if (!title) continue;
+    const label = asRecord(parseJSONValue(pick(title, 'label'))) ?? asRecord(pick(title, 'label'));
+    const icon = asRecord(parseJSONValue(pick(title, 'icon'))) ?? asRecord(pick(title, 'icon'));
+    const text = strOf(pick(label, 'title_text')).trim() || strOf(pick(title, 'zh_title')).trim();
+    const iconURL = httpsOf(pick(icon, 'icon_default_url'));
+    if (!text && !iconURL) continue;
+    const badge: CommentTitleBadge = {
+      text,
+      enTitle: strOf(pick(title, 'en_title')) || undefined,
+      isAuthor: boolOf(pick(title, 'is_author_title')),
+      isVip: boolOf(pick(title, 'is_vip_title')),
+      vipLevel: titleVipLevel(raw),
+    };
+    if (iconURL) {
+      badge.icon = iconURL;
+      const width = numOf(pick(icon, 'icon_width'));
+      const height = numOf(pick(icon, 'icon_height'));
+      if (width > 0) badge.iconWidth = width;
+      if (height > 0) badge.iconHeight = height;
+    }
+    const bg = strOf(pick(label, 'bg_default_color')).trim();
+    if (bg) badge.bgColor = bg;
+    const color = strOf(pick(label, 'title_default_color')).trim();
+    if (color) badge.color = color;
+    out.push(badge);
+  }
+  return out;
+}
+
+/** 佩戴中的贴纸：is_worn 且未过期（-1 表示永久） */
+function parseUserSticker(tag: unknown): CommentSticker | null {
+  const worn = asRecord(pick(tag, 'sticker'));
+  if (!worn || !boolOf(pick(worn, 'is_worn'))) return null;
+  const expire = numOf(pick(worn, 'expire_time'));
+  if (expire !== -1 && expire * 1000 <= Date.now()) return null;
+  const sticker = asRecord(pick(worn, 'sticker'));
+  if (!sticker) return null;
+  const name = strOf(pick(sticker, 'name')).trim();
+  const url = httpsOf(pick(sticker, 'url'));
+  if (!name && !url) return null;
+  return {
+    name,
+    bgColor: strOf(pick(sticker, 'bg_color')).trim() || undefined,
+    url: url || undefined,
+    smallUrl: httpsOf(pick(sticker, 'small_url')) || undefined,
+    id: numOf(pick(sticker, 'id')) || undefined,
+  };
+}
+
 /** 列表根节点：兼容 {data:{...}} 包装、纯对象和 JSON 文本三种回包 */
 function payloadRoot(raw: unknown): Rec | null {
   const rec = asRecord(parseJSONValue(raw));
   if (!rec) return null;
   return asRecord(pick(rec, 'data')) ?? rec;
+}
+
+/** 评论配图/动图/表情包：content.image_data_list.image_data[] */
+function parseCommentImages(common: unknown): ParaComment['images'] {
+  const content = pick(common, 'content');
+  const imageList = pick(content, 'image_data_list', 'imageDataList');
+  const listRec = asRecord(imageList);
+  const rawItems = [
+    ...arrOf(pick(listRec, 'image_data', 'imageData')),
+    ...arrOf(pick(content, 'images', 'image_list', 'imageList')),
+  ];
+  if (Array.isArray(imageList)) rawItems.push(...imageList);
+  const out: ParaComment['images'] = [];
+  const seen = new Set<string>();
+  for (const raw of rawItems) {
+    const item = asRecord(raw);
+    if (!item) continue;
+    const thumbs = arrOf(pick(item, 'thumb_nails', 'thumbNails'));
+    const thumbRec = asRecord(thumbs[0]);
+    const full = httpsOf(pick(
+      item,
+      'dynamic_url', 'dynamicUrl',
+      'expand_web_url', 'expandWebUrl',
+      'web_url', 'webUrl',
+      'origin_url', 'originUrl',
+      'web_uri', 'webUri',
+      'url',
+    ));
+    const thumb = httpsOf(pick(
+      thumbRec,
+      'dynamic_url', 'dynamicUrl',
+      'web_url', 'webUrl',
+      'origin_url', 'originUrl',
+      'url',
+    )) || httpsOf(pick(item, 'web_url', 'webUrl', 'expand_web_url', 'expandWebUrl', 'url')) || full;
+    const url = full || thumb;
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const width = numOf(pick(item, 'width')) || numOf(pick(thumbRec, 'width'));
+    const height = numOf(pick(item, 'height')) || numOf(pick(thumbRec, 'height'));
+    const imageType = numOf(pick(item, 'image_type', 'imageType'));
+    out.push({
+      thumb: thumb || url,
+      url,
+      width,
+      height,
+      ...(imageType === 2 ? { sticker: true } : {}),
+    });
+  }
+  return out;
 }
 
 /** 一条短剧评论/回复 -> ParaComment */
@@ -185,6 +289,7 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
   const score = numOf(pick(expand, 'score'));
   const isWriter = dramaWriterOf(tag);
   const vipLevel = dramaVipLevelOf(tag);
+  const titleBadges = parseUserTitles(tag);
 
   return {
     id: strOf(pick(body, 'reply_id')) || strOf(pick(body, 'comment_id')),
@@ -193,7 +298,7 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
     serviceId: numOf(pick(common, 'service_id')) || dramaServiceID(numOf(pick(body, 'data_type'))),
     liked: boolOf(pick(action, 'user_digg')),
     text: strOf(deep(common, 'content', 'text')),
-    images: [],
+    images: parseCommentImages(common),
     time: numOf(pick(common, 'create_timestamp')),
     userName: strOf(pick(base, 'user_name')) || '番茄用户',
     avatar: httpsOf(pick(base, 'user_avatar')),
@@ -201,7 +306,14 @@ function buildComment(root: unknown, isReply: boolean): ParaComment {
     isVip: !!vipLevel,
     isWriter,
     vipLevel,
-    titles: [],
+    titles: titleBadges.map((badge) => badge.text).filter(Boolean),
+    titleBadges,
+    sticker: parseUserSticker(tag),
+    fanRankNum: numOf(pick(tag, 'fan_rank_num')) || undefined,
+    fanRankTitle: strOf(pick(tag, 'fan_ranklist_title')) || undefined,
+    isOwner: numOf(pick(tag, 'owner_type')) === 2,
+    authorReplied: (numOf(pick(body, 'author_reply_time')) || numOf(pick(action, 'author_reply_time')) || numOf(pick(expand, 'author_reply_time'))) > 0,
+    pinned: (numOf(pick(body, 'stick_position')) || numOf(pick(action, 'stick_position')) || numOf(pick(expand, 'stick_position'))) > 0,
     diggCount: numOf(pick(stat, 'digg_count')),
     replyCount: numOf(pick(stat, 'reply_count')),
     authorLiked: boolOf(pick(action, 'author')),
@@ -222,6 +334,8 @@ export interface DramaCommentPage {
   cursor: string;
   total: number;
   hasMore: boolean;
+  /** 上游返回了空包（连 data_list/common_list_info 都没有），可重试 */
+  transientEmpty?: boolean;
   /** 服务端要求观看满多久才能评价（秒）；接口缺省时按 App 当前规则 5 分钟 */
   watchThreshold: number;
 }
@@ -247,20 +361,23 @@ export function parseDramaCommentPage(raw: unknown, pageSize = 100): DramaCommen
       ?? pick(pick(root, 'pagination'), 'total'),
   );
   const explicit = pick(info, 'has_more', 'hasMore') ?? pick(root, 'has_more', 'hasMore');
-  const hasMore = comments.length === 0
-    ? false
-    : explicit === undefined
-      ? !!cursor || comments.length >= pageSize
-      : boolOf(explicit);
+  const hasMore = explicit === undefined
+    ? !!cursor || comments.length >= pageSize
+    : boolOf(explicit);
+  const hasListKey = ['data_list', 'comment_list', 'comments', 'list', 'item_list']
+    .some((key) => pick(root, key) !== undefined) || Array.isArray(flat);
+  const hasInfoKey = !!pick(root, 'common_list_info', 'comment_list_info', 'extra');
+  const transientEmpty = comments.length === 0 && !hasListKey && !hasInfoKey;
   const thresholdRaw = pick(pick(root, 'extra'), 'can_comment_threshold', 'canCommentThreshold');
   const watchThreshold = thresholdRaw === undefined ? 300 : Math.max(0, numOf(thresholdRaw));
-  return { comments, cursor, total, hasMore, watchThreshold };
+  return { comments, cursor, total, hasMore, watchThreshold, transientEmpty };
 }
 
 export interface DramaReplyPage {
   replies: ParaComment[];
   cursor: string;
   hasMore: boolean;
+  transientEmpty?: boolean;
 }
 
 /** 楼中楼回复 */
@@ -278,12 +395,12 @@ export function parseDramaReplyPage(raw: unknown): DramaReplyPage {
     .filter((c) => c.id || c.text);
   const cursor = strOf(pick(info, 'cursor', 'next_cursor')) || strOf(pick(root, 'cursor', 'next_cursor'));
   const explicit = pick(info, 'has_more', 'hasMore') ?? pick(root, 'has_more', 'hasMore');
-  const hasMore = replies.length === 0
-    ? false
-    : explicit === undefined
-      ? !!cursor
-      : boolOf(explicit);
-  return { replies, cursor, hasMore };
+  const hasMore = explicit === undefined ? !!cursor : boolOf(explicit);
+  const hasListKey = ['reply_list', 'replies', 'list', 'item_list']
+    .some((key) => pick(root, key) !== undefined) || Array.isArray(flat);
+  const hasInfoKey = !!pick(root, 'comment_list_info');
+  const transientEmpty = replies.length === 0 && !hasListKey && !hasInfoKey;
+  return { replies, cursor, hasMore, transientEmpty };
 }
 
 /** 发表成功后的返回：后端可能已经拍平过一次，也可能下发原始节点 */
@@ -378,6 +495,19 @@ function mapOfLists(value: unknown): Record<string, string[]> {
   return out;
 }
 
+function seriesIdsOfNovelToVideo(value: unknown): string[] {
+  const rec = asRecord(value);
+  const out: string[] = [];
+  if (!rec) return out;
+  for (const rawList of Object.values(rec)) {
+    for (const item of arrOf(rawList)) {
+      const seriesId = strOf(pick(item, 'series_id', 'seriesId'));
+      if (seriesId && !out.includes(seriesId)) out.push(seriesId);
+    }
+  }
+  return out;
+}
+
 /**
  * 把 NovelToVideoMap（章节 → 剧集）翻成 剧集 → 章节，补上服务端不给的反表。
  *
@@ -412,6 +542,7 @@ export function parseDramaTimePoint(raw: unknown): DramaTimePointMap {
   return {
     hasTtvInfo: boolOf(pick(root, 'has_ttv_info', 'hasTtvInfo')),
     matchVideoId: strOf(pick(root, 'match_video_id', 'matchVideoId')),
+    seriesIds: seriesIdsOfNovelToVideo(pick(root, 'NovelToVideoMap', 'novel_to_video_map')),
     videoCover: recordOfStrings(pick(root, 'video_cover_map', 'videoCoverMap')),
     videoToNovel,
     novelToVideo,

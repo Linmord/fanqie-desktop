@@ -1,6 +1,6 @@
 import { useRef, type ChangeEvent } from 'react';
-import { ConfigProvider, Slider, message } from 'antd';
-import { BgColorsOutlined, DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
+import { App as AntApp, ConfigProvider, Slider } from 'antd';
+import { DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { BACKGROUND_MOTIONS, type BackgroundMotion } from '@/services/backgroundLogic';
 import { useBackground } from '@/stores/background';
 import { useTheme } from '@/stores/theme';
@@ -8,6 +8,7 @@ import { useReader } from '@/stores/reader';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 
 export default function BackgroundSettingsPanel() {
+  const { message } = AntApp.useApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const imageUrl = useBackground((s) => s.imageUrl);
   const imageName = useBackground((s) => s.imageName);
@@ -37,6 +38,7 @@ export default function BackgroundSettingsPanel() {
 
   const opacityPercent = Math.round(opacity * 100);
   const dimPercent = Math.round(dim * 100);
+  const motionLabel = BACKGROUND_MOTIONS.find((item) => item.value === motion)?.label || '关闭';
 
   return (
     <ConfigProvider theme={antdTheme}>
@@ -46,10 +48,8 @@ export default function BackgroundSettingsPanel() {
         data-background-panel
         aria-busy={busy}
       >
-        <h2 className="settings-section-title"><BgColorsOutlined /> 自定义背景</h2>
-        <p className="settings-hint">
-          选择本地图片作为全应用背景；鼠标移动时提供视差与柔光反馈。图片会压缩后仅保存在本机，不会上传。
-        </p>
+        <h2 className="settings-section-title">背景</h2>
+        <p className="settings-hint">本地图片仅保存在本机，可选择铺满或适应窗口。</p>
         <div className="background-settings-layout">
           <div
             className="background-preview-card"
@@ -84,7 +84,7 @@ export default function BackgroundSettingsPanel() {
                   ? imageReady
                     ? `已加载 · ${imageName}`
                     : `正在载入预览 · ${imageName}`
-                  : imageName || 'PNG / JPG / WebP / AVIF · 最大 12MB'}
+                  : imageName || 'PNG · JPG · WebP · 12MB'}
             </em>
           </div>
           <div className="background-settings-controls">
@@ -194,41 +194,49 @@ export default function BackgroundSettingsPanel() {
                 ))}
               </div>
             </div>
-            <div className="background-option-row background-motion-row">
-              <span className="settings-label">鼠标动效</span>
-              <div className="background-seg" role="radiogroup" aria-label="背景鼠标动效">
-                {BACKGROUND_MOTIONS.map((item) => (
-                  <button
-                    type="button"
-                    key={item.value}
-                    role="radio"
-                    aria-checked={motion === item.value}
-                    className={motion === item.value ? 'active' : ''}
-                    data-motion-option={item.value}
-                    title={item.hint}
-                    onClick={() => update({ motion: item.value as BackgroundMotion })}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+            <details className="settings-disclosure">
+              <summary>
+                <span>鼠标动效</span>
+                <em>{motionLabel}</em>
+              </summary>
+              <div className="settings-disclosure-body">
+                <div className="background-option-row background-motion-row">
+                  <span className="settings-label">效果</span>
+                  <div className="background-seg" role="radiogroup" aria-label="背景鼠标动效">
+                    {BACKGROUND_MOTIONS.map((item) => (
+                      <button
+                        type="button"
+                        key={item.value}
+                        role="radio"
+                        aria-checked={motion === item.value}
+                        className={motion === item.value ? 'active' : ''}
+                        data-motion-option={item.value}
+                        title={item.hint}
+                        onClick={() => update({ motion: item.value as BackgroundMotion })}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="background-control-row">
+                  <span className="settings-label">响应速度</span>
+                  <div className="background-slider-wrap" data-control="speed">
+                    <Slider
+                      min={25}
+                      max={200}
+                      step={5}
+                      value={Math.round(speed * 100)}
+                      disabled={!imageUrl || motion === 'none'}
+                      aria-label="背景鼠标响应速度"
+                      tooltip={{ formatter: (value) => `${((value ?? 25) / 100).toFixed(2)}x` }}
+                      onChange={(value) => update({ speed: Number(value) / 100 })}
+                    />
+                    <span className="background-control-value">{speed.toFixed(2)}x</span>
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="background-control-row">
-              <span className="settings-label">响应</span>
-              <div className="background-slider-wrap" data-control="speed">
-                <Slider
-                  min={25}
-                  max={200}
-                  step={5}
-                  value={Math.round(speed * 100)}
-                  disabled={!imageUrl || motion === 'none'}
-                  aria-label="背景鼠标响应速度"
-                  tooltip={{ formatter: (value) => `${((value ?? 25) / 100).toFixed(2)}x` }}
-                  onChange={(value) => update({ speed: Number(value) / 100 })}
-                />
-                <span className="background-control-value">{speed.toFixed(2)}x</span>
-              </div>
-            </div>
+            </details>
             {error && <p className="background-settings-error" role="alert" data-background-error>{error}</p>}
             <p className="background-readable-tip">
               可读性优先：遮罩使用当前主题底色，深浅主题下文字、卡片、字幕与进度控件保持清晰对比。

@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Checkbox, ConfigProvider, Modal, message } from 'antd';
-import {
-  AppstoreOutlined, ClearOutlined, CloudDownloadOutlined, FolderOpenOutlined, ReloadOutlined,
-  SettingOutlined,
-} from '@ant-design/icons';
+import { App as AntApp, Checkbox, ConfigProvider, Modal, Slider } from 'antd';
+import { ClearOutlined, ReloadOutlined } from '@ant-design/icons';
 import * as api from '@/services/api';
 import { useReader } from '@/stores/reader';
 import { useTheme } from '@/stores/theme';
 import { SIDEBAR_TAB_LIMITS, useSidebarTabs } from '@/stores/tabs';
+import { useAccount } from '@/stores/account';
+import { usePlayerVolume } from '@/stores/playerVolume';
+import {
+  DRAMA_RATES,
+  DRAMA_RATIOS,
+  DRAMA_RATIO_LABEL,
+  DRAMA_QUALITY_OPTIONS,
+  normalizeDramaPlayerPrefs,
+  patchDramaPlayerPrefs,
+  readDramaPlayerPrefs,
+  readDramaQualityPreference,
+  writeDramaQualityPreference,
+  type DramaPlayerPrefs,
+  type DramaRatio,
+} from '@/services/playbackPrefs';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
 import BackgroundSettingsPanel from '@/components/BackgroundSettingsPanel';
+import DeviceRegistrationSettings from '@/components/DeviceRegistrationSettings';
 import { humanizeError } from '@/utils/toast';
 import type { AppPaths, CacheResource, CacheStat } from '@/types';
 
@@ -24,6 +37,29 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 const KIND_ORDER = ['chapters', 'images', 'offline', 'audio', 'drama', 'fonts'];
+
+type SettingsTab = 'general' | 'appearance' | 'storage' | 'device';
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
+  { id: 'general', label: '通用', hint: '侧栏与组件' },
+  { id: 'appearance', label: '外观', hint: '背景与动效' },
+  { id: 'storage', label: '存储', hint: '缓存清理' },
+  { id: 'device', label: '设备指纹', hint: '身份与画像' },
+];
+
+const SETTINGS_TAB_KEY = 'fanqie.settings.tab';
+
+function loadSettingsTab(): SettingsTab {
+  try {
+    const saved = window.localStorage.getItem(SETTINGS_TAB_KEY);
+    if (saved === 'general' || saved === 'appearance' || saved === 'storage' || saved === 'device') {
+      return saved;
+    }
+  } catch {
+    return 'general';
+  }
+  return 'general';
+}
 
 function kindOf(stat: CacheStat): string {
   return KIND_ORDER.find((kind) => stat.dir.toLowerCase().includes(kind)) || stat.dir;
@@ -42,10 +78,19 @@ function humanBytes(n: number): string {
 }
 
 export default function Settings() {
+  const { message } = AntApp.useApp();
   const readerTheme = useReader((state) => state.settings.theme);
   const appDark = useTheme((state) => state.dark);
   const tabLimit = useSidebarTabs((state) => state.limit);
   const setTabLimit = useSidebarTabs((state) => state.setLimit);
+  const currentAccountId = useAccount((state) => state.currentAccountId);
+  const accountName = useAccount((state) => state.user?.name || '');
+  const volume = usePlayerVolume((state) => state.volume);
+  const muted = usePlayerVolume((state) => state.muted);
+  const setVolumePercent = usePlayerVolume((state) => state.setPercent);
+  const toggleMute = usePlayerVolume((state) => state.toggleMute);
+  const [dramaQuality, setDramaQuality] = useState(() => readDramaQualityPreference());
+  const [playerPrefs, setPlayerPrefs] = useState<DramaPlayerPrefs>(() => readDramaPlayerPrefs());
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
 
@@ -62,6 +107,7 @@ export default function Settings() {
   const [resources, setResources] = useState<CacheResource[]>([]);
   const [resourceLoading, setResourceLoading] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [tab, setTab] = useState<SettingsTab>(loadSettingsTab);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -77,7 +123,13 @@ export default function Settings() {
     refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    setDramaQuality(readDramaQualityPreference());
+    setPlayerPrefs(readDramaPlayerPrefs());
+  }, [currentAccountId]);
+
   const total = useMemo(() => stats.reduce((sum, stat) => sum + stat.bytes, 0), [stats]);
+  const totalFiles = useMemo(() => stats.reduce((sum, stat) => sum + stat.files, 0), [stats]);
 
   const openCache = useCallback(async (kind: string) => {
     if (!api.canCacheResources) {
@@ -172,104 +224,259 @@ export default function Settings() {
     }
   }, [ffmpegInput, refresh]);
 
+  const changeTab = (next: SettingsTab) => {
+    setTab(next);
+    try {
+      window.localStorage.setItem(SETTINGS_TAB_KEY, next);
+    } catch {
+      return;
+    }
+  };
+
+  const changeDramaQuality = (value: string) => {
+    setDramaQuality(value);
+    writeDramaQualityPreference(value);
+  };
+
+  const changePlaybackPrefs = (patch: Partial<DramaPlayerPrefs>) => {
+    setPlayerPrefs((current) => normalizeDramaPlayerPrefs({ ...current, ...patch }));
+    patchDramaPlayerPrefs(patch);
+  };
+
+  const volumePercent = muted ? 0 : Math.round(volume * 100);
+
   return (
     <ConfigProvider theme={antdTheme}>
       <div className="settings-page" style={themeVars}>
-        <h1 className="page-title">设置</h1>
-        <BackgroundSettingsPanel />
+        <header className="settings-page-head">
+          <div className="settings-page-heading">
+            <h1 className="settings-title">设置</h1>
+            <p className="settings-page-subtitle">播放、外观、存储与设备指纹</p>
+          </div>
+          <button
+            type="button"
+            className="settings-refresh-btn"
+            onClick={refresh}
+            disabled={loading || !!busy}
+          >
+            <ReloadOutlined /> 刷新
+          </button>
+        </header>
 
-        <section className="settings-section">
-          <h2 className="settings-section-title"><AppstoreOutlined /> 侧栏标签</h2>
-          <p className="settings-hint">
-            正文、漫画、短剧、听书分别保留最近 N 个标签；例如每类 6 个，总计最多 24 个。
-          </p>
-          <div className="settings-row">
-            <span className="settings-label">每类标签上限</span>
-            <div className="settings-tab-options" role="radiogroup" aria-label="每类侧栏标签数量">
-              {SIDEBAR_TAB_LIMITS.map((value) => (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={tabLimit === value}
-                  className={`settings-tab-option${tabLimit === value ? ' active' : ''}`}
-                  key={value}
-                  onClick={() => setTabLimit(value)}
-                >
-                  {value} 个/类
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
+        <div className="settings-shell">
+          <nav className="settings-nav" aria-label="设置分类">
+            {SETTINGS_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-nav-item${tab === item.id ? ' active' : ''}`}
+                onClick={() => changeTab(item.id)}
+              >
+                <strong>{item.label}</strong>
+                <span>{item.hint}</span>
+              </button>
+            ))}
+          </nav>
 
-        <section className="settings-section">
-          <h2 className="settings-section-title"><FolderOpenOutlined /> 数据目录</h2>
-          <p className="settings-hint">
-            缓存按类型、书名或资源 ID 分目录保存；配置与登录信息仍保存在用户配置目录。
-          </p>
-          <div className="settings-row">
-            <span className="settings-label">当前目录</span>
-            <code className="settings-value" title={paths?.root}>{paths?.root || '加载中…'}</code>
-          </div>
-          <div className="settings-row">
-            <span className="settings-label">外部组件</span>
-            <code className="settings-value" title={external.ffmpeg || '未设置'}>
-              {external.ffmpeg || '未设置（使用系统 PATH）'}
-            </code>
-          </div>
-          <div className="settings-actions">
-            <button className="btn-primary" onClick={() => setDirModal(true)} disabled={!!busy}>
-              <FolderOpenOutlined /> 迁移数据目录
-            </button>
-            <button className="btn-secondary" onClick={() => setFfmpegModal(true)} disabled={!!busy}>
-              <SettingOutlined /> 设置外部组件
-            </button>
-            <button className="btn-secondary" onClick={refresh} disabled={loading || !!busy}>
-              <ReloadOutlined /> 刷新
-            </button>
-          </div>
-        </section>
-
-        <section className="settings-section">
-          <h2 className="settings-section-title"><CloudDownloadOutlined /> 缓存占用</h2>
-          <div className="settings-total">
-            <span>共 <strong>{stats.length}</strong> 类缓存 · 合计 <strong>{humanBytes(total)}</strong></span>
-            <span className="settings-hint-inline">点击某一类的「清理」后，再勾选具体书目，不会整类误删。</span>
-          </div>
-          {loading ? <InlineLoading text="正在统计缓存…" /> : (
-            <div className="settings-cache-list">
-              {stats.map((stat) => {
-                const kind = kindOf(stat);
-                return (
-                  <div className="settings-cache-row" key={stat.dir}>
-                    <div className="settings-cache-info">
-                      <span className="settings-cache-name">{stat.name}</span>
-                      <span className="settings-cache-dir" title={stat.dir}>{stat.dir}</span>
+          <div className="settings-main">
+            {tab === 'general' && (
+              <>
+                <section className="settings-section">
+                  <div className="settings-panel-head">
+                    <div>
+                      <h2 className="settings-section-title">侧栏标签</h2>
+                      <p className="settings-hint">每类保留最近标签，小说、漫画、短剧和听书互不挤占。</p>
                     </div>
-                    <div className="settings-cache-meta">
-                      <span>{stat.files} 个文件 · {humanBytes(stat.bytes)}</span>
-                      <button
-                        type="button"
-                        className="settings-cache-clear"
-                        disabled={!!busy || stat.bytes === 0}
-                        onClick={() => void openCache(kind)}
+                  </div>
+                  <div className="settings-choice-row">
+                    <span className="settings-row-label">每类保留数量</span>
+                    <div className="settings-segment" role="radiogroup" aria-label="每类侧栏标签数量">
+                      {SIDEBAR_TAB_LIMITS.map((value) => (
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={tabLimit === value}
+                          className={tabLimit === value ? 'active' : ''}
+                          key={value}
+                          onClick={() => setTabLimit(value)}
+                        >
+                          每类 {value} 个
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-panel-head">
+                    <div>
+                      <h2 className="settings-section-title">短剧与播放</h2>
+                      <p className="settings-hint">
+                        清晰度、倍速、画面比例、弹幕和音量按账号分别记忆
+                        {accountName ? `，当前账号：${accountName}` : ''}。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="settings-pref-list">
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">默认清晰度</span>
+                      <select
+                        className="settings-select"
+                        aria-label="短剧默认清晰度"
+                        value={dramaQuality}
+                        onChange={(event) => changeDramaQuality(event.target.value)}
                       >
-                        <ClearOutlined /> 清理
+                        {DRAMA_QUALITY_OPTIONS.map((option) => (
+                          <option key={option.value || 'auto'} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">默认倍速</span>
+                      <select
+                        className="settings-select"
+                        aria-label="短剧默认倍速"
+                        value={playerPrefs.rate}
+                        onChange={(event) => changePlaybackPrefs({ rate: Number(event.target.value) || 1 })}
+                      >
+                        {DRAMA_RATES.map((rate) => (
+                          <option key={rate} value={rate}>{rate}x</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">画面比例</span>
+                      <div className="settings-segment" role="radiogroup" aria-label="短剧默认画面比例">
+                        {DRAMA_RATIOS.map((value) => (
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={playerPrefs.ratio === value}
+                            className={playerPrefs.ratio === value ? 'active' : ''}
+                            key={value}
+                            onClick={() => changePlaybackPrefs({ ratio: value as DramaRatio })}
+                          >
+                            {DRAMA_RATIO_LABEL[value]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">弹幕</span>
+                      <Checkbox
+                        checked={playerPrefs.danmakuOn}
+                        onChange={(event) => changePlaybackPrefs({ danmakuOn: event.target.checked })}
+                      >
+                        {playerPrefs.danmakuOn ? '默认开启' : '默认关闭'}
+                      </Checkbox>
+                    </div>
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">播放音量</span>
+                      <div className="settings-volume-row">
+                        <Slider
+                          className="settings-volume-slider"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={volumePercent}
+                          aria-label="播放默认音量"
+                          tooltip={{ formatter: (value) => `${value ?? 0}%` }}
+                          onChange={(value) => setVolumePercent(Number(value))}
+                        />
+                        <span className="settings-volume-value">{volumePercent}%</span>
+                        <button
+                          type="button"
+                          className="settings-text-btn"
+                          onClick={toggleMute}
+                        >
+                          {muted ? '取消静音' : '静音'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-panel-head">
+                    <div>
+                      <h2 className="settings-section-title">数据与外部组件</h2>
+                      <p className="settings-hint">缓存目录和 ffmpeg 路径，只在需要迁移或使用外部组件时调整。</p>
+                    </div>
+                  </div>
+                  <div className="settings-kv-list">
+                    <div className="settings-kv">
+                      <span>数据目录</span>
+                      <code title={paths?.root}>{paths?.root || '加载中…'}</code>
+                      <button className="btn-secondary settings-row-btn" onClick={() => setDirModal(true)} disabled={!!busy}>
+                        迁移
+                      </button>
+                    </div>
+                    <div className="settings-kv">
+                      <span>ffmpeg</span>
+                      <code title={external.ffmpeg || '未设置'}>
+                        {external.ffmpeg || '使用系统 PATH'}
+                      </code>
+                      <button className="btn-secondary settings-row-btn" onClick={() => setFfmpegModal(true)} disabled={!!busy}>
+                        设置
                       </button>
                     </div>
                   </div>
-                );
-              })}
-              {stats.length === 0 && <p className="settings-empty">暂无缓存数据</p>}
-            </div>
-          )}
-        </section>
+                </section>
+              </>
+            )}
+
+            {tab === 'appearance' && <BackgroundSettingsPanel />}
+
+            {tab === 'storage' && (
+              <section className="settings-section">
+                <div className="settings-panel-head">
+                  <div>
+                    <h2 className="settings-section-title">缓存</h2>
+                    <p className="settings-hint">选择类型后，再勾选需要清理的具体书目或资源。</p>
+                  </div>
+                  <span className="settings-pill">{totalFiles} 个文件 · {humanBytes(total)}</span>
+                </div>
+                {loading ? <InlineLoading text="正在统计缓存…" /> : (
+                  <div className="settings-list">
+                    {stats.map((stat) => {
+                      const kind = kindOf(stat);
+                      return (
+                        <div className="settings-list-row" key={stat.dir}>
+                          <div className="settings-list-main">
+                            <strong>{stat.name}</strong>
+                            <span>{stat.files} 个文件</span>
+                          </div>
+                          <div className="settings-list-end">
+                            <b>{humanBytes(stat.bytes)}</b>
+                            <button
+                              type="button"
+                              className="settings-text-btn"
+                              disabled={!!busy || stat.bytes === 0}
+                              onClick={() => void openCache(kind)}
+                            >
+                              <ClearOutlined /> 清理
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {stats.length === 0 && <p className="settings-empty">暂无缓存数据</p>}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tab === 'device' && <DeviceRegistrationSettings />}
+          </div>
+        </div>
       </div>
 
       <Modal
         open={!!cacheKind}
+        className="settings-modal"
+        centered
         title={`清理${KIND_LABEL[cacheKind] || '缓存'}`}
-        width={680}
+        width={620}
         okText={`删除选中${selectedKeys.size ? `（${selectedKeys.size}）` : ''}`}
         cancelText="取消"
         onOk={() => void removeSelected()}
@@ -290,14 +497,14 @@ export default function Settings() {
                 : new Set());
             }}
           >
-            全选当前列表
+            全选
           </Checkbox>
           <span>已选 {selectedKeys.size} 项 · {humanBytes(selectedBytes)}</span>
         </div>
         <p className="settings-modal-hint">
-          默认不勾选任何内容。离线书籍、正在播放或下载中的资源可能受保护，无法删除。
+          默认不勾选任何内容。离线、正在播放或下载中的资源可能受保护。
         </p>
-        {resourceLoading ? <InlineLoading text="正在读取已保存的资源…" /> : (
+        {resourceLoading ? <InlineLoading text="正在读取资源…" /> : (
           <div className="settings-resource-list">
             {resources.map((item) => {
               const disabled = item.deletable === false || busy === 'cache';
@@ -319,7 +526,7 @@ export default function Settings() {
                     </span>
                   </span>
                   <span className="settings-resource-size">
-                    {item.files} 个文件<br />{humanBytes(item.bytes)}
+                    {item.files} 个文件 · {humanBytes(item.bytes)}
                   </span>
                 </label>
               );
@@ -331,6 +538,8 @@ export default function Settings() {
 
       <Modal
         open={dirModal}
+        className="settings-modal"
+        centered
         title="迁移数据目录"
         okText="迁移"
         cancelText="取消"
@@ -344,14 +553,16 @@ export default function Settings() {
         okButtonProps={{ disabled: !dirInput.trim() }}
       >
         <p className="settings-modal-hint">
-          把现有缓存合并复制到新目录，成功后立即切换并清理旧缓存；配置与登录信息不受影响。
+          把缓存复制到新目录，成功后切换并清理旧缓存；登录信息不受影响。
         </p>
         <input className="settings-dir-input" value={dirInput} onChange={(event) => setDirInput(event.target.value)} />
       </Modal>
 
       <Modal
         open={ffmpegModal}
-        title="设置外部组件（ffmpeg）"
+        className="settings-modal"
+        centered
+        title="设置 ffmpeg"
         okText="保存"
         cancelText="取消"
         onOk={saveFfmpeg}
@@ -363,7 +574,7 @@ export default function Settings() {
         confirmLoading={busy === 'ffmpeg'}
         okButtonProps={{ disabled: !ffmpegInput.trim() }}
       >
-        <p className="settings-modal-hint">填写 ffmpeg 可执行文件的完整路径；留空则使用系统 PATH。</p>
+        <p className="settings-modal-hint">填写 ffmpeg 可执行文件的完整路径。</p>
         <input className="settings-dir-input" value={ffmpegInput} onChange={(event) => setFfmpegInput(event.target.value)} />
       </Modal>
     </ConfigProvider>

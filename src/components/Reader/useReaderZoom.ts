@@ -12,7 +12,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'));
 }
 
-export function useReaderZoom(scope: 'reader' | 'comic' = 'reader') {
+export function useReaderZoom(scope: 'reader' | 'comic' = 'reader', enabled = true) {
   const zoomKey = scope === 'comic' ? 'comicZoom' : 'readerZoom';
   const savedZoom = useReader((s) => s.settings[zoomKey]);
   const updateSettings = useReader((s) => s.updateSettings);
@@ -85,6 +85,7 @@ export function useReaderZoom(scope: 'reader' | 'comic' = 'reader') {
   }, [savedZoom, zoomKey]);
 
   useEffect(() => {
+    if (!enabled) return;
     const onWheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey) || isEditableTarget(event.target)) return;
       event.preventDefault();
@@ -112,7 +113,7 @@ export function useReaderZoom(scope: 'reader' | 'comic' = 'reader') {
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [bump, reset]);
+  }, [bump, reset, enabled]);
 
   // 离开阅读器时把还在 debounce 里的缩放落盘
   useEffect(() => () => {

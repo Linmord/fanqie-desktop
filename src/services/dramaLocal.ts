@@ -1,4 +1,4 @@
-import { patchAppState, readAppState } from './appState';
+import { patchAccountState, readAccountState } from './accountState';
 import type { Book, BookshelfItem } from '@/types';
 
 /** 本地短剧观看记录：云端阅读历史只收书，短剧进度靠这份清单补进「历史」。 */
@@ -17,7 +17,6 @@ export interface LocalDramaRecord {
   updatedAt: string;
 }
 
-const KEY = 'fanqie.drama.history.v1';
 const STATE_KEY = 'dramaHistory';
 const PROGRESS_STATE_KEY = 'dramaProgress';
 const LIMIT = 80;
@@ -54,17 +53,9 @@ export function addDramaWatchSeconds(seriesId: string, userId: string, delta: nu
 }
 
 export function readLocalDramaHistory(): LocalDramaRecord[] {
-  const saved = readAppState()[STATE_KEY];
+  const saved = readAccountState<unknown>(STATE_KEY, undefined);
   if (Array.isArray(saved)) return normalizeDramaRecords(saved);
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter((it): it is LocalDramaRecord => !!it && typeof it === 'object' && !!it.seriesId)
-      .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 function normalizeDramaRecords(value: unknown): LocalDramaRecord[] {
@@ -76,12 +67,7 @@ function normalizeDramaRecords(value: unknown): LocalDramaRecord[] {
 }
 
 function writeLocalDramaHistory(items: LocalDramaRecord[]) {
-  void patchAppState({ [STATE_KEY]: items.slice(0, LIMIT) });
-  try {
-    localStorage.setItem(KEY, JSON.stringify(items.slice(0, LIMIT)));
-  } catch {
-    /* 存不下只影响本地历史，不影响播放 */
-  }
+  void patchAccountState({ [STATE_KEY]: items.slice(0, LIMIT) });
 }
 
 export function rememberDramaWatch(input: Omit<LocalDramaRecord, 'updatedAt'>) {
@@ -141,7 +127,7 @@ export function importCloudDramaProgress(items: BookshelfItem[]): LocalDramaReco
     .slice(0, LIMIT);
   writeLocalDramaHistory(next);
 
-  const saved = readAppState()[PROGRESS_STATE_KEY];
+  const saved = readAccountState<unknown>(PROGRESS_STATE_KEY, undefined);
   const map = saved && typeof saved === 'object'
     ? { ...(saved as Record<string, { videoId: string; index: number; time: number }>) }
     : {};
@@ -149,7 +135,7 @@ export function importCloudDramaProgress(items: BookshelfItem[]): LocalDramaReco
     if (!record.videoId) continue;
     map[record.seriesId] = { videoId: record.videoId, index: record.index, time: record.time };
   }
-  void patchAppState({ [PROGRESS_STATE_KEY]: map });
+  void patchAccountState({ [PROGRESS_STATE_KEY]: map });
   return next;
 }
 

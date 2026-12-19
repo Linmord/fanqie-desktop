@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useReader, prefetchChapter } from '@/stores/reader';
 import { useBookshelf } from '@/stores/bookshelf';
@@ -11,6 +12,8 @@ import {
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
+import { peekCatalog } from '@/services/catalog';
+import { readLocalAudioHistory } from '@/services/audioLocal';
 import { registerReaderPageTurn } from '@/services/readerPageTurn';
 import CommentDrawer from '@/components/CommentDrawer';
 import InlineLoading from '@/components/InlineLoading';
@@ -36,6 +39,7 @@ import { autoReadPauseReasons } from '@/components/Reader/autoReadEngine';
 import AutoReadProgressBar from '@/components/Reader/AutoReadProgressBar';
 import { useDragScroll } from '@/components/Reader/useDragScroll';
 import { resolveReaderPointerHit } from '@/components/Reader/pointerHit';
+import { readerSideZoneAt } from '@/components/Reader/pointerGeometry';
 import { useTheme } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -88,6 +92,8 @@ export default function Reader() {
   const containerRef = useRef<HTMLDivElement>(null);
   // 深链参数：/reader/<bookId>?chapter=<itemId>&para=<paraIndex>
   const [searchParams, setSearchParams] = useSearchParams();
+  const listenMode = searchParams.get('listen') === '1';
+  const abookParam = (searchParams.get('abook') || '').trim();
   const fontsReady = useFonts((s) => s.ready);
   const appDark = useTheme((s) => s.dark);
   const [commentPara, setCommentPara] = useState<CommentPara | null>(null);
@@ -107,6 +113,7 @@ export default function Reader() {
   const [sideHot, setSideHot] = useState<'left' | 'right' | null>(null);
   const [pointerIdle, setPointerIdle] = useState(false);
   const pointerIdleTimerRef = useRef(0);
+  const pressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const sideBoundsRef = useRef<{
     left: number;
     right: number;
@@ -518,17 +525,20 @@ export default function Reader() {
   const tabCover = shelfBook?.cover || currentComicInfo?.cover || '';
   const tabComic = currentComicInfo?.comic ?? !!shelfBook?.comic;
   const tabAudio = useAudio((s) => s.open && s.bookId === bookId);
+  const tabTone = useAudio((s) => (s.open && s.bookId === bookId ? s.toneKey : ''));
   const tabChapterId = currentId || chapterId;
   useEffect(() => {
     if (!bookId || !tabChapterId || !tabTitle || shelfBook?.drama) return;
+    const audioQuery = new URLSearchParams({ listen: '1' });
+    if (tabTone.startsWith('abook:')) audioQuery.set('abook', tabTone.slice(6));
     openSidebarTab({
       bookId,
       title: tabTitle,
       cover: tabCover,
       kind: tabAudio ? 'audio' : tabComic ? 'comic' : 'novel',
-      href: `/reader/${bookId}/${tabChapterId}`,
+      href: `/reader/${bookId}/${tabChapterId}${tabAudio ? `?${audioQuery.toString()}` : ''}`,
     });
-  }, [bookId, tabChapterId, tabTitle, tabCover, tabComic, tabAudio, shelfBook?.drama, openSidebarTab]);
+  }, [bookId, tabChapterId, tabTitle, tabCover, tabComic, tabAudio, tabTone, shelfBook?.drama, openSidebarTab]);
 
   const updateProgress = useBookshelf((s) => s.updateProgress);
   const savePosition = useBookshelf((s) => s.savePosition);
@@ -708,6 +718,8 @@ export default function Reader() {
   else if (!returnAudioHandledRef.current) returnAudioRef.current = true;
   const pageTurnBridgeRef = useRef<(dir: 1 | -1) => boolean>(() => false);
   const [wakeTick, setWakeTick] = useState(0);
+  const autoListenOnceRef = useRef('');
+  const [originCheckedFor, setOriginCheckedFor] = useState('');
 
   // 「自动」跟随：用户一操作就暂停跟随，停手 5s 或鼠标离开后再回到听书位置
   const [autoHold, setAutoHold] = useState(false);
@@ -1053,6 +1065,60 @@ export default function Reader() {
       }
     })();
   }, [bookId, chapterId, loadChapters, jump, syncAudioChapter, markUserBusy]);
+
+  // 有声版 id 进到 /reader 时，后台解析原小说 id 并原地替换路由（正文已在加载，不阻塞点击）。
+  useEffect(() => {
+    if (!bookId || !listenMode || abookParam) return;
+    let alive = true;
+    void api.audioOrigin(bookId).then((origin) => {
+      if (!alive) return;
+      const nid = origin?.novelId || '';
+      if (nid && nid !== bookId) {
+        nav(`/reader/${encodeURIComponent(nid)}?listen=1`, { replace: true });
+        return;
+      }
+      setOriginCheckedFor(bookId);
+    }).catch(() => {
+      if (alive) setOriginCheckedFor(bookId);
+    });
+    return () => { alive = false; };
+  }, [bookId, nav, listenMode, abookParam]);
+
+  // /reader/:bookId?listen=1：从听书榜/听书推荐/书架点进来，直接落到正文并自动起播；
+  // 拿到真人主播音色立即弹口播稿（不等音频加载）；AI 书走 TTS 就在正文里听书阅读。
+  useEffect(() => {
+    if (!bookId || !listenMode) return;
+    const savedAudio = readLocalAudioHistory().find((record) => record.book.id === bookId);
+    const savedTone = savedAudio?.toneKey
+      || (savedAudio?.abookId ? `abook:${savedAudio.abookId}` : '');
+    if (!abookParam && !savedAudio && originCheckedFor !== bookId) return;
+    if (!currentId || !segments.some((g) => g.chapter.id === currentId)) return;
+    const sameAdaptation = !!savedAudio && (
+      !abookParam
+      || savedAudio.abookId === abookParam
+      || savedTone === `abook:${abookParam}`
+    );
+    const resumeChapterId = sameAdaptation
+      && savedAudio?.chapterId
+      && segments.some((g) => g.chapter.id === savedAudio.chapterId)
+      ? savedAudio.chapterId
+      : currentId;
+    const resumeEpisode = sameAdaptation ? savedAudio?.episodeId || '' : '';
+    const resumeSec = sameAdaptation ? Math.max(0, Number(savedAudio?.positionSec) || 0) : 0;
+    const au = useAudio.getState();
+    const wantedTone = abookParam ? `abook:${abookParam}` : savedTone;
+    if (au.open && au.bookId === bookId && (!wantedTone || au.toneKey === wantedTone)) return;
+    const key = `${bookId}:${resumeChapterId}:${abookParam}:${resumeEpisode}`;
+    if (autoListenOnceRef.current === key) return;
+    autoListenOnceRef.current = key;
+    const title = peekCatalog(bookId)?.book?.title || bookTitle || bookId;
+    void au.start({
+      bookId, bookTitle: title, chapterId: resumeChapterId, para: 0, autoNarration: true,
+      ...(wantedTone ? { toneKey: wantedTone } : {}),
+      ...(resumeEpisode ? { episodeId: resumeEpisode } : {}),
+      ...(resumeSec > 0 ? { resumeSec } : {}),
+    });
+  }, [bookId, bookTitle, currentId, segments, listenMode, abookParam, originCheckedFor]);
 
   // 切换滚动 / 翻页：按当前读到的段落重新打开。必须在渲染时就记下位置——
   // 新模式的视图先挂载，会把 posRef 改写成它的第一页 / 视口顶部。
@@ -1475,16 +1541,25 @@ export default function Reader() {
     }
   };
 
-  /** 两侧留白命中：返回上一页/下一页方向；命中不到返回 null */
+  /** 两侧热区绕开正文段落：文字优先给双击听书/选区，留白与滚动条边缘才触发翻页。 */
   const detectSideAt = useCallback((x: number, y: number): 'left' | 'right' | null => {
     const root = containerRef.current;
     const bounds = sideBoundsRef.current;
     if (!root || !bounds) return null;
     const target = document.elementFromPoint(x, y) as HTMLElement | null;
-    if (!target || !root.contains(target)) return null;
-    if (target.closest('button,a,input,textarea,select,label,[role="button"],[role="slider"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzone,.reader-sidezone,.narration-stage,.para-comment,.mini-player')) return null;
-    if (!target.closest('.reader-paged,.reader-page-view,.reader-body,.reader-text,.reader-seg,.comic-strip,.comic-paged,.comic-view,.comic-page-block,.comic-img')) return null;
+    const inRoot = !!target && root.contains(target);
+    if (target && !inRoot) {
+      // 系统滚动条有时把命中目标报成 html/body；真正的弹层/抽屉仍在 root 外，必须拦截。
+      const viewportChrome = target === document.documentElement || target === document.body;
+      if (!viewportChrome) return null;
+    }
+    if (inRoot && target.closest('button,a,input,textarea,select,label,[role="button"],[role="slider"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzone,.reader-hotzones,.narration-stage,.para-comment,.mini-player')) return null;
+    if (inRoot && target.closest('.reader-para,.reader-chapter-title')) return null;
     const vw = window.innerWidth;
+    const zoneSide = readerSideZoneAt(x, vw);
+    if (zoneSide) return zoneSide;
+    if (!inRoot) return null;
+    if (!target.closest('.reader-paged,.reader-page-view,.reader-body,.reader-text,.reader-seg,.comic-strip,.comic-paged,.comic-view,.comic-page-block,.comic-img')) return null;
     const inMargin = x < bounds.left - 2 || x > bounds.right + 2;
     const halfBottom = x < vw / 2 ? bounds.bottomLeft : bounds.bottomRight;
     const inBottom = bounds.bottomEnabled && halfBottom > 0 && y > halfBottom + 6;
@@ -1702,8 +1777,16 @@ export default function Reader() {
 
   const handleReaderClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    const press = pressOriginRef.current;
+    pressOriginRef.current = null;
+    if (press && (Math.abs(e.clientX - press.x) > 6 || Math.abs(e.clientY - press.y) > 6)) return;
+    if (window.getSelection()?.toString().trim()) return;
     const side = detectSideAt(e.clientX, e.clientY);
     if (side) {
+      if (e.detail > 1) {
+        e.stopPropagation();
+        return;
+      }
       if (showChrome) {
         setChromeVisible(false);
         setChromeHover(false);
@@ -1715,7 +1798,7 @@ export default function Reader() {
     }
     if (!showChrome) return;
     const target = e.target as HTMLElement;
-    if (target.closest('button,a,input,textarea,select,label,[role="button"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzones,.reader-sidezone,.narration-stage,.para-comment,.mini-player')) return;
+    if (target.closest('button,a,input,textarea,select,label,[role="button"],.ant-slider,.ant-select,.ant-popover,.ant-dropdown,.ant-drawer,.ant-modal,.ant-tooltip,.reader-header,.reader-nav,.audio-bar,.reader-fab-group,.reader-search,.reader-hotzones,.narration-stage,.para-comment,.mini-player')) return;
     if (target.closest('.reader-paged,.reader-page-view,.reader-body,.reader-text,.comic-strip,.comic-paged,.comic-view,.comic-page-block,.comic-img')) {
       setChromeVisible(false);
       setChromeHover(false);
@@ -1928,8 +2011,11 @@ export default function Reader() {
     }
   };
   const comicLoading = isComic && !!comicPrep && comicPrep.done < comicPrep.total;
-  const navLoading = isComic ? comicLoading : !curReady;
-  const navPageLabel = navLoading
+  const openingBook = !isComic && !loadError && segments.length === 0;
+  const navLoading = isComic ? comicLoading : (!curReady && !openingBook);
+  const navPageLabel = openingBook
+    ? ''
+    : navLoading
     ? (comicLoading
       ? `正在加载本话 ${comicPrep?.done ?? 0} / ${comicPrep?.total ?? 0} 页`
       : '正在加载本章…')
@@ -1955,6 +2041,7 @@ export default function Reader() {
           ['--para-indent' as string]: settings.indent ? '2em' : '0',
         }}
         onPointerDown={(e) => {
+          pressOriginRef.current = { x: e.clientX, y: e.clientY };
           if (e.pointerType === 'mouse') wakePointer();
           if (isAudioControlTarget(e.target)) {
             // 听书条、主播分集面板里的上一集/下一集/选集都是明确的音频指令，
@@ -2011,33 +2098,41 @@ export default function Reader() {
         }}
       >
         <AutoReadProgressBar handle={autoReadHandle} active={autoRun} pauseReasons={pauseReasons} />
-        <div className="reader-hotzones" data-reader-hotzones aria-label="页边快捷手势">
-          {[
-            ['top-left', '返回', () => nav(-1)],
-            ['top-right', '菜单', () => setChromeVisible(true)],
-            ['bottom-left', '切换配色', cycleReaderTheme],
-          ].map(([id, label, action]) => (
-            <div key={id as string} className={`reader-hotzone-slot reader-hotzone-slot-${id}`}>
-              <button
-                type="button"
-                className={`reader-hotzone reader-hotzone-${id}`}
-                data-reader-hotzone={id as string}
-                aria-label={label as string}
-                onClick={action as () => void}
-              >
-                <span className="reader-hotzone-shade" />
-              </button>
-              <span className="reader-hotzone-hint">{label as string}</span>
-            </div>
-          ))}
+        {createPortal(
           <div
-            className="reader-hotzone-slot reader-hotzone-slot-bottom-right is-reserved"
-            data-reader-hotzone="bottom-right"
-            aria-hidden="true"
+            className={`reader-hotzones${pointerIdle ? ' pointer-idle' : ''}`}
+            data-reader-hotzones
+            aria-label="页边快捷手势"
+            style={readerThemeStyle}
           >
-            <span className="reader-hotzone-shade" />
-          </div>
-        </div>
+            {[
+              ['top-left', '返回', () => nav(-1)],
+              ['top-right', '菜单', () => setChromeVisible(true)],
+              ['bottom-left', '切换配色', cycleReaderTheme],
+            ].map(([id, label, action]) => (
+              <div key={id as string} className={`reader-hotzone-slot reader-hotzone-slot-${id}`}>
+                <button
+                  type="button"
+                  className={`reader-hotzone reader-hotzone-${id}`}
+                  data-reader-hotzone={id as string}
+                  aria-label={label as string}
+                  onClick={action as () => void}
+                >
+                  <span className="reader-hotzone-shade" />
+                </button>
+                <span className="reader-hotzone-hint">{label as string}</span>
+              </div>
+            ))}
+            <div
+              className="reader-hotzone-slot reader-hotzone-slot-bottom-right is-reserved"
+              data-reader-hotzone="bottom-right"
+              aria-hidden="true"
+            >
+              <span className="reader-hotzone-shade" />
+            </div>
+          </div>,
+          document.body,
+        )}
         <div className={`reader-sidezone reader-sidezone-left${sideHot === 'left' ? ' active' : ''}`} aria-hidden="true">
           <span className="reader-sidezone-shade" />
           <span className="reader-sidezone-hint">{mangaSideSwap ? '下一页' : '上一页'}</span>
@@ -2213,9 +2308,22 @@ export default function Reader() {
                 </button>
               </div>
             ) : (
-              <div className="loading">
-                <InlineLoading text="正在打开…" />
-                <ProgressBar />
+              <div className="reader-opening" role="status" aria-live="polite">
+                <div className="reader-opening-book" aria-hidden="true">
+                  <span className="reader-opening-cover left" />
+                  <span className="reader-opening-cover right" />
+                  <span className="reader-opening-page left" />
+                  <span className="reader-opening-page right" />
+                  <span className="reader-opening-spine" />
+                  {[1, 2, 3].map((leaf) => (
+                    <span key={leaf} className={`reader-opening-leaf reader-opening-leaf-${leaf}`}>
+                      <span className="reader-opening-leaf-face front" />
+                      <span className="reader-opening-leaf-face back" />
+                    </span>
+                  ))}
+                </div>
+                <div className="reader-opening-title">正在翻开书页</div>
+                <div className="reader-opening-hint">正在整理章节内容…</div>
               </div>
             )
           ) : (
@@ -2308,14 +2416,11 @@ export default function Reader() {
                 navSliderPick(v);
               }}
             />
-            <span className={`reader-nav-page${navLoading ? ' busy' : ''}`}>{navPageLabel}</span>
-            {navLoading && (
-              <ProgressBar
-                className="reader-nav-progress"
-                value={isComic && comicPrep && comicPrep.total
-                  ? comicPrep.done / comicPrep.total
-                  : undefined}
-              />
+            {navPageLabel && (
+              <span className={`reader-nav-page${navLoading ? ' busy' : ''}`}>
+                {navLoading && <i className="reader-nav-busy-dot" aria-hidden="true" />}
+                {navPageLabel}
+              </span>
             )}
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 import { Button, ConfigProvider, Empty, Input, Popover, Spin, Tabs } from 'antd';
 import {
   CaretRightFilled, CheckCircleFilled, ClockCircleOutlined, CloseOutlined, LoadingOutlined,
@@ -9,6 +10,7 @@ import {
 import type { ThemeConfig } from 'antd';
 import type { ReaderThemeStyle } from '@/components/Reader/readerTheme';
 import { fontStackOf } from '@/components/Reader/options';
+import { ZoomHint, useReaderZoom } from '@/components/Reader/useReaderZoom';
 import AudioVolumeControl from '@/components/AudioVolumeControl';
 import { AUDIO_RATES, useAudio } from '@/stores/audio';
 import { audioJobKey, useAudioDownloads } from '@/stores/audioDownloads';
@@ -24,12 +26,18 @@ const clock = (seconds: number) => {
   return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 };
 
-export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: {
+export default function NarrationPanel({
+  open, starting = false, title, allowBackgroundInteraction = false, onClose, themeVars, antdTheme,
+}: {
   open: boolean;
+  starting?: boolean;
+  title?: string;
+  allowBackgroundInteraction?: boolean;
   onClose: () => void;
   themeVars: ReaderThemeStyle;
   antdTheme: ThemeConfig;
 }) {
+  const loc = useLocation();
   const episodes = useAudio((s) => s.narrationEpisodes);
   const currentItem = useAudio((s) => s.narrationItemId);
   const currentIndex = useAudio((s) => s.narrationIndex);
@@ -50,15 +58,22 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   const time = useAudio((s) => s.time);
   const rate = useAudio((s) => s.rate);
   const tones = useAudio((s) => s.tones);
+  const bookMode = useAudio((s) => s.bookMode);
+  const chapterTitle = useAudio((s) => s.chapterTitle);
+  // 纯 AI 书，或混合书里当前选的是 AI 音色，都不显示主播分集/口播稿
+  const isAiMode = bookMode === 'ai' || (bookMode !== 'unknown' && !toneKey.startsWith('abook:'));
   const changeRate = useAudio((s) => s.changeRate);
   const changeTone = useAudio((s) => s.changeTone);
   const toggle = useAudio((s) => s.toggle);
   const step = useAudio((s) => s.step);
   const sleepTimer = useAudio((s) => s.sleepTimer);
   const readerFont = useReader((s) => s.settings.fontFamily);
-  const readerZoom = useReader((s) => s.settings.readerZoom);
   const fontsReady = useFonts((s) => s.ready);
   const fontStack = fontStackOf(readerFont, fontsReady);
+  const { zoom: readerZoom, hint: zoomHint } = useReaderZoom(
+    'reader',
+    open && !loc.pathname.startsWith('/reader/'),
+  );
   const narrationZoom = Number.isFinite(readerZoom) && readerZoom > 0 ? readerZoom : 1;
   const [tab, setTab] = useState('script');
   const [query, setQuery] = useState('');
@@ -67,15 +82,17 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   const downloadMark = audioJob ? `${audioJob.state}:${audioJob.done}:${audioJob.failed}` : '';
   const activeRef = useRef<HTMLButtonElement>(null);
   const autoTextAttemptRef = useRef('');
+  const followTimerRef = useRef(0);
   const [fullscreen, setFullscreen] = useState(true);
+  const [followPaused, setFollowPaused] = useState(false);
 
   useEffect(() => {
     void useFonts.getState().ensure(readerFont);
   }, [readerFont]);
 
   useEffect(() => {
-    if (open && toneKey.startsWith('abook:') && !episodes.length) void loadCatalog();
-  }, [open, toneKey, episodes.length, loadCatalog]);
+    if (open && !isAiMode && toneKey.startsWith('abook:') && !episodes.length) void loadCatalog();
+  }, [open, isAiMode, toneKey, episodes.length, loadCatalog]);
 
   useEffect(() => {
     const abookId = toneKey.startsWith('abook:') ? toneKey.slice(6) : '';
@@ -101,15 +118,27 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   }, [open, bookId, bookTitle, toneKey, episodes, downloadMark, audioJob?.toneLabel]);
 
   useEffect(() => {
-    if (!open || tab !== 'script') return;
+    if (!open || tab !== 'script' || followPaused) return;
     activeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [open, tab, activePara, currentItem]);
+  }, [open, tab, activePara, currentItem, followPaused]);
+
+  useEffect(() => {
+    if (open && tab === 'script') return;
+    window.clearTimeout(followTimerRef.current);
+    followTimerRef.current = 0;
+    setFollowPaused(false);
+  }, [open, tab]);
+
+  useEffect(() => () => {
+    window.clearTimeout(followTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (!open) {
       autoTextAttemptRef.current = '';
       return;
     }
+    if (isAiMode) return;
     if (loadingText) {
       if (currentItem) autoTextAttemptRef.current = currentItem;
       return;
@@ -120,7 +149,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
     ) return;
     autoTextAttemptRef.current = currentItem;
     retryText();
-  }, [open, tab, currentItem, loadingText, script.length, textError, textPending, retryText]);
+  }, [open, isAiMode, tab, currentItem, loadingText, script.length, textError, textPending, retryText]);
 
   useEffect(() => {
     if (!open) {
@@ -177,10 +206,30 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
     setTab('script');
   };
 
+  const stopFollowForWheel = () => {
+    window.clearTimeout(followTimerRef.current);
+    followTimerRef.current = 0;
+    setFollowPaused(true);
+  };
+
+  const resumeFollowLater = () => {
+    if (!followPaused) return;
+    window.clearTimeout(followTimerRef.current);
+    followTimerRef.current = window.setTimeout(() => {
+      followTimerRef.current = 0;
+      setFollowPaused(false);
+    }, 3000);
+  };
+
   const episodeAt = episodes.findIndex((episode) => episode.id === currentItem);
   const activeEpisode = episodeAt >= 0 ? episodeAt : currentIndex;
+  const activeEpisodeTitle = episodes[activeEpisode]?.title
+    || (currentIndex >= 0 ? `当前第 ${currentIndex + 1} 集` : '')
+    || (isAiMode ? chapterTitle : '');
+  const headerTitle = title || bookTitle || (isAiMode ? 'AI 朗读' : '真人主播');
   const pct = Number.isFinite(time.total) && time.total > 0 ? (time.cur / time.total) * 100 : 0;
   const narratorTones = tones.filter((tone) => tone.kind === 'narrator');
+  const toneChoices = isAiMode ? tones.filter((tone) => tone.kind === 'tts') : narratorTones;
   const sleepActive = (mode: 'chapters' | 'minutes', n: number) =>
     sleepTimer?.mode === mode && sleepTimer.n === n;
   const sleepLabel = sleepTimer
@@ -192,7 +241,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
   return createPortal(
     <ConfigProvider theme={antdTheme} getPopupContainer={() => (document.querySelector('.narration-stage') as HTMLElement) || document.body}>
       <div
-        className={`narration-stage${fullscreen ? ' fullscreen' : ''}`}
+        className={`narration-stage${fullscreen ? ' fullscreen' : ''}${allowBackgroundInteraction ? ' split-interactive' : ''}`}
         style={{
           ...themeVars,
           ['--narration-font' as string]: fontStack,
@@ -201,21 +250,29 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
         data-reader-theme={themeVars.themeName}
         role="dialog"
         aria-modal="true"
-        aria-label="真人主播"
+        aria-label={isAiMode ? 'AI 朗读' : '真人主播'}
       >
         <div className="narration-panel">
           <div className="narration-panel-header">
             <button className="narration-panel-close" onClick={onClose} aria-label="关闭"><CloseOutlined /></button>
-            <strong>真人主播</strong>
-            {currentIndex >= 0 && <small>当前第 {currentIndex + 1} 集</small>}
-            <button
-              className="narration-panel-fullscreen"
-              onClick={() => setFullscreen((value) => !value)}
-              aria-label={fullscreen ? '退出全屏' : '全屏'}
-            >
-              {fullscreen ? '退出全屏' : '全屏'}
-            </button>
+            <strong>{headerTitle}</strong>
+            {activeEpisodeTitle && <small>{activeEpisodeTitle}</small>}
+            <div className="narration-header-actions">
+              <button
+                className="narration-panel-fullscreen"
+                onClick={() => setFullscreen((value) => !value)}
+                aria-label={fullscreen ? '退出全屏' : '全屏'}
+              >
+                {fullscreen ? '退出全屏' : '全屏'}
+              </button>
+            </div>
           </div>
+      {isAiMode ? (
+        <div className="narration-ai-note">
+          <ReadOutlined />
+          <p>本书是 AI 音色朗读，没有真人主播口播稿与分集目录。</p>
+        </div>
+      ) : (
       <Tabs
         activeKey={tab}
         onChange={setTab}
@@ -261,8 +318,10 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
             label: <span><ReadOutlined /> 本集字幕</span>,
             children: (
               <div className="narration-script-wrap">
-                {loadingText && !script.length && (
-                  <div className="narration-state"><Spin size="small" /> 正在加载主播口播稿…</div>
+                {(loadingText || starting) && !script.length && (
+                  <div className="narration-state">
+                    <Spin size="small" /> {starting ? '正在打开真人主播…' : '正在加载主播口播稿…'}
+                  </div>
                 )}
                 {textError && !script.length && (
                   <div className="narration-state">
@@ -270,7 +329,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                     <Button size="small" onClick={retryText}>重试</Button>
                   </div>
                 )}
-                {(textPending || (!loadingText && !textError && !script.length)) && (
+                {!starting && (textPending || (!loadingText && !textError && !script.length)) && (
                   <div className="narration-state">
                     <span>本集文稿正在制作中，请耐心等待；不影响音频收听</span>
                     <Button size="small" onClick={retryText}>重新检查</Button>
@@ -279,6 +338,10 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                 {!!script.length && (
                   <div
                     className="narration-script"
+                    onWheel={(event) => {
+                      if (event.deltaY !== 0) stopFollowForWheel();
+                    }}
+                    onMouseLeave={resumeFollowLater}
                   >
                     {script.map((para) => {
                       const active = para.index === activePara;
@@ -287,9 +350,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                           key={`${para.index}:${para.idx}`}
                           ref={active ? activeRef : undefined}
                           className={`narration-para${active ? ' active' : ''}`}
-                          onClick={() => {
-                            seekPara(para.index);
-                          }}
+                          onClick={() => seekPara(para.index)}
                         >
                           {para.text}
                         </button>
@@ -299,9 +360,11 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                 )}
                 {!!script.length && (
                   <div className="narration-script-hint">
-                    {canTurnReaderPage(bookId)
-                      ? '点击任意段落跳转；上下切段，左右翻页'
-                      : '点击任意段落跳转；上下切段，左右快退/快进 10 秒'}
+                    {followPaused
+                      ? '已暂停跟随，鼠标离开字幕 3 秒后恢复'
+                      : canTurnReaderPage(bookId)
+                        ? '点击任意段落跳转；上下切段，左右翻页'
+                        : '点击任意段落跳转；上下切段，左右快退/快进 10 秒'}
                   </div>
                 )}
               </div>
@@ -309,6 +372,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
           },
         ]}
       />
+      )}
         <div className="narration-player-bar">
           <div className="narration-player-line">
             <span>{clock(time.cur)}</span>
@@ -345,7 +409,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
               placement="top"
               content={(
                 <div className="mini-tone-list">
-                  {narratorTones.length ? narratorTones.map((tone) => (
+                  {toneChoices.length ? toneChoices.map((tone) => (
                     <button
                       key={tone.key}
                       className={`mini-tone-item${tone.key === toneKey ? ' active' : ''}`}
@@ -354,7 +418,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
                       {tone.title}
                     </button>
                   )) : (
-                    <div className="mini-tone-item">暂无真人主播音色</div>
+                    <div className="mini-tone-item">{isAiMode ? '暂无 AI 音色' : '暂无真人主播音色'}</div>
                   )}
                 </div>
               )}
@@ -447,6 +511,7 @@ export default function NarrationPanel({ open, onClose, themeVars, antdTheme }: 
           </div>
         </div>
         </div>
+        <ZoomHint value={zoomHint} />
       </div>
     </ConfigProvider>,
     document.body,

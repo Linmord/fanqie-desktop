@@ -4,7 +4,7 @@
  * 网关地址与令牌：托管时由 fanqie-server 把 window.__FANQIE_WS__ 注入 index.html；
  * vite dev 时页面在 5173、网关默认在 8787，令牌用 ?token= 或 localStorage 里的值。
  */
-import type { AppPaths, CacheResource, CacheStat, UpdateInfo,
+import type { AppPaths, CacheResource, CacheStat, DeviceInfo, DeviceRegistration, UpdateInfo,
   Appearance,
   AudioNarration,
   AudioTimepoint,
@@ -259,6 +259,11 @@ export const ws: NativeAPI = {
   commentEmojis: () => call<Record<string, string>>('commentEmojis'),
 
   audioTones: (bookId) => call<AudioTone[]>('audioTones', { bookId }),
+  audioOrigin: (bookId) => call('audioOrigin', { bookId }) as Promise<{
+    novelId: string;
+    audioBookId: string;
+    fromAudio: boolean;
+  }>,
   audioPlayInfo: (itemId, toneId) => call<{ url: string; backupUrl: string }>('audioPlayInfo', { itemId, toneId }),
   audioTimepoints: (bookId, itemId, toneId) => call<AudioTimepoint[]>('audioTimepoints', { bookId, itemId, toneId }),
   audioNarration: (bookId, itemId, abookId) =>
@@ -285,9 +290,15 @@ export const ws: NativeAPI = {
   recommend: () => call<{ title: string; books: Book[] }[]>('recommend'),
   rankBoards: () => call<RankBoardMeta[]>('rankBoards'),
   rankBoard: (id, limit = 0) => call<RankBoardResult>('rankBoard', { id, limit }),
-  dramaPlay: (seriesId, videoId = '') => call<DramaPlay>('dramaPlay', { seriesId, videoId }),
-  dramaCached: (videoIds) =>
-    call<{ items: import('@/types').DramaCachedFile[] }>('dramaCached', { videoIds }),
+  dramaPlay: (seriesId, videoId = '', quality = '') =>
+    call<DramaPlay>('dramaPlay', { seriesId, videoId, quality }),
+  dramaResolutions: (videoId) =>
+    call<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }>(
+      'dramaResolutions',
+      { videoId },
+    ),
+  dramaCached: (videoIds, quality = '') =>
+    call<{ items: import('@/types').DramaCachedFile[] }>('dramaCached', { videoIds, quality }),
   dramaDownload: (videoId, meta) =>
     call<import('@/types').DramaDownloadState>('dramaDownload', { videoId, ...(meta || {}) }),
   dramaDownloadStatus: (videoId) =>
@@ -306,6 +317,7 @@ export const ws: NativeAPI = {
     call<unknown>('dramaReplyFeed', { commentId, groupId, count, cursor }),
   dramaTimePoint: (bookId, seriesId) => call<unknown>('dramaTimePoint', { bookId, seriesId }),
   dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
+  dramaProbeBatch: (seriesIds) => call<unknown>('dramaProbeBatch', { seriesIds }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
   dramaCommentAdd: (targetId, kind, seriesId, text, score = 0, watchSeconds = 0) =>
@@ -330,11 +342,16 @@ export const ws: NativeAPI = {
   getQrcode: () => call<{ token: string; image: string; expireTime: number }>('getQrcode'),
   checkQrcode: (token) => call<QrcodeStatus>('checkQrcode', { token }),
   getUser: () => call<FanqieUser | null>('getUser'),
+  listAccounts: () => call<import('@/types').AccountInfo[]>('listAccounts'),
+  switchAccount: (accountId) => call<import('@/types').AccountInfo>('switchAccount', { accountId }),
+  removeAccount: (accountId) => call<{ ok: boolean }>('removeAccount', { accountId }),
+  cancelLogin: () => call<{ ok: boolean }>('cancelLogin'),
   logout: () => call<void>('logout'),
   history: () => call<BookshelfItem[]>('history'),
   getCloudShelf: () => call<BookshelfItem[]>('getCloudShelf'),
   addToCloudShelf: (bookId) => call<void>('addToCloudShelf', { bookId }),
-  removeFromCloudShelf: (bookId) => call<void>('removeFromCloudShelf', { bookId }),
+  removeFromCloudShelf: (bookId, bookType = '0') =>
+    call<void>('removeFromCloudShelf', { bookId, bookType }),
   addVideoToCloudShelf: (seriesId) => call<void>('addVideoToCloudShelf', { seriesId }),
   removeVideoFromCloudShelf: (seriesId) => call<void>('removeVideoFromCloudShelf', { seriesId }),
   updateCloudProgress: (bookId, itemId, index, progress) =>
@@ -370,6 +387,11 @@ export const ws: NativeAPI = {
   setDataDir: (dir) => call<{ moved: number; root: string }>('setDataDir', { dir }),
   setFFmpeg: (path) => call<{ ok: boolean }>('setFFmpeg', { path }),
   getExternal: () => call<Record<string, string>>('getExternal'),
+  deviceRegistration: () => call<DeviceRegistration>('deviceRegistration'),
+  renewDevice: () => call<DeviceRegistration>('renewDevice'),
+  updateDeviceProfile: (profile) => call<DeviceInfo>('updateDeviceProfile', { profile }),
+  setDeviceIdentity: (deviceId, installId) =>
+    call<DeviceInfo>('setDeviceIdentity', { deviceId, installId }),
 
   // 版本与更新：网关去公开仓比对版本号，前端只负责显示
   checkUpdate: () => call<UpdateInfo>('checkUpdate'),

@@ -6,6 +6,8 @@ import {
   isReaderClickGesture,
   mergeLineRects,
   pointInTextLines,
+  readerSideZoneAt,
+  readerSideZoneWidth,
 } from '../src/components/Reader/pointerGeometry.ts';
 
 test('同一行内相邻文本矩形合并成整行，不同行保持分离', () => {
@@ -69,4 +71,19 @@ test('段落块边缘/空白/行间归背景，正文行内归段落，按钮保
     lineRects: [],
     point: { x: 300, y: 18 },
   }), 'background');
+});
+
+test('左右翻页热区覆盖整块可见宽度，正文中间不误触', () => {
+  assert.equal(readerSideZoneWidth(1280), 380);
+  assert.equal(readerSideZoneWidth(1000), 320);
+  assert.equal(readerSideZoneAt(0, 1000), 'left');
+  assert.equal(readerSideZoneAt(320, 1000), 'left');
+  assert.equal(readerSideZoneAt(321, 1000), null);
+  assert.equal(readerSideZoneAt(500, 1000), null);
+  assert.equal(readerSideZoneAt(679, 1000), null);
+  assert.equal(readerSideZoneAt(680, 1000), 'right');
+  assert.equal(readerSideZoneAt(1000, 1000), 'right');
+  assert.equal(readerSideZoneAt(1900, 1920), 'right');
+  assert.equal(readerSideZoneAt(960, 1920), null);
+  assert.equal(readerSideZoneAt(Number.NaN, 1000), null);
 });
