@@ -42,9 +42,13 @@ function merge(cloud: BookshelfItem[], local: BookshelfItem[]): BookshelfItem[] 
       }
       const localNewer = !!l.lastReadChapterId && (!c.lastReadChapterId || l.updatedAt > c.updatedAt);
       const sameChapter = c.lastReadChapterId === l.lastReadChapterId;
+      const lastReadIndex = localNewer
+        ? (l.lastReadIndex ?? c.lastReadIndex)
+        : (c.lastReadIndex ?? (sameChapter ? l.lastReadIndex : undefined));
+      const chapterCount = c.chapterCount || l.chapterCount;
       return localNewer
-        ? { ...c, book, lastReadChapterId: l.lastReadChapterId, lastReadChapterTitle: l.lastReadChapterTitle, lastReadParaIndex: l.lastReadParaIndex, progress: l.progress, updatedAt: l.updatedAt }
-        : { ...c, book, lastReadChapterTitle: c.lastReadChapterTitle || (sameChapter ? l.lastReadChapterTitle : ''), lastReadParaIndex: sameChapter ? l.lastReadParaIndex : undefined };
+        ? { ...c, book, lastReadChapterId: l.lastReadChapterId, lastReadChapterTitle: l.lastReadChapterTitle, lastReadParaIndex: l.lastReadParaIndex, lastReadIndex, chapterCount, progress: l.progress, updatedAt: l.updatedAt }
+        : { ...c, book, lastReadChapterTitle: c.lastReadChapterTitle || (sameChapter ? l.lastReadChapterTitle : ''), lastReadParaIndex: sameChapter ? l.lastReadParaIndex : undefined, lastReadIndex, chapterCount };
     });
   const localOnly = local
     // 听书历史不是书架收藏；旧版自动加入的本地听书条目不再保留，避免同步反复冒出来。
@@ -172,6 +176,8 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
     const items = await api.updateBookshelfItem(bookId, {
       lastReadChapterId: chapterId,
       lastReadChapterTitle: chapterTitle,
+      lastReadIndex: index,
+      chapterCount: total > 0 ? total : prev?.chapterCount,
       progress,
       // 换章从头读；同一章重新打开保留章内位置
       ...(prev?.lastReadChapterId !== chapterId && { lastReadParaIndex: 0 }),

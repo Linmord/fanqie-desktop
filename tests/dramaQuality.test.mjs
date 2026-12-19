@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  isDirectPlayableDramaCodec,
+  pickDramaPlaybackQuality,
   pickDramaQuality,
   resolutionHeight,
 } from '../src/services/dramaQuality.ts';
@@ -36,4 +38,21 @@ test('标签高度解析兼容 4K / 大写 P', () => {
   assert.equal(resolutionHeight('720P'), 720);
   assert.equal(resolutionHeight('4K'), 2160);
   assert.equal(resolutionHeight('原始'), 0);
+});
+
+test('播放选到 VVC 档时改选同集可直接硬解的档位', () => {
+  const mixed = [
+    { label: '360p', width: 642, height: 360, bitrate: 190000, codec: 'bytevc2', default: false, url: '' },
+    { label: '480p', width: 854, height: 480, bitrate: 280000, codec: 'bytevc2', default: false, url: '' },
+    { label: '720p', width: 1282, height: 720, bitrate: 400000, codec: 'bytevc2', default: true, url: '' },
+    { label: '1080p', width: 1922, height: 1080, bitrate: 1000000, codec: 'bytevc1', default: false, url: '' },
+  ];
+  assert.equal(pickDramaQuality(mixed, '720p'), '720p');
+  assert.equal(pickDramaPlaybackQuality(mixed, '720p'), '1080p');
+  assert.equal(pickDramaPlaybackQuality(mixed, ''), '1080p');
+  assert.equal(pickDramaPlaybackQuality(list, '720p'), '720p');
+  const allVvc = mixed.map((item) => ({ ...item, codec: 'bytevc2' }));
+  assert.equal(pickDramaPlaybackQuality(allVvc, '720p'), '720p');
+  assert.equal(isDirectPlayableDramaCodec('bytevc1'), true);
+  assert.equal(isDirectPlayableDramaCodec('bytevc2'), false);
 });

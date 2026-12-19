@@ -5,7 +5,7 @@ interface NativeAPI {
   search(query: string, page?: number): Promise<import('./types').SearchResult>;
   bookDetail(bookId: string): Promise<import('./types').Book | null>;
   chapters(bookId: string): Promise<import('./types').Chapter[]>;
-  chapterContent(itemId: string, force?: boolean): Promise<import('./types').ChapterContent>;
+  chapterContent(itemId: string, force?: boolean, comicQuality?: import('./types').ComicQuality): Promise<import('./types').ChapterContent>;
   commentStats(itemId: string): Promise<Record<string, number>>;
   commentList(itemId: string, bookId: string, paraIndex: number, cursor?: string, sort?: number): Promise<import('./types').CommentPage>;
   commentReplies(commentId: string, cursor?: string): Promise<import('./types').ReplyPage>;
@@ -57,7 +57,11 @@ interface NativeAPI {
     meta?: import('./types').DramaDownloadMeta,
   ): Promise<import('./types').DramaDownloadState>;
   /** 查询一集的静默下载状态 */
-  dramaDownloadStatus?(videoId: string): Promise<import('./types').DramaDownloadState>;
+  dramaDownloadStatus?(videoId: string, quality?: string): Promise<import('./types').DramaDownloadState>;
+  /** 批量查询短剧下载状态，避免选集多时每集发一条 WS 请求 */
+  dramaDownloadStatuses?(videoIds: string[], quality?: string): Promise<{ items: import('./types').DramaDownloadState[] }>;
+  /** 取消排队/进行中的短剧下载 */
+  dramaDownloadCancel?(videoId: string, quality?: string): Promise<import('./types').DramaDownloadState>;
 
   getBookshelf(): Promise<import('./types').BookshelfItem[]>;
   addToBookshelf(item: import('./types').BookshelfItem): Promise<import('./types').BookshelfItem[]>;
@@ -105,7 +109,7 @@ interface NativeAPI {
   offlineDownload?(
     bookId: string,
     title?: string,
-    opts?: { from?: string; to?: string; cover?: string },
+    opts?: { from?: string; to?: string; cover?: string; comicLayout?: 'all' | 'vertical'; comicQuality?: import('./types').ComicQuality },
   ): Promise<import('./types').OfflineItem>;
   /** 这本书哪些章正文已在本地（目录抽屉打勾用） */
   chapterCached?(bookId: string): Promise<string[]>;
@@ -153,10 +157,6 @@ interface NativeAPI {
   clearCache?(kind: string): Promise<{ removed: number; bytes: number }>;
   /** 迁移数据目录到新路径（复制缓存树后切换根目录） */
   setDataDir?(dir: string): Promise<{ moved: number; root: string }>;
-  /** 设置外部组件（ffmpeg）路径 */
-  setFFmpeg?(path: string): Promise<{ ok: boolean }>;
-  /** 读取外部组件路径配置（ffmpeg / ffprobe） */
-  getExternal?(): Promise<Record<string, string>>;
   /** 当前设备的注册信息与可选画像预设 */
   deviceRegistration?(): Promise<import('./types').DeviceRegistration>;
   /** 立即重新注册一台当前画像的新设备 */

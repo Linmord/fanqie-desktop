@@ -1,7 +1,6 @@
-import type { AudioDownloadJob } from './audioDownloads';
-import type { DramaDownloadJob } from './dramaDownloads';
-import { useAudioDownloads } from './audioDownloads';
-import { useDramaDownloads } from './dramaDownloads';
+import { normalizeAudioDownloadJob, useAudioDownloads, type AudioDownloadJob } from './audioDownloads';
+import { normalizeDramaDownloadJob, useDramaDownloads, type DramaDownloadJob } from './dramaDownloads';
+import { restoreOfflineDownloadJobs, useOfflineDownloads } from './offlineDownloads';
 import { readAppState } from '@/services/appState';
 
 function asJobs<T>(value: unknown): Record<string, T> {
@@ -17,28 +16,37 @@ export function restoreDownloadJobs() {
   const state = readAppState();
   const dramaJobs = asJobs<DramaDownloadJob>(state.dramaDownloadJobs);
   const audioJobs = asJobs<AudioDownloadJob>(state.audioDownloadJobs);
+  const offlineJobs = asJobs(state.offlineDownloadJobs);
   const resumeDrama: string[] = [];
   const resumeAudio: string[] = [];
 
   for (const [key, job] of Object.entries(dramaJobs)) {
-    if (job.state === 'queued' || job.state === 'downloading') {
+    const normalized = normalizeDramaDownloadJob(job);
+    dramaJobs[key] = normalized;
+    if (normalized.state === 'queued' || normalized.state === 'downloading') {
       dramaJobs[key] = {
-        ...job,
+        ...normalized,
         state: 'paused',
         message: '重启后已恢复，正在继续下载',
         percent: 0,
+        speedBps: 0,
+        etaSec: 0,
       };
       resumeDrama.push(key);
     }
   }
   for (const [key, job] of Object.entries(audioJobs)) {
-    if (job.state === 'queued' || job.state === 'downloading') {
+    const normalized = normalizeAudioDownloadJob(job);
+    audioJobs[key] = normalized;
+    if (normalized.state === 'queued' || normalized.state === 'downloading') {
       audioJobs[key] = {
-        ...job,
+        ...normalized,
         state: 'paused',
         message: '重启后已恢复，正在继续下载',
         current: '',
         percent: 0,
+        speedBps: 0,
+        etaSec: 0,
       };
       resumeAudio.push(key);
     }
@@ -59,4 +67,11 @@ export function restoreDownloadJobs() {
   }
   resumeDrama.forEach((key) => useDramaDownloads.getState().resume(key));
   resumeAudio.forEach((key) => useAudioDownloads.getState().resume(key));
+  const resumeOffline = Object.keys(offlineJobs).length
+    ? restoreOfflineDownloadJobs(offlineJobs)
+    : [];
+  resumeOffline.forEach((bookId) => {
+    void useOfflineDownloads.getState().resume(bookId);
+  });
+  void useOfflineDownloads.getState().sync();
 }

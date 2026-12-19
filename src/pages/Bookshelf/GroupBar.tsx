@@ -7,6 +7,8 @@ import { KIND_LABELS, KIND_ORDER, type ShelfKind } from './kinds';
 
 /** 「未分组」这一栏在 URL 里的值；空串是「全部」 */
 export const UNGROUPED = '_none';
+/** 「有更新」这一栏在 URL 里的值；只在存在更新书籍时渲染 */
+export const UPDATED = '_update';
 
 /** 输入分组名的小弹窗：返回 [弹出它的函数, 要渲染的弹窗] */
 export function useNamePrompt() {
@@ -47,6 +49,8 @@ interface Props {
   /** 当前选中的分组：'' 全部，UNGROUPED 未分组，其余为分组 id */
   active: string;
   onSelect: (group: string) => void;
+  /** 有更新且尚未读完的书数量；0 时隐藏虚拟分组 */
+  updateCount: number;
   /** 按类型筛选（小说 / 听书 / 漫画 / 短剧），空串是全部 */
   kind: '' | ShelfKind;
   kindCounts: Record<ShelfKind, number>;
@@ -55,7 +59,7 @@ interface Props {
 }
 
 /** 书架上方的分组栏：点选筛选，右键分组可重命名、删除 */
-export default function GroupBar({ items, active, onSelect, kind, kindCounts, onKind, ask }: Props) {
+export default function GroupBar({ items, active, onSelect, updateCount, kind, kindCounts, onKind, ask }: Props) {
   const { groups, books, create, rename, remove } = useShelfGroups();
   const count = (id: string) => items.filter((i) => (books[i.book.id] || UNGROUPED) === id).length;
 
@@ -69,6 +73,7 @@ export default function GroupBar({ items, active, onSelect, kind, kindCounts, on
   return (
     <div className="category-tabs shelf-groups">
       {chip('全部', items.length, !active && !kind, () => onKind(''))}
+      {updateCount > 0 && chip('有更新', updateCount, active === UPDATED, () => onSelect(UPDATED))}
       {KIND_ORDER.map((k) => chip(
         KIND_LABELS[k],
         kindCounts[k],

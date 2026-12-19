@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Chapter, ComicImage, ReaderSettings } from '@/types';
+import type { Chapter, ComicImage, ComicQuality, ReaderSettings } from '@/types';
 import * as api from '@/services/api';
 import { loadChapters as catalogChapters } from '@/services/catalog';
 import { clampReaderZoom, DEFAULT_SETTINGS, normalizeSettings } from '@/components/Reader/options';
@@ -24,6 +24,7 @@ interface ChapterData {
   fontCss: string;
   paraIdx: number[];
   images: ComicImage[];
+  quality: ComicQuality;
 }
 
 /** 当前章前后各保留几章，更远的从 DOM 卸载 */
@@ -39,31 +40,42 @@ const CACHE_SIZE = 10;
 
 const cache = new Map<string, Promise<ChapterData>>();
 
-function fetchChapter(id: string, force = false): Promise<ChapterData> {
-  const hit = cache.get(id);
+function fetchChapter(
+  id: string,
+  force = false,
+  quality: ComicQuality = 'high',
+): Promise<ChapterData> {
+  const key = `${quality}:${id}`;
+  const hit = cache.get(key);
   if (hit && !force) {
     // 刷新 LRU 顺序
-    cache.delete(id);
-    cache.set(id, hit);
+    cache.delete(key);
+    cache.set(key, hit);
     return hit;
   }
-  if (hit) cache.delete(id);
-  const p = api.chapterContent(id, force).then((r) => {
+  if (hit) cache.delete(key);
+  const p = api.chapterContent(id, force, quality).then((r) => {
     // 漫画章只有图片没有正文，不能按正文判空
     const images = r.images || [];
     if (!r.content && images.length === 0) throw new Error('未能获取正文，可能需要登录或网络异常');
-    return { content: r.content || '', fontCss: r.fontCss || '', paraIdx: r.paraIdx || [], images };
+    return {
+      content: r.content || '',
+      fontCss: r.fontCss || '',
+      paraIdx: r.paraIdx || [],
+      images,
+      quality,
+    };
   });
   // 失败的请求不留在缓存里，重试时重新发
-  p.catch(() => cache.delete(id));
-  cache.set(id, p);
+  p.catch(() => cache.delete(key));
+  cache.set(key, p);
   while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return p;
 }
 
 /** 提前取正文进缓存：目录（整本书网页，很大）还没回来时，已知章节 id 的正文可以先行请求 */
-export function prefetchChapter(id: string): void {
-  if (id) fetchChapter(id).catch(() => {});
+export function prefetchChapter(id: string, quality: ComicQuality = 'high'): void {
+  if (id) fetchChapter(id, false, quality).catch(() => {});
 }
 
 const loadingSeg = (chapter: Chapter): Segment => ({
@@ -102,8 +114,13 @@ export const useReader = create<ReaderState>((set, get) => {
   const indexOf = (id: string) => get().chapters.findIndex((c) => c.id === id);
 
   const load = (chapter: Chapter) => {
-    fetchChapter(chapter.id).then(
+    const requestedQuality = get().settings.comicQuality;
+    fetchChapter(chapter.id, false, requestedQuality).then(
       (d) => {
+        if (get().settings.comicQuality !== requestedQuality) {
+          if (get().segments.some((g) => g.chapter.id === chapter.id)) load(chapter);
+          return;
+        }
         patchSeg(chapter.id, { status: 'ready', ...d });
         // 段评数单独拉，失败不影响阅读
         if (d.paraIdx.length) {
@@ -115,11 +132,28 @@ export const useReader = create<ReaderState>((set, get) => {
         const { segments, chapters } = get();
         if (segments[segments.length - 1]?.chapter.id === chapter.id) {
           const next = chapters[indexOf(chapter.id) + 1];
-          if (next) fetchChapter(next.id).catch(() => {});
+          if (next) fetchChapter(next.id, false, get().settings.comicQuality).catch(() => {});
         }
       },
       (err: Error) => patchSeg(chapter.id, { status: 'error', error: humanizeError(err, '本章加载失败') }),
     );
+  };
+
+  const reloadComicSegments = async (quality: ComicQuality) => {
+    const targets = get().segments.filter((g) => g.images.length > 0);
+    await Promise.all(targets.map(async (seg) => {
+      try {
+        const d = await fetchChapter(seg.chapter.id, true, quality);
+        if (get().settings.comicQuality !== quality) return;
+        patchSeg(seg.chapter.id, { status: 'ready', ...d });
+      } catch (err) {
+        if (get().settings.comicQuality !== quality) return;
+        patchSeg(seg.chapter.id, {
+          status: 'ready',
+          error: humanizeError(err as Error, '图片刷新失败'),
+        });
+      }
+    }));
   };
 
   return {
@@ -193,7 +227,7 @@ export const useReader = create<ReaderState>((set, get) => {
       }
       // 单张漫画重试时保留旧图继续显示，避免整条连读突然缩掉一话。
       if (!comicImages) patchSeg(chapterId, { status: 'loading', error: undefined });
-      return fetchChapter(chapterId, true).then(
+      return fetchChapter(chapterId, true, get().settings.comicQuality).then(
         (d) => {
           // 重拉后仍然偏少，保留 ready 但标记为疑似截断，供 UI 提示可再重试
           patchSeg(chapterId, { status: 'ready', ...d });
@@ -227,12 +261,17 @@ export const useReader = create<ReaderState>((set, get) => {
     reset: () => set({ segments: [], currentId: '', loadError: '' }),
 
     loadSettings: async () => {
+      const prevQuality = get().settings.comicQuality;
       const settings = normalizeSettings(await api.getSettings());
       set({ settings });
+      if (settings.comicQuality !== prevQuality) {
+        await reloadComicSegments(settings.comicQuality);
+      }
     },
 
     // 先改界面再落盘，调字号时不用等 IPC
     updateSettings: async (patch) => {
+      const prevQuality = get().settings.comicQuality;
       const settings = {
         ...get().settings,
         ...patch,
@@ -242,6 +281,9 @@ export const useReader = create<ReaderState>((set, get) => {
       };
       set({ settings });
       await api.saveSettings(settings);
+      if (settings.comicQuality !== prevQuality) {
+        await reloadComicSegments(settings.comicQuality);
+      }
     },
   };
 });

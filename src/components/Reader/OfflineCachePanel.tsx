@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfigProvider, Drawer, Select } from 'antd';
 import {
   AudioOutlined, BookOutlined, CaretRightOutlined, CloudDownloadOutlined, DeleteOutlined,
 } from '@ant-design/icons';
-import type { AudioTone, Chapter, NarrationEpisode, OfflineItem } from '@/types';
+import type { AudioTone, Chapter, ComicQuality, NarrationEpisode, OfflineItem } from '@/types';
 import type { AudioCacheStats } from '@/services/audioLocal';
 import { syncAudioCacheSet, syncAudioDownloads } from '@/services/audioLocal';
 import * as api from '@/services/api';
@@ -14,6 +14,11 @@ import { savedToneForBook, useAudio } from '@/stores/audio';
 import {
   audioJobKey, isAudioJobActive, useAudioDownloads,
 } from '@/stores/audioDownloads';
+import { isOfflineJobActive, useOfflineDownloads } from '@/stores/offlineDownloads';
+import {
+  COMIC_QUALITY_OPTIONS, normalizeComicQuality, readComicDownloadQuality, writeComicDownloadQuality,
+} from '@/services/downloadPrefs';
+import { taskSpeedText } from '@/services/downloadMetrics';
 import { useTheme } from '@/stores/theme';
 import { toastError, toastInfo, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerPopupStyle, readerThemeVars } from './readerTheme';
@@ -24,6 +29,7 @@ interface Props {
   bookId: string;
   bookTitle: string;
   cover?: string;
+  comic?: boolean;
   comicLayout?: 'all' | 'vertical';
   chapters: Chapter[];
   /** 正文缓存进度变化后通知外面刷新目录里的勾 */
@@ -45,7 +51,7 @@ const formatBytes = (bytes: number) => {
  * 听书缓存以服务端逐章 stat 的文件为准，不再用“曾经播放过”冒充已离线。
  */
 export default function OfflineCachePanel({
-  open, onClose, bookId, bookTitle, cover, comicLayout, chapters, onCachedChange,
+  open, onClose, bookId, bookTitle, cover, comic, comicLayout, chapters, onCachedChange,
 }: Props) {
   const readerTheme = useReader((s) => s.settings.theme);
   const readerCurrentId = useReader((s) => (s.bookId === bookId ? s.currentId : ''));
@@ -63,10 +69,17 @@ export default function OfflineCachePanel({
   const liveBook = peekCatalog(bookId)?.book;
 
   const [offline, setOffline] = useState<OfflineItem | null>(null);
+  const offlineJob = useOfflineDownloads((s) => s.jobs[bookId]);
+  const startOfflineJob = useOfflineDownloads((s) => s.start);
+  const cancelOfflineJob = useOfflineDownloads((s) => s.cancel);
+  const resumeOfflineJob = useOfflineDownloads((s) => s.resume);
+  const removeOfflineJob = useOfflineDownloads((s) => s.remove);
+  const offlineBusy = isOfflineJobActive(offlineJob);
+  const isComic = !!comic || !!comicLayout || !!liveBook?.comic || !!offline?.comic || !!offlineJob?.comic;
   const [from, setFrom] = useState<string>('');
   const [to, setTo] = useState<string>('');
   const [starting, setStarting] = useState(false);
-  const timer = useRef<number | null>(null);
+  const [comicQuality, setComicQuality] = useState<ComicQuality>(() => readComicDownloadQuality());
 
   const [audioTones, setAudioTones] = useState<AudioTone[]>([]);
   const [narrationEpisodes, setNarrationEpisodes] = useState<NarrationEpisode[]>([]);
@@ -141,20 +154,14 @@ export default function OfflineCachePanel({
   useEffect(() => {
     if (!open) return;
     refresh();
+    void useOfflineDownloads.getState().sync();
     setFrom((v) => v || chapters[0]?.id || '');
     setTo((v) => v || chapters[Math.min(chapters.length, RANGE_OPTIONS) - 1]?.id || '');
   }, [open, refresh, chapters]);
 
-  // 下载中每 1.2s 拉一次正文缓存进度
   useEffect(() => {
-    if (timer.current) window.clearInterval(timer.current);
-    timer.current = null;
-    if (offline?.state !== 'downloading') return;
-    timer.current = window.setInterval(refresh, 1200);
-    return () => {
-      if (timer.current) window.clearInterval(timer.current);
-    };
-  }, [offline?.state, refresh]);
+    if (offlineJob?.comic) setComicQuality(normalizeComicQuality(offlineJob.comicQuality));
+  }, [offlineJob?.comic, offlineJob?.comicQuality]);
 
   useEffect(() => {
     if (!open || !bookId) return;
@@ -236,37 +243,84 @@ export default function OfflineCachePanel({
     void refreshAudioStats(downloadTone);
   }, [open, audioState, audioRefreshMark, downloadTone, refreshAudioStats]);
 
-  const start = useCallback(() => {
+  const start = useCallback(async () => {
     if (!bookId) return;
     setStarting(true);
-    api
-      .offlineDownload(bookId, bookTitle, { from, to, cover: cover || '', comicLayout })
-      .then((it) => {
-        setOffline(it);
-        refresh();
-      })
-      .catch((e) => toastError(e, '开始下载失败'))
-      .finally(() => setStarting(false));
-  }, [bookId, bookTitle, from, to, cover, comicLayout, refresh]);
+    try {
+      await startOfflineJob({
+        bookId,
+        title: bookTitle,
+        from,
+        to,
+        cover: cover || '',
+        comic: isComic,
+        comicLayout: comicLayout || liveBook?.comicLayout,
+        comicQuality: isComic ? comicQuality : undefined,
+      });
+      refresh();
+    } finally {
+      setStarting(false);
+    }
+  }, [
+    bookId, bookTitle, from, to, cover, comicLayout, isComic, comicQuality,
+    liveBook?.comicLayout, startOfflineJob, refresh,
+  ]);
 
   const cancel = useCallback(() => {
-    api.offlineCancel(bookId).then(setOffline).catch(() => undefined);
-  }, [bookId]);
+    void cancelOfflineJob(bookId).then(refresh);
+  }, [bookId, cancelOfflineJob, refresh]);
 
-  const remove = useCallback(() => {
-    api
-      .offlineRemove(bookId)
-      .then(() => {
-        setOffline(null);
-        onCachedChange();
-      })
-      .catch((e) => toastError(e, '删除离线缓存失败'));
-  }, [bookId, onCachedChange]);
+  const resume = useCallback(() => {
+    void resumeOfflineJob(bookId);
+  }, [bookId, resumeOfflineJob]);
+
+  const remove = useCallback(async () => {
+    await removeOfflineJob(bookId);
+    if (!useOfflineDownloads.getState().jobs[bookId]) {
+      setOffline(null);
+      onCachedChange();
+    }
+  }, [bookId, removeOfflineJob, onCachedChange]);
 
   // 正文缓存写盘后目录的勾要跟着变，下载完通知一次
   useEffect(() => {
-    if (offline?.state === 'done') onCachedChange();
-  }, [offline?.state, offline?.cached, onCachedChange]);
+    if (offlineJob?.state === 'done') {
+      refresh();
+      onCachedChange();
+    }
+  }, [offlineJob?.state, offlineJob?.cached, onCachedChange, refresh]);
+
+  const offlineState = offlineJob
+    ? (offlineJob.state === 'queued' ? 'downloading' : offlineJob.state)
+    : (offline?.state || '');
+  const displayComic = isComic || !!offline?.comic || !!offlineJob?.comic;
+  const novelChapters = offlineJob?.chapters
+    || offline?.chapters
+    || offline?.total
+    || chapters.length;
+  const cached = offlineJob?.cached ?? offline?.cached ?? 0;
+  const imageTotal = offlineJob?.images ?? offline?.images ?? 0;
+  const imageDone = offlineJob?.imagesDone ?? offline?.imagesDone ?? 0;
+  const offlineError = offlineJob?.state === 'error'
+    ? offlineJob.error
+    : (offline?.state === 'error' ? offline?.error || '' : '');
+  const offlineRate = offlineBusy && offlineJob
+    ? taskSpeedText(offlineJob.speedBps, offlineJob.etaSec)
+    : '';
+  const needsResume = offlineState === 'canceled'
+    || offlineState === 'error';
+  const canClear = !offlineBusy && (cached > 0 || imageDone > 0 || !!offline);
+  const continueOffline = () => {
+    if (offlineJob) resume();
+    else void start();
+  };
+  const qualityLocked = offlineBusy || (!!offlineJob && (
+    offlineJob.state !== 'done'
+    || !!(displayComic && imageTotal > imageDone)
+  ));
+  const qualityValue = qualityLocked && offlineJob
+    ? normalizeComicQuality(offlineJob.comicQuality)
+    : comicQuality;
 
   const chapterOptions = useMemo(
     () => chapters.map((c, i) => ({ value: c.id, label: `${i + 1}. ${c.title}` })),
@@ -280,8 +334,6 @@ export default function OfflineCachePanel({
     [audioRangeItems],
   );
 
-  const novelChapters = offline?.chapters || offline?.total || chapters.length;
-  const cached = offline?.cached ?? 0;
   const currentAudioTone = audioBookId === bookId
     ? audioTones.find((tone) => tone.key === audioToneKey)
     : undefined;
@@ -419,6 +471,26 @@ export default function OfflineCachePanel({
           </div>
           <p className="cache-tip">选一段章节存到本地，断网也能接着看。漫画会连图片一起下。</p>
 
+          {displayComic && (
+            <label className="cache-field">
+              <span>下载画质</span>
+              <Select
+                value={qualityValue}
+                onChange={(value) => {
+                  const next = normalizeComicQuality(value);
+                  setComicQuality(next);
+                  writeComicDownloadQuality(next);
+                }}
+                disabled={qualityLocked}
+                options={COMIC_QUALITY_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.value === 'low' ? '流畅 480p（更省流量）' : '原画（更清晰，占用更大）',
+                }))}
+                popupClassName="reader-select-popup"
+                styles={{ popup: { root: popupStyle } }}
+              />
+            </label>
+          )}
           <label className="cache-field">
             <span>从</span>
             <Select
@@ -426,6 +498,7 @@ export default function OfflineCachePanel({
               optionFilterProp="label"
               value={from || undefined}
               onChange={setFrom}
+              disabled={offlineBusy || (!!offlineJob && offlineJob.state !== 'done')}
               options={chapterOptions}
               popupClassName="reader-select-popup"
               styles={{ popup: { root: popupStyle } }}
@@ -439,6 +512,7 @@ export default function OfflineCachePanel({
               optionFilterProp="label"
               value={to || undefined}
               onChange={setTo}
+              disabled={offlineBusy || (!!offlineJob && offlineJob.state !== 'done')}
               options={chapterOptions}
               popupClassName="reader-select-popup"
               styles={{ popup: { root: popupStyle } }}
@@ -446,34 +520,59 @@ export default function OfflineCachePanel({
             />
           </label>
 
-          {offline && (
+          {(offline || offlineJob) && (
             <div className="cache-stat">
               已缓存 {cached} / {novelChapters} 章
-              {offline.comic && (offline.images || 0) > 0
-                ? ` · 图 ${offline.imagesDone || 0}/${offline.images}`
+              {displayComic && imageTotal > 0
+                ? ` · 图 ${imageDone}/${imageTotal}`
+                : ''}
+              {displayComic
+                ? ` · ${qualityValue === 'low' ? '流畅 480p' : '原画'}`
                 : ''}
             </div>
           )}
 
           <div className="cache-actions">
-            {offline?.state === 'downloading' ? (
+            {offlineBusy ? (
               <button className="btn-secondary" onClick={cancel}>
-                <InlineLoading inline text="缓存中…" extra={`${offline.done}/${offline.total}`} />
+                <InlineLoading
+                  inline
+                  text={offlineJob?.state === 'queued' ? '排队中…' : '缓存中…'}
+                  extra={`${offlineJob?.cached ?? cached}/${offlineJob?.total ?? novelChapters}`}
+                />
+              </button>
+            ) : needsResume ? (
+              <button className="btn-primary" onClick={continueOffline}>
+                <CaretRightOutlined /> {offlineState === 'error' ? '重试下载' : '继续下载'}
+              </button>
+            ) : offlineState === 'done' && displayComic && imageTotal > imageDone ? (
+              <button className="btn-primary" onClick={continueOffline}>
+                <CloudDownloadOutlined /> 补下载 {imageDone}/{imageTotal} 图
               </button>
             ) : (
               <button className="btn-primary" onClick={start} disabled={starting || !from || !to}>
                 <CloudDownloadOutlined /> {starting ? '准备中…' : '开始缓存'}
               </button>
             )}
-            {offline && offline.state !== 'downloading' && cached > 0 && (
+            {canClear && (
               <button className="btn-secondary" onClick={remove} title="删掉这本书的本地正文缓存">
                 <DeleteOutlined /> 清除缓存
               </button>
             )}
           </div>
 
-          {offline?.state === 'error' && offline.error && (
-            <p className="cache-err">{offline.error}</p>
+          {offlineBusy && offlineJob && (
+            <p className="cache-tip">
+              {`已缓存 ${cached}/${novelChapters} 章`}
+              {offlineRate ? ` · ${offlineRate}` : ''}
+              {offlineJob.failed ? ` · 失败 ${offlineJob.failed}` : ''}
+            </p>
+          )}
+          {needsResume && offlineJob?.message && (
+            <p className="cache-tip">{offlineJob.message}</p>
+          )}
+          {offlineError && (
+            <p className="cache-err">{offlineError}</p>
           )}
         </section>
 

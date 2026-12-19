@@ -8,18 +8,28 @@ import {
   DownloadOutlined,
   LoadingOutlined,
   PauseOutlined,
+  ReloadOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import {
-  isDramaJobActive,
-  useDramaDownloads,
-  type DramaDownloadJob,
-} from '@/stores/dramaDownloads';
-import {
-  isAudioJobActive,
-  useAudioDownloads,
-  type AudioDownloadJob,
-} from '@/stores/audioDownloads';
+  buildDownloadRows,
+  DOWNLOAD_GROUP_LABEL,
+  DOWNLOAD_GROUP_ORDER,
+  isRowActive,
+  rowCategoryLabel,
+  rowDetail,
+  rowEtaSec,
+  rowNeedsRetry,
+  rowProgress,
+  rowRetryCount,
+  rowSpeedBps,
+  type DownloadGroup,
+  type DownloadRow,
+} from '@/services/downloadCenter';
+import { formatEtaShort, formatDownloadSpeed } from '@/services/downloadMetrics';
+import { useDramaDownloads } from '@/stores/dramaDownloads';
+import { useAudioDownloads } from '@/stores/audioDownloads';
+import { useOfflineDownloads } from '@/stores/offlineDownloads';
 import '@/styles/download-tasks.css';
 import { imageSrc } from '@/utils/image';
 
@@ -29,79 +39,68 @@ interface DownloadTasksProps {
   onOpen: () => void;
 }
 
-type TaskRow =
-  | { kind: 'drama'; key: string; startedAt: number; active: boolean; job: DramaDownloadJob }
-  | { kind: 'audio'; key: string; startedAt: number; active: boolean; job: AudioDownloadJob };
-
-const dramaStateText = (job: DramaDownloadJob) => {
-  if (job.state === 'queued') return '等待开始';
-  if (job.state === 'downloading') return `第 ${job.index} 集 · ${job.percent}%`;
-  if (job.state === 'paused') return job.message || '已暂停';
-  if (job.state === 'done') return job.message || '下载完成';
-  if (job.state === 'error') return job.error || '下载失败';
-  return job.message || '已停止';
-};
-
-const audioStateText = (job: AudioDownloadJob) => {
-  if (job.state === 'queued') return '等待开始';
-  if (job.state === 'downloading') {
-    return `${job.current || '准备音频'} · ${job.done}/${job.total} 章`;
-  }
-  if (job.state === 'paused') return job.message || '已暂停';
-  if (job.state === 'done') return job.message || '缓存完成';
-  if (job.state === 'error') return job.error || '缓存失败';
-  return job.message || '已停止';
-};
-
 export default function DownloadTasks({ open, onToggle, onOpen }: DownloadTasksProps) {
   const dramaJobs = useDramaDownloads((s) => s.jobs);
-  const pauseDrama = useDramaDownloads((s) => s.pause);
-  const resumeDrama = useDramaDownloads((s) => s.resume);
-  const removeDrama = useDramaDownloads((s) => s.remove);
-  const stopDrama = useDramaDownloads((s) => s.stop);
   const audioJobs = useAudioDownloads((s) => s.jobs);
-  const pauseAudio = useAudioDownloads((s) => s.pause);
-  const resumeAudio = useAudioDownloads((s) => s.resume);
-  const removeAudio = useAudioDownloads((s) => s.remove);
-  const stopAudio = useAudioDownloads((s) => s.stop);
+  const offlineJobs = useOfflineDownloads((s) => s.jobs);
   const nav = useNavigate();
 
-  const list = useMemo(() => {
-    const rows: TaskRow[] = [
-      ...Object.values(dramaJobs).map((job) => ({
-        kind: 'drama' as const,
-        key: `drama:${job.seriesId}`,
-        startedAt: job.startedAt,
-        active: isDramaJobActive(job),
-        job,
-      })),
-      ...Object.values(audioJobs).map((job) => ({
-        kind: 'audio' as const,
-        key: `audio:${job.key}`,
-        startedAt: job.startedAt,
-        active: isAudioJobActive(job),
-        job,
-      })),
-    ];
-    return rows.sort((a, b) => {
-      const active = Number(b.active) - Number(a.active);
-      if (active) return active;
-      return b.startedAt - a.startedAt;
-    });
-  }, [dramaJobs, audioJobs]);
+  const rows = useMemo(
+    () => buildDownloadRows(dramaJobs, audioJobs, offlineJobs),
+    [dramaJobs, audioJobs, offlineJobs],
+  );
 
-  if (list.length === 0) return null;
-  const active = list.filter((row) => row.active).length;
-  const paused = list.filter((row) => row.job.state === 'paused').length;
+  if (rows.length === 0) return null;
+  const active = rows.filter(isRowActive).length;
+  const paused = rows.filter((row) => row.state === 'paused').length;
+  const failed = rows.filter((row) => rowNeedsRetry(row) && !isRowActive(row)).length;
 
-  const openRow = (row: TaskRow) => {
+  const openRow = (row: DownloadRow) => {
     if (row.kind === 'drama') {
-      nav(`/drama/${row.job.seriesId}`);
+      nav(`/drama/${encodeURIComponent(row.job.seriesId)}`);
       return;
     }
-    const job = row.job;
-    const chapter = job.chapters[Math.min(job.nextIndex, job.chapters.length - 1)];
-    nav(chapter ? `/reader/${job.bookId}/${chapter.id}` : '/bookshelf');
+    if (row.kind === 'audio') {
+      const chapter = row.job.chapters[row.job.nextIndex] || row.job.chapters[row.job.done];
+      if (chapter && row.job.bookId) {
+        nav(`/reader/${encodeURIComponent(row.job.bookId)}/${encodeURIComponent(chapter.id)}`);
+      } else {
+        nav(`/reader/${encodeURIComponent(row.job.bookId)}?listen=1`);
+      }
+      return;
+    }
+    nav(`/book/${encodeURIComponent(row.job.bookId)}`);
+  };
+
+  const actionsFor = (row: DownloadRow) => {
+    const pause = () => {
+      if (row.kind === 'drama') useDramaDownloads.getState().pause(row.job.seriesId);
+      else if (row.kind === 'audio') useAudioDownloads.getState().pause(row.job.key);
+      else void useOfflineDownloads.getState().cancel(row.job.bookId);
+    };
+    const resume = () => {
+      onOpen();
+      if (row.kind === 'drama') useDramaDownloads.getState().resume(row.job.seriesId);
+      else if (row.kind === 'audio') useAudioDownloads.getState().resume(row.job.key);
+      else void useOfflineDownloads.getState().resume(row.job.bookId);
+    };
+    const retry = () => {
+      onOpen();
+      if (row.kind === 'drama') useDramaDownloads.getState().retry(row.job.seriesId);
+      else if (row.kind === 'audio') useAudioDownloads.getState().retryFailed(row.job.key);
+      else void useOfflineDownloads.getState().resume(row.job.bookId);
+    };
+    const stop = () => {
+      if (row.kind === 'drama') useDramaDownloads.getState().stop(row.job.seriesId);
+      else if (row.kind === 'audio') useAudioDownloads.getState().stop(row.job.key);
+      else void useOfflineDownloads.getState().cancel(row.job.bookId);
+    };
+    const remove = () => {
+      if (row.kind === 'drama') useDramaDownloads.getState().remove(row.job.seriesId);
+      else if (row.kind === 'audio') useAudioDownloads.getState().remove(row.job.key);
+      else void useOfflineDownloads.getState().remove(row.job.bookId);
+    };
+    return { pause, resume, retry, stop, remove };
   };
 
   return (
@@ -115,121 +114,139 @@ export default function DownloadTasks({ open, onToggle, onOpen }: DownloadTasksP
       >
         <DownloadOutlined />
         <span>下载任务</span>
-        {(active > 0 || paused > 0) && (
-          <span className="sidebar-recent-count">{active > 0 ? active : paused}</span>
+        {(active > 0 || failed > 0 || paused > 0) && (
+          <span className="sidebar-recent-count">
+            {active > 0 ? active : failed > 0 ? failed : paused}
+          </span>
         )}
         <DownOutlined className="sidebar-recent-arrow" />
       </button>
       {open && (
         <div className="sidebar-recent-body">
           <div className="sidebar-downloads-list">
-            {list.map((row) => {
-              const busy = row.active;
-              const title = row.kind === 'drama' ? row.job.title : row.job.bookTitle;
-              const cover = row.job.cover;
-              const overall = row.job.overall;
-              const state = row.job.state;
-              const text = row.kind === 'drama' ? dramaStateText(row.job) : audioStateText(row.job);
-              const onPause = () => {
-                if (row.kind === 'drama') pauseDrama(row.job.seriesId);
-                else pauseAudio(row.job.key);
-              };
-              const onResume = () => {
-                onOpen();
-                if (row.kind === 'drama') resumeDrama(row.job.seriesId);
-                else resumeAudio(row.job.key);
-              };
-              const onStop = () => {
-                if (row.kind === 'drama') stopDrama(row.job.seriesId);
-                else stopAudio(row.job.key);
-              };
-              const onRemove = () => {
-                if (row.kind === 'drama') removeDrama(row.job.seriesId);
-                else removeAudio(row.job.key);
-              };
+            {DOWNLOAD_GROUP_ORDER.map((group: DownloadGroup) => {
+              const groupRows = rows.filter((row) => row.kind === group);
+              if (!groupRows.length) return null;
               return (
-                <div className={`sidebar-download-row ${state}`} key={row.key}>
-                  <button
-                    type="button"
-                    className="sidebar-recent-item sidebar-download-main"
-                    title={`${title} · ${text}`}
-                    onClick={() => openRow(row)}
-                  >
-                    <span className="sidebar-recent-cover" aria-hidden>
-                      <span>{title.slice(0, 1) || (row.kind === 'drama' ? '剧' : '书')}</span>
-                      {cover && (
-                        <img
-                          src={imageSrc(cover)}
-                          alt=""
-                          loading="lazy"
-                          draggable={false}
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                        />
-                      )}
-                    </span>
-                    <span className="sidebar-recent-meta">
-                      <span className="sidebar-recent-name">{title}</span>
-                      <span className="sidebar-recent-sub">
-                        {busy ? <LoadingOutlined /> : state === 'done' ? <CheckOutlined /> : state === 'paused' ? <PauseOutlined /> : <WarningOutlined />}
-                        {text}
-                      </span>
-                    </span>
-                  </button>
-                  <div className="sidebar-download-side">
-                    <span className="sidebar-download-percent">{overall}%</span>
-                    <span className="sidebar-download-track" aria-hidden>
-                      <i style={{ width: `${overall}%` }} />
-                    </span>
-                    <span className="sidebar-download-actions">
-                      {busy && (
-                        <button
-                          type="button"
-                          title="暂停下载"
-                          aria-label={`暂停 ${title}`}
-                          onClick={onPause}
-                        >
-                          <PauseOutlined />
-                        </button>
-                      )}
-                      {state === 'paused' && (
-                        <button
-                          type="button"
-                          title="继续下载"
-                          aria-label={`继续 ${title}`}
-                          onClick={onResume}
-                        >
-                          <CaretRightOutlined />
-                        </button>
-                      )}
-                      {busy ? (
-                        <button
-                          type="button"
-                          title="停止后续下载"
-                          aria-label={`停止 ${title}`}
-                          onClick={onStop}
-                        >
-                          <CloseOutlined />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          title="从列表移除"
-                          aria-label={`移除 ${title}`}
-                          onClick={onRemove}
-                        >
-                          <CloseOutlined />
-                        </button>
-                      )}
-                    </span>
+                <div className="sidebar-download-group" key={group}>
+                  <div className="sidebar-download-group-title">
+                    <span>{DOWNLOAD_GROUP_LABEL[group]}</span>
+                    <em>{groupRows.length}</em>
                   </div>
+                  {groupRows.map((row) => {
+                    const busy = isRowActive(row);
+                    const state = row.state;
+                    const progress = Math.round(rowProgress(row));
+                    const detail = rowDetail(row);
+                    const speed = formatDownloadSpeed(rowSpeedBps(row));
+                    const eta = formatEtaShort(rowEtaSec(row));
+                    const needsRetry = rowNeedsRetry(row);
+                    const retryCount = rowRetryCount(row);
+                    const { pause, resume, retry, stop, remove } = actionsFor(row);
+                    return (
+                      <div className={`sidebar-download-row ${state}`} key={row.key}>
+                        <button
+                          type="button"
+                          className="sidebar-recent-item sidebar-download-main"
+                          title={`${row.title} · ${detail}`}
+                          onClick={() => openRow(row)}
+                        >
+                          <span className="sidebar-recent-cover" aria-hidden>
+                            <span>{row.title.slice(0, 1) || (row.kind === 'drama' ? '剧' : '书')}</span>
+                            {row.cover && (
+                              <img
+                                src={imageSrc(row.cover)}
+                                alt=""
+                                loading="lazy"
+                                draggable={false}
+                                onError={(e) => {
+                                  e.currentTarget.style.display = 'none';
+                                }}
+                              />
+                            )}
+                          </span>
+                          <span className="sidebar-recent-meta">
+                            <span className="sidebar-recent-name-row">
+                              <span className="sidebar-recent-name">{row.title}</span>
+                              <i className={`sidebar-download-kind kind-${row.kind}`}>{rowCategoryLabel(row)}</i>
+                            </span>
+                            <span className="sidebar-recent-sub">
+                              {busy ? <LoadingOutlined /> : state === 'done' && !needsRetry ? <CheckOutlined /> : needsRetry ? <WarningOutlined /> : <PauseOutlined />}
+                              {detail}
+                            </span>
+                            {(speed || eta) && busy && (
+                              <span className="sidebar-download-rate">
+                                {speed}{speed && eta ? ' · ' : ''}{eta ? `剩 ${eta}` : ''}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        <div className="sidebar-download-side">
+                          <span className="sidebar-download-percent">{progress}%</span>
+                          <span className="sidebar-download-track" aria-hidden>
+                            <i style={{ width: `${progress}%` }} />
+                          </span>
+                          <span className="sidebar-download-actions">
+                            {busy && (
+                              <button
+                                type="button"
+                                title="暂停下载"
+                                aria-label={`暂停 ${row.title}`}
+                                onClick={pause}
+                              >
+                                <PauseOutlined />
+                              </button>
+                            )}
+                            {state === 'paused' && (
+                              <button
+                                type="button"
+                                title="继续下载"
+                                aria-label={`继续 ${row.title}`}
+                                onClick={resume}
+                              >
+                                <CaretRightOutlined />
+                              </button>
+                            )}
+                            {!busy && needsRetry && (
+                              <button
+                                type="button"
+                                title={retryCount > 0 ? `重试失败（${retryCount}）` : '恢复下载'}
+                                aria-label={`重试 ${row.title}`}
+                                onClick={retry}
+                              >
+                                <ReloadOutlined />
+                              </button>
+                            )}
+                            {busy ? (
+                              <button
+                                type="button"
+                                title="停止后续下载"
+                                aria-label={`停止 ${row.title}`}
+                                onClick={stop}
+                              >
+                                <CloseOutlined />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                title="从列表移除"
+                                aria-label={`移除 ${row.title}`}
+                                onClick={remove}
+                              >
+                                <CloseOutlined />
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               );
             })}
           </div>
-          <button type="button" className="sidebar-recent-all" onClick={() => nav('/bookshelf?tab=offline')}>
-            查看离线内容
+          <button type="button" className="sidebar-recent-all" onClick={() => nav('/downloads')}>
+            打开下载页
           </button>
         </div>
       )}

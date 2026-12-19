@@ -29,11 +29,13 @@ import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerThem
 import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
 import { patchAccountState, readAccountState } from '@/services/accountState';
 import {
+  DRAMA_QUALITY_OPTIONS,
   readDramaQualityPreference,
   writeDramaQualityPreference,
 } from '@/services/playbackPrefs';
 import { parseDramaTimePoint } from '@/services/dramaParse';
-import { pickDramaQuality } from '@/services/dramaQuality';
+import { pickDramaPlaybackQuality, pickDramaQuality } from '@/services/dramaQuality';
+import { taskSpeedText } from '@/services/downloadMetrics';
 import { warmDramaCovers } from '@/services/dramaCoverCache';
 import {
   loadDramaAdaptations,
@@ -202,6 +204,9 @@ export default function Drama() {
   const [switchItems, setSwitchItems] = useState<DramaAdaptation[]>([]);
   // 清晰度：'' = 自动（最高档）；设置过的档位会按高度找最接近的一档
   const [quality, setQuality] = useState(readQuality);
+  const [downloadQuality, setDownloadQuality] = useState(readQuality);
+  const downloadPreferenceRef = useRef(downloadQuality);
+  downloadPreferenceRef.current = downloadQuality;
   const [qualityLoading, setQualityLoading] = useState(false);
   const [qualityError, setQualityError] = useState('');
   const [qualityRetryKey, setQualityRetryKey] = useState(0);
@@ -275,7 +280,7 @@ export default function Drama() {
     ? switchLayout.other.filter((item) => dramaAdaptationCategory(item) === effectiveOtherKind)
     : [];
   const resolutions = data?.resolutions || [];
-  const effectiveQuality = pickDramaQuality(resolutions, quality);
+  const effectiveQuality = pickDramaPlaybackQuality(resolutions, quality);
   const fallbackQuality = resolutions.find((item) => item.default)?.label || data?.defaultResolution || '';
   const streamSrc = data
     ? (!online || !effectiveQuality
@@ -325,6 +330,8 @@ export default function Drama() {
   const downloadJob = useDramaDownloads((s) => s.jobs[seriesKey]);
   const startDownloadTask = useDramaDownloads((s) => s.start);
   const stopDownloadTask = useDramaDownloads((s) => s.stop);
+  const resumeDownloadTask = useDramaDownloads((s) => s.resume);
+  const removeDownloadTask = useDramaDownloads((s) => s.remove);
   const downloading = isDramaJobActive(downloadJob);
   const downloadProgress = downloadJob
     ? {
@@ -334,10 +341,23 @@ export default function Drama() {
       total: downloadJob.total,
       index: downloadJob.index,
       percent: downloadJob.percent,
+      overall: downloadJob.overall,
+      stage: downloadJob.stage,
+      speedBps: downloadJob.speedBps,
+      etaSec: downloadJob.etaSec,
+      quality: downloadJob.quality,
     }
     : null;
   const downloadError = downloadJob?.state === 'error' ? downloadJob.error : '';
   const downloadNotice = downloadJob?.state === 'done' ? downloadJob.message : '';
+  const preferredDownloadQuality = pickDramaPlaybackQuality(resolutions, downloadQuality)
+    || effectiveQuality
+    || data?.defaultResolution
+    || '';
+  const chosenDownloadQuality = downloadJob?.quality || preferredDownloadQuality;
+  const downloadQualityRef = useRef('');
+  downloadQualityRef.current = chosenDownloadQuality;
+  const downloadQualityValue = downloadQuality ? preferredDownloadQuality : '';
 
   useEffect(() => {
     if (!useAccount.getState().ready) return;
@@ -349,15 +369,16 @@ export default function Drama() {
     if (accountScopeRef.current === scope) return;
     accountScopeRef.current = scope;
     setQuality(readQuality());
+    setDownloadQuality(readQuality());
     setRetryKey((value) => value + 1);
   }, [currentAccountId]);
 
-  const refreshDownloaded = useCallback(async (videoIds: string[]) => {
+  const refreshDownloaded = useCallback(async (videoIds: string[], qualityOverride?: string) => {
     if (!videoIds.length) {
       setDownloaded(new Set());
       return new Set<string>();
     }
-    const result = await api.dramaCached(videoIds);
+    const result = await api.dramaCached(videoIds, qualityOverride ?? downloadQualityRef.current);
     const next = new Set(result.items.filter((item) => item.cached).map((item) => item.videoId));
     setDownloaded(next);
     return next;
@@ -462,7 +483,15 @@ export default function Drama() {
         if (cancelled) return;
         setPreparing(true);
         setData(res);
-        void refreshDownloaded(res.episodes.map((episode) => episode.videoId)).catch(() => undefined);
+        const jobQuality = useDramaDownloads.getState().jobs[seriesId]?.quality || '';
+        const initialQuality = jobQuality
+          || pickDramaQuality(res.resolutions, downloadPreferenceRef.current)
+          || res.defaultResolution
+          || '';
+        void refreshDownloaded(
+          res.episodes.map((episode) => episode.videoId),
+          initialQuality,
+        ).catch(() => undefined);
         if (readPortrait(seriesId) == null) {
           setPortrait(res.height > 0 && res.height >= res.width);
         }
@@ -546,9 +575,27 @@ export default function Drama() {
   useEffect(() => {
     if (!data || !downloadJob) return;
     if (downloadJob.state === 'done' || downloadJob.state === 'error' || downloadJob.state === 'canceled') {
-      void refreshDownloaded(data.episodes.map((episode) => episode.videoId)).catch(() => undefined);
+      void refreshDownloaded(
+        data.episodes.map((episode) => episode.videoId),
+        downloadJob.quality || chosenDownloadQuality,
+      ).catch(() => undefined);
     }
-  }, [data?.seriesId, downloadJob?.state, refreshDownloaded]);
+  }, [preferredDownloadQuality, data?.seriesId, downloadJob?.quality, downloadJob?.state, refreshDownloaded]);
+
+  // 重新打开这部剧时，只要还有下载任务（进行中、暂停或失败），就把选集进度区恢复出来。
+  useEffect(() => {
+    if (!data || !downloadJob) return;
+    if (
+      isDramaJobActive(downloadJob)
+      || downloadJob.state === 'paused'
+      || downloadJob.state === 'canceled'
+      || downloadJob.state === 'error'
+      || downloadJob.failed > 0
+      || downloadJob.failedIds.length > 0
+    ) {
+      setDownloadMode(true);
+    }
+  }, [data?.seriesId, downloadJob?.failed, downloadJob?.failedIds.length, downloadJob?.state]);
 
   // 选集面板自己滚，切集后把当前集滚回可见区域
   useEffect(() => {
@@ -1057,21 +1104,37 @@ export default function Drama() {
     if (seriesKey) stopDownloadTask(seriesKey);
   };
 
+  const changeDownloadQuality = (next: string) => {
+    setDownloadQuality(next);
+    if (!data) return;
+    const qualityNext = pickDramaQuality(resolutions, next)
+      || next
+      || data.defaultResolution
+      || '';
+    void refreshDownloaded(data.episodes.map((episode) => episode.videoId), qualityNext)
+      .catch(() => undefined);
+  };
+
   const startDownloads = async () => {
     if (!data || downloading || selectedDownloadEpisodes.length === 0) return;
     const episodes = selectedDownloadEpisodes;
+    const qualityForDownload = preferredDownloadQuality;
     await startDownloadTask({
       seriesId: seriesKey,
       title: data.title,
       cover: data.cover,
       episodeCount: data.episodeCount || data.episodes.length,
+      quality: qualityForDownload,
       episodes: episodes.map((episode) => ({
         videoId: episode.videoId,
         index: episode.index,
         title: episode.title,
       })),
     });
-    await refreshDownloaded(data.episodes.map((episode) => episode.videoId)).catch(() => undefined);
+    await refreshDownloaded(
+      data.episodes.map((episode) => episode.videoId),
+      qualityForDownload,
+    ).catch(() => undefined);
   };
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
@@ -1306,15 +1369,54 @@ export default function Drama() {
     ? (novelChapterNo > 0 ? `本集原著 · 第 ${novelChapterNo} 章` : '本集原著')
     : '查看原著';
 
-  const downloadOverall = downloadProgress
-    ? Math.min(100, Math.round(
-      ((downloadProgress.done + downloadProgress.failed + downloadProgress.skipped)
-        + (downloading && downloadProgress.percent > 0 && downloadProgress.percent < 100
-          ? downloadProgress.percent / 100
+  const downloadOverall = downloadJob
+    ? Math.min(100, Math.round(downloadJob.overall || (
+      ((downloadJob.done + downloadJob.failed + downloadJob.skipped)
+        + (downloading && downloadJob.percent > 0 && downloadJob.percent < 100
+          ? downloadJob.percent / 100
           : 0))
-      / Math.max(1, downloadProgress.total) * 100,
-    ))
+      / Math.max(1, downloadJob.total) * 100
+    )))
     : 0;
+  const downloadStageText = (() => {
+    if (!downloadJob) return '';
+    if (downloadJob.state === 'queued') return '排队中';
+    if (downloadJob.state === 'paused') return '已暂停';
+    if (downloadJob.state === 'canceled') return '已停止';
+    if (downloadJob.state === 'error') return '下载失败';
+    if (downloadJob.state === 'done') return downloadJob.failed > 0 ? '部分完成' : '已完成';
+    switch (downloadJob.stage) {
+      case 'waiting_transcode': return '等待转码';
+      case 'transcoding': return '转码中';
+      case 'queued': return '排队中';
+      default: return '下载中';
+    }
+  })();
+  const downloadRateText = downloading && downloadJob
+    ? taskSpeedText(downloadJob.speedBps, downloadJob.etaSec)
+    : '';
+  const downloadQualityOptions = (() => {
+    const options: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const add = (value: string, label?: string) => {
+      if (seen.has(value)) return;
+      seen.add(value);
+      options.push({ value, label: label ?? (value || '自动（最高）') });
+    };
+    add('', '自动（最高）');
+    resolutions.forEach((item) => add(item.label, item.label));
+    DRAMA_QUALITY_OPTIONS.forEach((item) => add(item.value, item.label));
+    if (downloadJob?.quality) add(downloadJob.quality, downloadJob.quality);
+    return options;
+  })();
+  const showDownloadPanel = downloadMode || (!!downloadJob && (
+    downloading
+    || downloadJob.state === 'paused'
+    || downloadJob.state === 'canceled'
+    || downloadJob.state === 'error'
+    || downloadJob.failed > 0
+    || downloadJob.failedIds.length > 0
+  ));
 
   const prepPercent = prepProgress ? Math.round(prepProgress.percent) : null;
   const prepLabel = (() => {
@@ -1406,9 +1508,12 @@ export default function Drama() {
               <button
                 type="button"
                 className={`drama-head-action${downloadMode ? ' active' : ''}`}
-                title={downloadMode ? '退出下载选择' : '选择剧集下载'}
-                disabled={downloading}
+                title={downloading ? '打开下载页' : downloadMode ? '退出下载选择' : '选择剧集下载'}
                 onClick={() => {
+                  if (downloading) {
+                    nav('/downloads');
+                    return;
+                  }
                   if (downloadMode) exitDownloadMode();
                   else enterDownloadMode();
                 }}
@@ -1556,15 +1661,22 @@ export default function Drama() {
               <h2>选集</h2>
               <span>共 {data.episodeCount || data.episodes.length} 集</span>
             </div>
-            {downloadMode && (
+            {showDownloadPanel && (
               <div className="drama-download-tools">
                 <div className="drama-download-status">
-                  <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
+                  {downloadJob ? (
+                    <span>
+                      {downloadStageText}
+                      {' · '}
+                      <b>{downloadJob.done + downloadJob.skipped}/{downloadJob.total}</b> 集
+                      {downloadJob.skipped ? ` · 跳过 ${downloadJob.skipped}` : ''}
+                    </span>
+                  ) : (
+                    <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
+                  )}
                   {downloadProgress && (
                     <span>
-                      {downloadProgress.done + downloadProgress.failed + downloadProgress.skipped}/{downloadProgress.total}
-                      {downloadProgress.skipped ? ` · 跳过 ${downloadProgress.skipped}` : ''}
-                      {downloading ? ` · 第 ${downloadProgress.index} 集 ${downloadProgress.percent}%` : ''}
+                      {downloadJob?.failed ? `失败 ${downloadJob.failed} 集` : `${downloadOverall}%`}
                     </span>
                   )}
                 </div>
@@ -1573,34 +1685,85 @@ export default function Drama() {
                     <i style={{ width: `${downloadOverall}%` }} />
                   </div>
                 )}
+                {downloadRateText && (
+                  <div className="drama-download-rate">
+                    {downloadRateText}
+                    {downloadJob?.quality ? ` · ${downloadJob.quality}` : ''}
+                  </div>
+                )}
+                {downloadJob && !downloading && downloadJob.state !== 'done' && downloadJob.message && (
+                  <div className="drama-download-note">{downloadJob.message}</div>
+                )}
                 <div className="drama-download-actions">
                   {downloading ? (
-                    <button type="button" className="danger" onClick={stopDownloads}>停止后续</button>
+                    <>
+                      <button type="button" className="danger" onClick={stopDownloads}>停止后续</button>
+                      <button type="button" onClick={() => nav('/downloads')}>下载页</button>
+                    </>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => setDownloadSelected(new Set(
-                          data.episodes
-                            .filter((episode) => !episode.needUnlock && !downloaded.has(episode.videoId))
-                            .map((episode) => episode.videoId),
-                        ))}
-                      >
-                        全选
-                      </button>
-                      <button type="button" onClick={() => setDownloadSelected(new Set())}>清空</button>
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={selectedDownloadEpisodes.length === 0}
-                        onClick={() => void startDownloads()}
-                      >
-                        开始下载
-                      </button>
-                      <button type="button" onClick={exitDownloadMode}>取消</button>
+                      {downloadJob && (downloadJob.state !== 'done' || downloadJob.failed > 0 || downloadJob.failedIds.length > 0) && (
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => resumeDownloadTask(seriesKey)}
+                        >
+                          {downloadJob.failed > 0 || downloadJob.failedIds.length > 0
+                            ? '重试失败'
+                            : downloadJob.state === 'paused'
+                              ? '继续下载'
+                              : '恢复下载'}
+                        </button>
+                      )}
+                      {downloadJob && (
+                        <button type="button" onClick={() => nav('/downloads')}>下载页</button>
+                      )}
+                      {downloadJob && (
+                        <button type="button" onClick={() => removeDownloadTask(seriesKey)}>移除任务</button>
+                      )}
+                      {downloadMode && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setDownloadSelected(new Set(
+                              data.episodes
+                                .filter((episode) => !episode.needUnlock && !downloaded.has(episode.videoId))
+                                .map((episode) => episode.videoId),
+                            ))}
+                          >
+                            全选
+                          </button>
+                          <button type="button" onClick={() => setDownloadSelected(new Set())}>清空</button>
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={selectedDownloadEpisodes.length === 0}
+                            onClick={() => void startDownloads()}
+                          >
+                            {downloadJob ? '下载所选' : '开始下载'}
+                          </button>
+                          <button type="button" onClick={exitDownloadMode}>
+                            {downloadJob ? '收起' : '取消'}
+                          </button>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
+                {!downloading && (
+                  <label className="drama-download-quality">
+                    <span>下载清晰度</span>
+                    <select
+                      aria-label="短剧下载清晰度"
+                      value={downloadQualityValue}
+                      onChange={(event) => changeDownloadQuality(event.target.value)}
+                    >
+                      {downloadQualityOptions.map((item) => (
+                        <option key={item.value || 'auto'} value={item.value}>{item.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             )}
             <div className="drama-ep-grid">

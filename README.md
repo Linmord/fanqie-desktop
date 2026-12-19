@@ -55,6 +55,11 @@
 <p align="center"><sub><strong>发现</strong> · 实时榜单、多榜单切换、侧栏打开的标签与最近在看</sub></p>
 
 <p align="center">
+  <img src="./docs/screenshots/detail.jpg" alt="书籍目录页：简介、开始阅读与完整章节目录" width="100%" />
+</p>
+<p align="center"><sub><strong>书籍目录页</strong> · 简介、开始阅读与完整章节目录</sub></p>
+
+<p align="center">
   <img src="./docs/screenshots/drama.png" alt="短剧播放页：选集、清晰度、弹幕与本地播放" width="100%" />
 </p>
 <p align="center"><sub><strong>短剧</strong> · 在线播放、清晰度切换、选集与弹幕</sub></p>
@@ -182,17 +187,15 @@ flowchart LR
   Server["Go 网关 fanqie-server"]
   Local["本地 JSON / 章节缓存 / 漫画图 / 音频 / 短剧缓存"]
   Upstream["番茄 App / 网页接口"]
-  Media["ffmpeg / ffprobe"]
 
   UI <-->|"WebSocket RPC"| Server
   Shell -->|"内嵌并启动"| Server
   Server <--> Local
   Server <--> Upstream
-  Server -->|"解密转码 / HEIC 转换"| Media
 ```
 
 - **前端**：React 18 + TypeScript + Vite + Ant Design，位于 `fanqie-desktop` 仓库（本仓库）。
-- **网关**：Go 实现的 `fanqie-server`，负责签名请求、设备注册与恢复、账号管理、解密、缓存与本地媒体处理；源码位于配套的私有仓库 `fanqie-go`。
+- **网关**：Go 实现的 `fanqie-server`，负责签名请求、设备注册与恢复、账号管理、纯 Go 解密与图片/媒体处理、缓存；源码位于配套的私有仓库 `fanqie-go`。
 - **桌面壳**：`fanqie-app` 把服务端与前端打进单个可执行文件，启动时释放并拉起本地服务，用系统 WebView 打开窗口；同样可以只用服务端版通过浏览器访问。
 - **数据**：全部以本机文件和 JSON 保存；业务逻辑集中在 `internal/`，WebSocket 与 HTTP 只是薄适配层。
 
@@ -202,7 +205,6 @@ flowchart LR
 
 - Node.js 20+（CI 使用 Node.js 22）
 - Go 1.27.3+（以 `fanqie-go/go.mod` 为准）
-- `ffmpeg` / `ffprobe`：使用短剧解密转码与 HEIC 图片转换时需要
 
 ### 前端
 

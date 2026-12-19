@@ -17,6 +17,7 @@ const Reader = lazy(() => import('./pages/Reader'));
 const Drama = lazy(() => import('./pages/Drama'));
 const AudioNarrationPage = lazy(() => import('./pages/AudioNarration'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Downloads = lazy(() => import('./pages/Downloads'));
 
 function Page({ children }: { children: ReactNode }) {
   return (
@@ -64,6 +65,7 @@ export default function App() {
           <Route path="/history" element={<Navigate to="/bookshelf?tab=history" replace />} />
           <Route path="/book/:id" element={<Page><BookDetail /></Page>} />
           <Route path="/settings" element={<Page><Settings /></Page>} />
+          <Route path="/downloads" element={<Page><Downloads /></Page>} />
           {/* 短剧播放页：地址来自首页「短剧」tab 的卡片 */}
           <Route path="/drama/:seriesId" element={<Page><Drama /></Page>} />
         </Route>

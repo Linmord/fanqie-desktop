@@ -179,11 +179,19 @@ export interface DramaCachedFile {
 /** 网关静默下载任务的当前状态 */
 export interface DramaDownloadState {
   videoId: string;
-  state: 'idle' | 'queued' | 'downloading' | 'transcoding' | 'done' | 'error';
+  quality?: string;
+  state: 'idle' | 'queued' | 'downloading' | 'waiting_transcode' | 'transcoding' | 'done' | 'canceled' | 'error';
   stage: string;
   percent: number;
   cached: boolean;
   bytes: number;
+  totalBytes?: number;
+  downloadedBytes?: number;
+  speedBps?: number;
+  etaSec?: number;
+  startedAt?: number;
+  updatedAt?: number;
+  endedAt?: number;
   error?: string;
 }
 
@@ -194,6 +202,7 @@ export interface DramaDownloadMeta {
   cover: string;
   episodeCount: number;
   index: number;
+  quality?: string;
 }
 
 /** 书架条目 */
@@ -201,6 +210,12 @@ export interface BookshelfItem {
   book: Book;
   lastReadChapterId: string;
   lastReadChapterTitle: string;
+  /** 读到的章在目录里的序号（从 0 数）；云端来自 real_chapter_order - 1 */
+  lastReadIndex?: number;
+  /** 全书章节 / 分集数；登录时取自云书架，本地阅读时也会记下 */
+  chapterCount?: number;
+  /** 最新一章的更新时间，只有云书架会给 */
+  lastChapterAt?: string;
   /** 章内读到第几段（按正文行序号），只存本地，不同步云端 */
   lastReadParaIndex?: number;
   progress: number;
@@ -234,6 +249,9 @@ export type ReadingMode = 'scroll' | 'page';
 
 /** 漫画翻页方式：上下滚 / 日漫（左滑下一页）/ 普通（右滑下一页） */
 export type ComicMode = 'vertical' | 'manga' | 'normal';
+
+/** 漫画画质：App 接口里的 picInfos（原画）/ lowPicInfos（流畅 480p）。 */
+export type ComicQuality = 'high' | 'low';
 
 /**
  * 左右排版时一屏固定看几张（视野宽度），以及一次翻页走多远。
@@ -302,6 +320,8 @@ export interface ReaderSettings {
   comicPreload: number;
   /** 左右排版的视野：自然 / 双页 / 三页 */
   comicView: ComicViewMode;
+  /** 漫画阅读画质：原画或流畅 480p */
+  comicQuality: ComicQuality;
 }
 
 /** 番茄账号 */
@@ -323,8 +343,10 @@ export interface QrcodeStatus {
 /** 漫画的一格图 */
 export interface ComicImage {
   md5: string;
+  originalMd5?: string;
   url: string;
   originUrl?: string;
+  quality?: ComicQuality | string;
   width: number;
   height: number;
   /** 已经下到本地，改用 /offline-img/<md5> 读，断网也能看 */
@@ -561,6 +583,8 @@ export interface OfflineItem {
   comic?: boolean;
   /** 漫画排版能力，离线书架恢复横/竖标识 */
   comicLayout?: 'all' | 'vertical';
+  /** 漫画下载画质：high=原画，low=流畅 480p */
+  comicQuality?: ComicQuality | string;
   /** 漫画图总数 / 已下到本地的张数 */
   images?: number;
   imagesDone?: number;

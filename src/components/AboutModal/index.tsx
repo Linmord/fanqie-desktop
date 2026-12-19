@@ -17,6 +17,7 @@ import {
 } from '@ant-design/icons';
 import logo from '@/assets/logo.png';
 import * as api from '@/services/api';
+import { checkUpdateShared, peekUpdateCache } from '@/services/updateCheck';
 import { humanizeError } from '@/utils/toast';
 import type { UpdateInfo } from '@/types';
 
@@ -47,10 +48,6 @@ interface Props {
   open: boolean;
   onClose: () => void;
 }
-
-let cachedUpdate: UpdateInfo | null = null;
-let cachedAt = 0;
-const CACHE_MS = 10 * 60 * 1000;
 
 type UpdateState = 'checking' | 'error' | 'update' | 'latest' | 'idle';
 
@@ -83,7 +80,7 @@ function updateIcon(state: UpdateState) {
 
 export default function AboutModal({ open, onClose }: Props) {
   const [checking, setChecking] = useState(false);
-  const [info, setInfo] = useState<UpdateInfo | null>(cachedUpdate);
+  const [info, setInfo] = useState<UpdateInfo | null>(() => peekUpdateCache());
   const [error, setError] = useState('');
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
 
@@ -103,16 +100,17 @@ export default function AboutModal({ open, onClose }: Props) {
   }, []);
 
   const check = useCallback(async (force = false) => {
-    if (!force && cachedUpdate && Date.now() - cachedAt < CACHE_MS) {
-      setInfo(cachedUpdate);
+    const cached = force ? null : peekUpdateCache();
+    if (cached) {
+      setInfo(cached);
+      setError('');
+      setChecking(false);
       return;
     }
     setChecking(true);
     setError('');
     try {
-      const result = await api.checkUpdate();
-      cachedUpdate = result;
-      cachedAt = Date.now();
+      const result = await checkUpdateShared(force);
       setInfo(result);
     } catch (err) {
       setError(humanizeError(err, '检查更新失败'));
@@ -123,8 +121,11 @@ export default function AboutModal({ open, onClose }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    if (Date.now() - cachedAt < CACHE_MS && cachedUpdate) {
-      setInfo(cachedUpdate);
+    const cached = peekUpdateCache();
+    if (cached) {
+      setInfo(cached);
+      setError('');
+      setChecking(false);
       return;
     }
     void check();

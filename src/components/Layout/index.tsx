@@ -15,6 +15,7 @@ import {
   DownOutlined,
   AppstoreOutlined,
   CloseOutlined,
+  DownloadOutlined,
   UserAddOutlined,
   LogoutOutlined,
   SwapOutlined,
@@ -32,6 +33,7 @@ import AboutModal from '@/components/AboutModal';
 import DownloadTasks from '@/components/DownloadTasks';
 import { useDramaDownloads } from '@/stores/dramaDownloads';
 import { useAudioDownloads } from '@/stores/audioDownloads';
+import { useOfflineDownloads } from '@/stores/offlineDownloads';
 import { readLocalAudioHistory } from '@/services/audioLocal';
 import { readLocalDramaHistory } from '@/services/dramaLocal';
 import {
@@ -56,6 +58,7 @@ const navItems = [
   { to: '/search', icon: <SearchOutlined />, label: '搜索' },
   // 历史并进了书架页的选项卡，导航里不再单独占一项
   { to: '/bookshelf', icon: <BookOutlined />, label: '书架' },
+  { to: '/downloads', icon: <DownloadOutlined />, label: '下载' },
 ];
 
 const tabKindLabel: Record<SidebarTabKind, string> = {
@@ -100,7 +103,8 @@ export default function Layout() {
   const closeSidebarTab = useSidebarTabs((s) => s.closeTab);
   const dramaAttention = useDramaDownloads((s) => s.attention);
   const audioAttention = useAudioDownloads((s) => s.attention);
-  const downloadAttention = Math.max(dramaAttention, audioAttention);
+  const offlineAttention = useOfflineDownloads((s) => s.attention);
+  const downloadAttention = Math.max(dramaAttention, audioAttention, offlineAttention);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);

@@ -17,6 +17,7 @@ import {
   normalizeSettings,
   stepReaderZoom,
 } from '../src/components/Reader/options.ts';
+import { nextReaderBackLayer } from '../src/components/Reader/backPriority.ts';
 import {
   clampPlayerVolume,
   clampVolumePercent,
@@ -90,6 +91,15 @@ test('所有正文菜单/工具栏/弹层来源都进入统一暂停判断', () 
     assert.deepEqual(reasons, [key]);
   }
   assert.equal(autoReadPauseReasons(Object.fromEntries(Object.keys(closed).map((key) => [key, true]))).length, 10);
+});
+
+test('阅读器返回优先关闭段评与其它前台层，全部关闭后才退出整本书', () => {
+  assert.equal(nextReaderBackLayer({}), null);
+  assert.equal(nextReaderBackLayer({ comment: true, settings: true }), 'comment');
+  assert.equal(nextReaderBackLayer({ toc: true, settings: true }), 'toc');
+  assert.equal(nextReaderBackLayer({ settings: true, cache: true }), 'settings');
+  assert.equal(nextReaderBackLayer({ cache: true, search: true }), 'cache');
+  assert.equal(nextReaderBackLayer({ search: true }), 'search');
 });
 
 test('正文与漫画缩放各自覆盖 10%–200%、钳制非法值且互不影响', () => {
