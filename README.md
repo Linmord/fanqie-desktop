@@ -75,12 +75,7 @@
 <p align="center"><sub><strong>漫画</strong> · 滚读/翻页、双页视野与自动阅读</sub></p>
 
 <p align="center">
-  <img src="./docs/screenshots/reader.jpg" alt="小说阅读器：主题、排版与书签" width="100%" />
-</p>
-<p align="center"><sub><strong>阅读器</strong> · 多种主题、排版缩放与书签</sub></p>
-
-<p align="center">
-  <img src="./docs/screenshots/bookshelf.jpg" alt="书架：分组、分类与阅读进度" width="100%" />
+  <img src="./docs/screenshots/bookshelf.png" alt="书架：分组、分类与阅读进度" width="100%" />
 </p>
 <p align="center"><sub><strong>书架</strong> · 云同步、分组、分类与批量管理</sub></p>
 
