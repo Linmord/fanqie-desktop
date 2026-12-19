@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Spin } from 'antd';
 import * as api from '@/services/api';
-import { humanizeError } from '@/utils/toast';
+import { humanizeError, toastInfo } from '@/utils/toast';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
+import { useRecentHistory } from '@/stores/recent';
 
 type Phase = 'loading' | 'new' | 'scanned' | 'expired' | 'error';
 
@@ -16,12 +17,13 @@ const hints: Record<Phase, string> = {
 };
 
 export default function LoginModal() {
-  const { loginOpen, closeLogin, setUser } = useAccount();
+  const { loginOpen, closeLogin, cancelLogin, setUser, refreshAccounts } = useAccount();
   const [phase, setPhase] = useState<Phase>('loading');
   const [image, setImage] = useState('');
   const [error, setError] = useState('');
   // 每次刷新二维码递增，旧的轮询看到代数变了就自行停止
   const gen = useRef(0);
+  const addingToExisting = useRef(false);
 
   const start = useCallback(async () => {
     const my = ++gen.current;
@@ -40,9 +42,20 @@ export default function LoginModal() {
         if (!res || my !== gen.current) continue;
         if (res.status === 'success') {
           gen.current++;
+          if (res.deviceWarning) toastInfo(res.deviceWarning);
+          await refreshAccounts();
           setUser(res.user ?? null);
           closeLogin();
-          useBookshelf.getState().uploadLocal();
+          void (async () => {
+            if (addingToExisting.current) {
+              useBookshelf.setState({ items: [], loading: true });
+              await useBookshelf.getState().load(true);
+            } else {
+              await useBookshelf.getState().uploadLocal();
+            }
+            useRecentHistory.getState().resetForAccount();
+            await useRecentHistory.getState().refresh(true);
+          })();
           return;
         }
         if (res.status === 'error') {
@@ -58,17 +71,25 @@ export default function LoginModal() {
       setError(humanizeError(err, '登录失败'));
       setPhase('error');
     }
-  }, [setUser, closeLogin]);
+  }, [setUser, closeLogin, refreshAccounts]);
 
   useEffect(() => {
-    if (loginOpen) start();
-    else gen.current++;
+    if (loginOpen) {
+      addingToExisting.current = useAccount.getState().accounts.length > 0;
+      void start();
+    } else {
+      gen.current++;
+    }
   }, [loginOpen, start]);
 
   const canRetry = phase === 'expired' || phase === 'error';
+  const handleCancel = () => {
+    gen.current++;
+    void cancelLogin();
+  };
 
   return (
-    <Modal open={loginOpen} onCancel={closeLogin} footer={null} width={420} centered destroyOnClose>
+    <Modal open={loginOpen} onCancel={handleCancel} footer={null} width={420} centered destroyOnClose>
       <div className="login-modal">
         <h2 className="login-title">登录番茄账号</h2>
         <p className="login-sub">登录后书架和阅读进度与番茄小说 App 同步</p>

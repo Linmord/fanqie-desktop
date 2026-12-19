@@ -9,6 +9,7 @@ import { useReader } from './stores/reader';
 import { hydrateSidebarTabs } from './stores/tabs';
 import { restoreDownloadJobs } from './stores/downloadRestore';
 import { hydrateAppState as hydratePlayerPrefs } from './services/appState';
+import { dropLegacyNarrationSyncState } from './stores/audio';
 import { hydratePlayerVolume } from './stores/playerVolume';
 import { useBackground } from './stores/background';
 import { readerAntdTheme, readerThemeVars } from './components/Reader/readerTheme';
@@ -17,6 +18,7 @@ import './styles/index.css';
 import './styles/settings.css';
 import './styles/badges.css';
 import './styles/drama.css';
+import './styles/about.css';
 
 // antd 静态方法（message.xxx）拿不到 ConfigProvider 的 token，深色主题下是白条。
 // 用 App 组件拿到内部实例再绑出去，非组件代码也能发跟随主题的提示。
@@ -42,6 +44,7 @@ function Root() {
     void (async () => {
       try {
         await hydratePlayerPrefs();
+        dropLegacyNarrationSyncState();
         if (!alive) return;
         hydratePlayerVolume();
         await hydrateSidebarTabs();
@@ -60,6 +63,16 @@ function Root() {
 
   const palette = useMemo(() => readerThemeVars(readerTheme, dark), [readerTheme, dark]);
   const themeConfig = useMemo(() => readerAntdTheme(palette), [palette]);
+
+  useLayoutEffect(() => {
+    ConfigProvider.config({
+      holderRender: (children) => (
+        <ConfigProvider locale={zhCN} theme={themeConfig}>
+          {children}
+        </ConfigProvider>
+      ),
+    });
+  }, [themeConfig]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;

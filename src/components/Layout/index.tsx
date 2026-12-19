@@ -15,6 +15,10 @@ import {
   DownOutlined,
   AppstoreOutlined,
   CloseOutlined,
+  UserAddOutlined,
+  LogoutOutlined,
+  SwapOutlined,
+  CheckOutlined,
 } from '@ant-design/icons';
 import { useAccount } from '@/stores/account';
 import { useBookshelf } from '@/stores/bookshelf';
@@ -32,13 +36,14 @@ import { readLocalAudioHistory } from '@/services/audioLocal';
 import { readLocalDramaHistory } from '@/services/dramaLocal';
 import {
   collectRecent,
-  RECENT_KINDS,
   RECENT_LABELS,
   recentProgressText,
   recentHref,
   recentTimeText,
   type RecentEntry,
 } from '@/services/recent';
+import { toastError, toastInfo, toastOk } from '@/utils/toast';
+import { imageSrc } from '@/utils/image';
 
 const appearanceIcon = {
   system: <DesktopOutlined />,
@@ -74,7 +79,16 @@ function tabOpenedText(at: number): string {
 }
 
 export default function Layout() {
-  const { user, ready, init, openLogin, logout } = useAccount();
+  const {
+    user,
+    accounts,
+    currentAccountId,
+    ready,
+    init,
+    openLogin,
+    switchAccount,
+    removeAccount,
+  } = useAccount();
   const { appearance } = useTheme();
   const readerTheme = useReader((s) => s.settings.theme);
   const shelfItems = useBookshelf((s) => s.items);
@@ -90,6 +104,7 @@ export default function Layout() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [accountBusy, setAccountBusy] = useState('');
   const [tabsOpen, setTabsOpen] = useState(
     () => !window.matchMedia('(max-width: 820px)').matches,
   );
@@ -97,17 +112,23 @@ export default function Layout() {
   const location = useLocation();
 
   // 短剧/听书进度本来就在本地清单里，切回主框架时重读一次，侧栏才看得到最新进度
-  const localDrama = useMemo(() => readLocalDramaHistory(), [location.pathname, recentOpen]);
-  const localAudio = useMemo(() => readLocalAudioHistory(), [location.pathname, recentOpen]);
+  const localDrama = useMemo(
+    () => readLocalDramaHistory(),
+    [location.pathname, recentOpen, currentAccountId],
+  );
+  const localAudio = useMemo(
+    () => readLocalAudioHistory(),
+    [location.pathname, recentOpen, currentAccountId],
+  );
   const recent = useMemo(
     () => collectRecent(history, shelfItems, localDrama, localAudio),
     [history, shelfItems, localDrama, localAudio],
   );
-  const recentTotal = RECENT_KINDS.reduce((sum, kind) => sum + recent[kind].length, 0);
+  const recentTotal = recent.length;
 
   useEffect(() => {
     if (recentOpen) void refreshHistory();
-  }, [recentOpen, refreshHistory, user]);
+  }, [recentOpen, refreshHistory, user, currentAccountId]);
 
   useEffect(() => {
     if (!downloadAttention) return;
@@ -122,7 +143,14 @@ export default function Layout() {
   };
 
   const openSidebarTab = (tab: SidebarTab) => {
-    nav(tab.href);
+    let href = tab.href;
+    if (tab.kind === 'audio') {
+      const [path, query = ''] = href.split('?');
+      const params = new URLSearchParams(query);
+      params.set('listen', '1');
+      href = `${path}?${params.toString()}`;
+    }
+    nav(href);
     if (window.matchMedia('(max-width: 820px)').matches) setTabsOpen(false);
   };
 
@@ -162,9 +190,108 @@ export default function Layout() {
     },
   };
 
+  const accountItems: MenuProps['items'] = [
+    ...accounts.map((account) => ({
+      key: `switch:${account.id}`,
+      disabled: !!accountBusy,
+      label: (
+        <span className={`account-menu-option${account.current ? ' current' : ''}`}>
+          <Avatar
+            size={28}
+            src={account.avatar || undefined}
+            icon={<UserOutlined />}
+          />
+          <span className="account-menu-copy">
+            <span className="account-menu-name">
+              <span className="account-menu-name-text">{account.name}</span>
+              {account.isVip && <i className="vip-badge">VIP</i>}
+            </span>
+            {!account.current && (
+              <span className="account-menu-meta">
+                {account.deviceId ? `设备 ${account.deviceId.slice(-6)}` : '未分配设备'}
+              </span>
+            )}
+          </span>
+          {account.current && <CheckOutlined className="account-menu-check" />}
+        </span>
+      ),
+    })),
+    ...(accounts.length > 0 ? [{ type: 'divider' as const }] : []),
+    {
+      key: 'add',
+      icon: <UserAddOutlined />,
+      label: '添加账号',
+      disabled: !!accountBusy,
+    },
+    ...(user ? [{
+      key: 'logout',
+      icon: <LogoutOutlined />,
+      label: '退出当前账号',
+      danger: true,
+      disabled: !!accountBusy,
+    }] : []),
+  ];
+
+  const accountMenu: MenuProps = {
+    items: accountItems,
+    onClick: ({ key }) => {
+      if (key === 'add') {
+        openLogin();
+        return;
+      }
+      if (key === 'logout') {
+        const current = accounts.find((account) => account.current);
+        if (!current) return;
+        const question = accounts.length > 1
+          ? `确定退出“${current.name}”？将自动切换到下一个已登录账号。`
+          : `确定退出“${current.name}”？`;
+        if (!window.confirm(question)) return;
+        setAccountBusy('logout');
+        void (async () => {
+          try {
+            const next = await removeAccount(current.id);
+            useBookshelf.setState({ items: [], loading: true });
+            useRecentHistory.getState().resetForAccount();
+            setAccountBusy('');
+            const active = next.find((account) => account.current);
+            toastOk(active ? `已切换到 ${active.name}` : '已退出当前账号');
+            void useBookshelf.getState().load(true).catch(() => undefined);
+            void useRecentHistory.getState().refresh(true);
+          } catch (err) {
+            toastError(err, '退出账号失败');
+            setAccountBusy('');
+          }
+        })();
+        return;
+      }
+      if (!key.startsWith('switch:')) return;
+      const accountId = key.slice('switch:'.length);
+      if (accounts.find((account) => account.current)?.id === accountId) return;
+      setAccountBusy(accountId);
+      void (async () => {
+        try {
+          const switched = await switchAccount(accountId);
+          useBookshelf.setState({ items: [], loading: true });
+          useRecentHistory.getState().resetForAccount();
+          setAccountBusy('');
+          if (switched.deviceWarning) toastInfo(switched.deviceWarning);
+          else toastOk(`已切换到 ${switched.name}`);
+          void useBookshelf.getState().load(true).catch(() => undefined);
+          void useRecentHistory.getState().refresh(true);
+        } catch (err) {
+          toastError(err, '切换账号失败');
+          setAccountBusy('');
+        }
+      })();
+    },
+  };
+
   // 启动时恢复登录态，再加载书架（登录了就顺带拉一次云书架）
   useEffect(() => {
-    init().then(() => useBookshelf.getState().load());
+    void init().then(() => {
+      useRecentHistory.getState().resetForAccount();
+      return useBookshelf.getState().load();
+    });
   }, [init]);
 
   return (
@@ -193,9 +320,10 @@ export default function Layout() {
             aria-expanded={tabsOpen}
             title="打开的标签"
             onClick={() => {
-              if (window.matchMedia('(max-width: 820px)').matches) setRecentOpen(false);
+              const next = !tabsOpen;
               setDownloadsOpen(false);
-              setTabsOpen((open) => !open);
+              if (next) setRecentOpen(false);
+              setTabsOpen(next);
             }}
           >
             <AppstoreOutlined />
@@ -227,7 +355,7 @@ export default function Layout() {
                             <span>{tab.title.slice(0, 1)}</span>
                             {tab.cover && (
                               <img
-                                src={tab.cover}
+                                src={imageSrc(tab.cover)}
                                 alt=""
                                 loading="lazy"
                                 draggable={false}
@@ -290,9 +418,10 @@ export default function Layout() {
             aria-expanded={recentOpen}
             title="最近在看"
             onClick={() => {
-              if (window.matchMedia('(max-width: 820px)').matches) setTabsOpen(false);
+              const next = !recentOpen;
               setDownloadsOpen(false);
-              setRecentOpen((open) => !open);
+              if (next) setTabsOpen(false);
+              setRecentOpen(next);
             }}
           >
             <HistoryOutlined />
@@ -302,52 +431,47 @@ export default function Layout() {
           </button>
           {recentOpen && (
             <div className="sidebar-recent-body">
-              {RECENT_KINDS.map((kind) => {
-                const items = recent[kind];
+              {recent.length > 0 ? recent.map((entry) => {
+                const kindLabel = RECENT_LABELS[entry.kind];
                 return (
-                  <section className="sidebar-recent-group" key={kind}>
-                    <h3 className="sidebar-recent-title">
-                      {RECENT_LABELS[kind]}
-                      <span>{items.length}</span>
-                    </h3>
-                    {items.length > 0 ? items.slice(0, 5).map((entry) => (
-                      <button
-                        type="button"
-                        className="sidebar-recent-item"
-                        key={entry.item.book.id}
-                        title={`${entry.item.book.title} · ${recentProgressText(entry)}`}
-                        onClick={() => openRecent(entry)}
-                      >
-                        <span className="sidebar-recent-cover" aria-hidden>
-                          <span>{entry.item.book.title.slice(0, 1) || '书'}</span>
-                          {entry.item.book.cover && (
-                            <img
-                              src={entry.item.book.cover}
-                              alt=""
-                              loading="lazy"
-                              draggable={false}
-                              onError={(e) => {
-                                e.currentTarget.style.display = 'none';
-                              }}
-                            />
-                          )}
-                        </span>
-                        <span className="sidebar-recent-meta">
-                          <span className="sidebar-recent-name">{entry.item.book.title}</span>
-                          <span className="sidebar-recent-sub">
-                            {recentProgressText(entry)}
-                            {entry.at > 0 && ` · ${recentTimeText(entry.item.updatedAt)}`}
-                          </span>
-                        </span>
-                      </button>
-                    )) : (
-                      <div className="sidebar-recent-empty">
-                        {historyLoading ? '读取中…' : `暂无${RECENT_LABELS[kind]}记录`}
-                      </div>
-                    )}
-                  </section>
+                  <button
+                    type="button"
+                    className="sidebar-recent-item"
+                    key={`${entry.kind}:${entry.item.book.id}`}
+                    title={`${entry.item.book.title} · ${kindLabel} · ${recentProgressText(entry)}`}
+                    onClick={() => openRecent(entry)}
+                  >
+                    <span className="sidebar-recent-cover" aria-hidden>
+                      <span>{entry.item.book.title.slice(0, 1) || '书'}</span>
+                      {entry.item.book.cover && (
+                        <img
+                          src={imageSrc(entry.item.book.cover)}
+                          alt=""
+                          loading="lazy"
+                          draggable={false}
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      )}
+                    </span>
+                    <span className="sidebar-recent-meta">
+                      <span className="sidebar-recent-name-row">
+                        <span className="sidebar-recent-name">{entry.item.book.title}</span>
+                        <i className={`sidebar-recent-kind sidebar-recent-kind-${entry.kind}`}>{kindLabel}</i>
+                      </span>
+                      <span className="sidebar-recent-sub">
+                        {recentProgressText(entry)}
+                        {entry.at > 0 && ` · ${recentTimeText(entry.item.updatedAt)}`}
+                      </span>
+                    </span>
+                  </button>
                 );
-              })}
+              }) : (
+                <div className="sidebar-recent-empty">
+                  {historyLoading ? '读取中…' : '暂无最近浏览记录'}
+                </div>
+              )}
               {historyError && <div className="sidebar-recent-error">{historyError}</div>}
               <button
                 type="button"
@@ -365,18 +489,20 @@ export default function Layout() {
             <Dropdown
               trigger={['click']}
               placement="topLeft"
-              menu={{
-                items: [{ key: 'logout', label: '退出登录' }],
-                onClick: async () => {
-                  await logout();
-                  useBookshelf.getState().load();
-                },
-              }}
+              menu={accountMenu}
+              overlayClassName="account-dropdown"
             >
-              <button className="account-btn">
+              <button
+                className="account-btn"
+                aria-busy={!!accountBusy}
+                title={`${user.name}${accounts.length > 1 ? ` · ${accounts.length} 个账号` : ''}`}
+              >
                 <Avatar size={28} src={user.avatar || undefined} icon={<UserOutlined />} />
-                <span className="account-name">{user.name}</span>
+                <span className="account-name">
+                  {accountBusy && accountBusy !== 'logout' ? '切换中…' : user.name}
+                </span>
                 {user.isVip && <span className="vip-badge">VIP</span>}
+                <SwapOutlined className="account-switch-icon" />
               </button>
             </Dropdown>
           ) : (
@@ -385,19 +511,21 @@ export default function Layout() {
               <span className="account-name">登录番茄账号</span>
             </button>
           ))}
-          <Dropdown trigger={['click']} placement="top" menu={appearanceMenu}>
-            <button className="appearance-btn" title={`外观：${appearanceLabel[appearance]}`}>
-              {appearanceIcon[appearance]}
+          <div className="sidebar-account-tools">
+            <Dropdown trigger={['click']} placement="top" menu={appearanceMenu}>
+              <button className="appearance-btn" title={`外观：${appearanceLabel[appearance]}`}>
+                {appearanceIcon[appearance]}
+              </button>
+            </Dropdown>
+            <Tooltip title="开源与关于" placement="top">
+              <button className="appearance-btn" onClick={() => setAboutOpen(true)}>
+                <GithubOutlined />
+              </button>
+            </Tooltip>
+            <button className="appearance-btn" onClick={() => nav('/settings')} title="设置">
+              <SettingOutlined />
             </button>
-          </Dropdown>
-          <Tooltip title="开源与关于" placement="top">
-            <button className="appearance-btn" onClick={() => setAboutOpen(true)}>
-              <GithubOutlined />
-            </button>
-          </Tooltip>
-          <button className="appearance-btn" onClick={() => nav('/settings')} title="设置">
-            <SettingOutlined />
-          </button>
+          </div>
         </div>
       </aside>
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />

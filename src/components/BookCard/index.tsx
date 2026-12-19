@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import type { Book } from '@/types';
 import { useState } from 'react';
 import BookBadges from '@/components/BookBadges';
+import { imageSrc } from '@/utils/image';
 
 export default function BookCard({ book, extra }: { book: Book; extra?: string }) {
   const nav = useNavigate();
@@ -20,7 +21,7 @@ export default function BookCard({ book, extra }: { book: Book; extra?: string }
       ) : (
         <img
           className="book-cover"
-          src={book.cover}
+          src={imageSrc(book.cover)}
           alt={book.title}
           onError={() => setCoverErr(true)}
         />

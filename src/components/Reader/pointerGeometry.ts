@@ -12,6 +12,18 @@ export interface PointerPoint {
 
 export type PointerKind = 'none' | 'background' | 'paragraph';
 
+export function readerSideZoneWidth(viewportWidth: number): number {
+  return Math.min(Math.max(0, viewportWidth) * 0.32, 380);
+}
+
+export function readerSideZoneAt(x: number, viewportWidth: number): 'left' | 'right' | null {
+  if (!Number.isFinite(x) || !Number.isFinite(viewportWidth) || viewportWidth <= 0) return null;
+  const width = readerSideZoneWidth(viewportWidth);
+  if (x <= width) return 'left';
+  if (x >= viewportWidth - width) return 'right';
+  return null;
+}
+
 export function mergeLineRects(rects: PointerRect[]): PointerRect[] {
   const sorted = rects
     .filter((rect) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5)

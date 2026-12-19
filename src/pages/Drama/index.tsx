@@ -10,26 +10,49 @@ import {
   StarOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
-import { Drawer } from 'antd';
+import { ConfigProvider, Drawer } from 'antd';
 import * as api from '@/services/api';
-import InlineLoading from '@/components/InlineLoading';
 import DramaControls from '@/components/DramaControls';
 import CommentDrawer from '@/components/CommentDrawer';
+import DramaCover from '@/components/DramaCover';
+import ProgressBar from '@/components/ProgressBar';
+import InlineLoading from '@/components/InlineLoading';
+import NarrationPanel from '@/components/NarrationPanel';
 import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
 import { useAudio } from '@/stores/audio';
+import { useReader } from '@/stores/reader';
+import { useTheme } from '@/stores/theme';
+import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
-import { patchAppState, readAppState } from '@/services/appState';
+import { patchAccountState, readAccountState } from '@/services/accountState';
+import {
+  readDramaQualityPreference,
+  writeDramaQualityPreference,
+} from '@/services/playbackPrefs';
 import { parseDramaTimePoint } from '@/services/dramaParse';
+import { pickDramaQuality } from '@/services/dramaQuality';
+import { warmDramaCovers } from '@/services/dramaCoverCache';
+import {
+  loadDramaAdaptations,
+  type DramaAdaptation,
+} from '@/services/dramaAdaptations';
+import {
+  DRAMA_ADAPTATION_KINDS,
+  dramaAdaptationCategory,
+  dramaSeasonLabel,
+  isAudiobookAdaptation,
+  nextDramaSeason,
+  splitDramaAdaptationLayout,
+  type DramaAdaptationKind,
+} from '@/services/dramaAdaptationGroups';
 import type { Book, Chapter, DramaPlay, DramaTimePointEntry, DramaTimePointMap } from '@/types';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
 
-// 看到哪儿存在本地：关掉页面再打开、刷新都接着上次那一集那一秒继续
-const PROGRESS_KEY = 'fanqie.drama.';
 const PROGRESS_STATE_KEY = 'dramaProgress';
-const PORTRAIT_KEY = '{{SECRET_wchprssm}}';
+const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42;
 
@@ -80,71 +103,74 @@ function countText(n: number | undefined, unit: string): string {
   return `${v} ${unit}`;
 }
 
+function adaptationKind(item: DramaAdaptation): string {
+  if (isAudiobookAdaptation(item)) return '真人讲书';
+  if (item.dramaType) return item.dramaType;
+  if (item.contentType === 1002) return 'AI短剧';
+  if (item.contentType === 1004) return item.videoCategory === 'ai_video' ? 'AI剧' : '漫剧';
+  if (item.contentType === 1007) return 'AI漫剧';
+  if (item.contentType === 1) return '真人剧';
+  return '短剧';
+}
+
 function readProgress(seriesId: string): Progress | null {
-  const saved = readAppState()[PROGRESS_STATE_KEY];
-  if (saved && typeof saved === 'object') {
-    const raw = (saved as Record<string, unknown>)[seriesId] as Progress | undefined;
-    if (raw?.videoId) {
-      return {
-        videoId: String(raw.videoId),
-        index: Math.max(1, Number(raw.index) || 1),
-        time: Math.max(0, Number(raw.time) || 0),
-      };
-    }
-  }
-  try {
-    const raw = JSON.parse(localStorage.getItem(PROGRESS_KEY + seriesId) || 'null');
-    if (!raw || !raw.videoId) return null;
+  const saved = readAccountState<Record<string, Progress> | null>(PROGRESS_STATE_KEY, null);
+  const raw = saved && typeof saved === 'object' ? saved[seriesId] : undefined;
+  if (raw?.videoId) {
     return {
       videoId: String(raw.videoId),
-      index: Number(raw.index) || 1,
-      time: Number(raw.time) || 0,
+      index: Math.max(1, Number(raw.index) || 1),
+      time: Math.max(0, Number(raw.time) || 0),
     };
-  } catch {
-    return null;
   }
+  return null;
 }
 
 function writeProgress(seriesId: string, p: Progress) {
-  const saved = readAppState()[PROGRESS_STATE_KEY];
+  const saved = readAccountState<Record<string, Progress> | null>(PROGRESS_STATE_KEY, null);
   const map = saved && typeof saved === 'object'
     ? { ...(saved as Record<string, Progress>) }
     : {};
   map[seriesId] = p;
-  void patchAppState({ [PROGRESS_STATE_KEY]: map });
-  try {
-    localStorage.setItem(PROGRESS_KEY + seriesId, JSON.stringify(p));
-  } catch {
-    /* 存不下就算了，只是下次不能续播 */
-  }
+  patchAccountState({ [PROGRESS_STATE_KEY]: map });
 }
 
 function readPortrait(seriesId: string): boolean | null {
-  try {
-    const raw = localStorage.getItem(PORTRAIT_KEY + seriesId);
-    return raw === '1' ? true : raw === '0' ? false : null;
-  } catch {
-    return null;
-  }
+  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
+  const raw = saved && typeof saved === 'object' ? saved[seriesId] : undefined;
+  return typeof raw === 'boolean' ? raw : null;
 }
 
 function writePortrait(seriesId: string, portrait: boolean) {
-  try {
-    localStorage.setItem(PORTRAIT_KEY + seriesId, portrait ? '1' : '0');
-  } catch {
-    /* 偏好存不下不影响当前播放 */
-  }
+  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
+  patchAccountState({
+    [PORTRAIT_STATE_KEY]: { ...(saved && typeof saved === 'object' ? saved : {}), [seriesId]: portrait },
+  });
+}
+
+/** 清晰度偏好按账号保存，不分剧：同一账号选过 1080p，换一部也尽量用 1080p。 */
+function readQuality(): string {
+  return readDramaQualityPreference();
+}
+
+function writeQuality(quality: string) {
+  writeDramaQualityPreference(quality);
 }
 
 export default function Drama() {
   const { seriesId = '' } = useParams();
   const nav = useNavigate();
+  const readerTheme = useReader((s) => s.settings.theme);
+  const appDark = useTheme((s) => s.dark);
+  const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
+  const antdDramaTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
   const [data, setData] = useState<DramaPlay | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState(false);
   // 后端要先把片源解密转成 H.264，首次点开要等十几秒，这期间给个明确提示
   const [preparing, setPreparing] = useState(false);
+  const [prepProgress, setPrepProgress] = useState<{ stage: string; percent: number } | null>(null);
   const [videoError, setVideoError] = useState('');
   // 主地址放不出来时退到备用地址
   const [useBackup, setUseBackup] = useState(false);
@@ -166,18 +192,97 @@ export default function Drama() {
   const [novelMap, setNovelMap] = useState<DramaTimePointMap | null>(null);
   // 切剧抽屉：同一个原著下的其他改编剧，数据来自 timepoint 的 video_cover_map
   const [switchOpen, setSwitchOpen] = useState(false);
-  // 同一原著下的其他改编剧：timepoint 的 video_cover_map 给出 series_id 与封面。
-  // 这里没有剧名接口，label 用「本剧 / 主改编 / 改编 N」区分，title 里带完整 series_id。
+  // 其他改编按类型筛选：漫剧 / 真人剧 / AI剧 / 听书
+  const [otherKind, setOtherKind] = useState<DramaAdaptationKind | ''>('');
+  // 真人讲书直接在短剧页起播并打开全屏口播稿，不再跳去原著目录页
+  const [narrationOpen, setNarrationOpen] = useState(false);
+  const [narrationStarting, setNarrationStarting] = useState(false);
+  const narrationStartRef = useRef(0);
+  // 带标题/集数的改编剧列表；video_cover_map 缺字段时用封面表兜底
+  const [switchItems, setSwitchItems] = useState<DramaAdaptation[]>([]);
+  // 清晰度：'' = 自动（最高档）；设置过的档位会按高度找最接近的一档
+  const [quality, setQuality] = useState(readQuality);
+  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityError, setQualityError] = useState('');
+  const [qualityRetryKey, setQualityRetryKey] = useState(0);
+  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
+  // 切清晰度/补到清晰度列表时会重建 src，同集换源前记下进度，metadata 就绪后 seek 回去
+  const pendingSeekRef = useRef<number | null>(null);
+  const qualityFallbackRef = useRef('');
+  const loadedStreamRef = useRef('');
+  // 同一原著下的其他改编剧。优先后端探活后的完整列表（标题/集数/季数），
+  // 探活还没回来时先用 video_cover_map 的封面占位，避免抽屉打开是空的。
+  const currentSeriesId = data?.seriesId || seriesId;
   const switchOptions = (() => {
+    if (switchItems.length) {
+      return switchItems.map((item, i) => ({
+        seriesId: item.seriesId,
+        cover: item.cover,
+        label: item.title || `改编 ${i + 1}`,
+        episodes: item.episodeCount,
+        contentType: item.contentType,
+        videoPlatform: item.videoPlatform,
+        videoCategory: item.videoCategory,
+        dramaType: item.dramaType,
+        current: item.seriesId === currentSeriesId,
+        main: item.isMain,
+      }));
+    }
     const cover = novelMap?.videoCover ?? {};
-    const ids = Object.keys(cover);
+    const ids = Array.from(new Set([
+      currentSeriesId,
+      ...(novelMap?.seriesIds || []),
+    ].filter(Boolean)));
     return ids.map((id, i) => ({
       seriesId: id,
       cover: cover[id],
-      label: id === seriesId ? '本剧' : id === novelMap?.matchVideoId ? '主改编' : `改编 ${i + 1}`,
+      label: id === currentSeriesId ? '当前短剧' : `改编 ${i + 1}`,
+      episodes: 0,
+      contentType: 0,
+      videoPlatform: 0,
+      videoCategory: '',
+      dramaType: '',
+      current: id === currentSeriesId,
+      main: id === novelMap?.seriesIds?.[0],
     }));
   })();
   const switchCount = switchOptions.length;
+  const switchLayout = splitDramaAdaptationLayout(switchOptions.map((item, i) => ({
+    seriesId: item.seriesId,
+    cover: item.cover,
+    title: item.label,
+    episodeCount: item.episodes,
+    contentType: item.contentType,
+    videoPlatform: item.videoPlatform,
+    videoCategory: item.videoCategory,
+    dramaType: item.dramaType,
+    playable: true,
+    isMain: item.main,
+    order: i,
+  })));
+  // 真正的下一季要按详情返回的稳定 seriesId 查；抽屉里的封面候选可能在列表还没探活完成时
+  // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
+  const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
+  const nextSeason = nextDramaSeason(seriesLayout, currentSeriesId);
+  const otherCounts: Record<DramaAdaptationKind, number> = { comic: 0, live: 0, ai: 0, audio: 0 };
+  for (const item of switchLayout.other) {
+    const kind = dramaAdaptationCategory(item);
+    if (kind) otherCounts[kind] += 1;
+  }
+  const availableKinds = DRAMA_ADAPTATION_KINDS.filter(({ key }) => otherCounts[key] > 0);
+  const effectiveOtherKind = otherKind && otherCounts[otherKind] > 0 ? otherKind : availableKinds[0]?.key || '';
+  const visibleOther = availableKinds.length
+    ? switchLayout.other.filter((item) => dramaAdaptationCategory(item) === effectiveOtherKind)
+    : [];
+  const resolutions = data?.resolutions || [];
+  const effectiveQuality = pickDramaQuality(resolutions, quality);
+  const fallbackQuality = resolutions.find((item) => item.default)?.label || data?.defaultResolution || '';
+  const streamSrc = data
+    ? (!online || !effectiveQuality
+      ? `/drama-stream/${encodeURIComponent(data.videoId)}`
+      : `/drama-stream/${encodeURIComponent(data.videoId)}?q=${encodeURIComponent(effectiveQuality)}`)
+    : '';
+  const videoSrc = useBackup && data?.backupUrl ? data.backupUrl : streamSrc;
   const [novelChapters, setNovelChapters] = useState<Chapter[]>([]);
   const savedRef = useRef<Progress | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -205,10 +310,14 @@ export default function Drama() {
   const prewarmTimerRef = useRef<number | undefined>(undefined);
   const prewarmGenerationRef = useRef(0);
   const prewarmKeyRef = useRef('');
+  // 从上一季最后一集自动续播下一季时，强制下一季从第一集开始，不读取它上次的进度
+  const autoFirstSeriesRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
   const user = useAccount((s) => s.user);
+  const currentAccountId = useAccount((s) => s.currentAccountId);
   const loggedIn = !!user;
   const viewerKey = user?.id || 'guest';
+  const accountScopeRef = useRef<string | null>(null);
   const addToShelf = useBookshelf((s) => s.add);
   const removeFromShelf = useBookshelf((s) => s.remove);
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
@@ -229,6 +338,19 @@ export default function Drama() {
     : null;
   const downloadError = downloadJob?.state === 'error' ? downloadJob.error : '';
   const downloadNotice = downloadJob?.state === 'done' ? downloadJob.message : '';
+
+  useEffect(() => {
+    if (!useAccount.getState().ready) return;
+    const scope = currentAccountId || 'guest';
+    if (accountScopeRef.current === null) {
+      accountScopeRef.current = scope;
+      return;
+    }
+    if (accountScopeRef.current === scope) return;
+    accountScopeRef.current = scope;
+    setQuality(readQuality());
+    setRetryKey((value) => value + 1);
+  }, [currentAccountId]);
 
   const refreshDownloaded = useCallback(async (videoIds: string[]) => {
     if (!videoIds.length) {
@@ -289,6 +411,16 @@ export default function Drama() {
     if (session && !session.nativeWasOn) void api.setFullScreen(false).catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    const sync = () => setOnline(navigator.onLine);
+    window.addEventListener('online', sync);
+    window.addEventListener('offline', sync);
+    return () => {
+      window.removeEventListener('online', sync);
+      window.removeEventListener('offline', sync);
+    };
+  }, []);
+
   // 播放器全屏时按 Esc 只退出播放器；不碰应用窗口全屏。
   useEffect(() => {
     if (!fullscreen) return;
@@ -308,11 +440,15 @@ export default function Drama() {
     window.clearTimeout(prewarmTimerRef.current);
     prewarmGenerationRef.current += 1;
     prewarmKeyRef.current = '';
-    const saved = readProgress(seriesId);
+    const forceFirst = autoFirstSeriesRef.current === seriesId;
+    autoFirstSeriesRef.current = '';
+    const saved = forceFirst ? null : readProgress(seriesId);
     savedRef.current = saved;
     setLoading(true);
     setError('');
     setData(null);
+    setQualityLoading(false);
+    setQualityError('');
     setPortrait(readPortrait(seriesId) === true);
     setDownloadMode(false);
     setDownloadSelected(new Set());
@@ -321,9 +457,10 @@ export default function Drama() {
     setNovelMap(null);
     setNovelChapters([]);
     api
-      .dramaPlay(seriesId, saved?.videoId)
+      .dramaPlay(seriesId, saved?.videoId, readQuality())
       .then((res) => {
         if (cancelled) return;
+        setPreparing(true);
         setData(res);
         void refreshDownloaded(res.episodes.map((episode) => episode.videoId)).catch(() => undefined);
         if (readPortrait(seriesId) == null) {
@@ -340,6 +477,49 @@ export default function Drama() {
       cancelled = true;
     };
   }, [refreshDownloaded, seriesId, retryKey]);
+
+  // 已缓存/旧缓存可能只有本地成品没有清晰度侧车；联网时按需补一次可选档位，
+  // 拉到后直接合并到当前播放数据，用户不用退回设置页才能换画质。
+  useEffect(() => {
+    const videoId = data?.videoId;
+    if (!videoId) {
+      setQualityLoading(false);
+      setQualityError('');
+      return;
+    }
+    if ((data?.resolutions?.length || 0) > 0) {
+      setQualityLoading(false);
+      setQualityError('');
+      return;
+    }
+    let alive = true;
+    setQualityLoading(true);
+    setQualityError('');
+    api.dramaResolutions(videoId)
+      .then((result) => {
+        if (!alive) return;
+        const list = Array.isArray(result?.resolutions) ? result.resolutions : [];
+        if (!list.length) return;
+        setData((current) => (
+          current && current.videoId === videoId
+            ? {
+                ...current,
+                resolutions: list,
+                defaultResolution: result.defaultResolution || current.defaultResolution,
+              }
+            : current
+        ));
+      })
+      .catch(() => {
+        if (alive) setQualityError('暂未获取到其他清晰度，可直接播放当前片源');
+      })
+      .finally(() => {
+        if (alive) setQualityLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [data?.videoId, data?.resolutions?.length, qualityRetryKey]);
 
   useEffect(() => {
     if (!data) return;
@@ -441,12 +621,13 @@ export default function Drama() {
       void (async () => {
         try {
           // 本地已有成品时直接换源，断网也能切集，不必再问网关要播放地址。
-          const checked = await api.dramaCached([videoId]).catch(() => ({ items: [] }));
+          const checked = await api.dramaCached([videoId], effectiveQuality).catch(() => ({ items: [] }));
           const episode = data?.episodes.find((item) => item.videoId === videoId);
           const cached = checked.items.some((item) => item.videoId === videoId && item.cached);
           if (episode && cached && data) {
             savedRef.current = null;
             setUseBackup(false);
+            setPreparing(true);
             setData({
               ...data,
               videoId,
@@ -457,9 +638,10 @@ export default function Drama() {
             });
             return;
           }
-          const res = await api.dramaPlay(seriesId, videoId);
+          const res = await api.dramaPlay(seriesId, videoId, effectiveQuality);
           savedRef.current = null; // 换集不续播，从头放
           setUseBackup(false);
+          setPreparing(true);
           setData(res);
         } catch (e) {
           setError(humanizeError(e as Error, '换集失败'));
@@ -468,21 +650,48 @@ export default function Drama() {
         }
       })();
     },
-    [data, persistWatch, seriesId],
+    [data, effectiveQuality, persistWatch, seriesId],
   );
+
+  // 当前季播完：保存上一季进度，切到系列里的下一季第一集。
+  // 只认分集表里的最后一集，避免缓冲重播尾段误触发 ended 就提前跳季。
+  const goNextSeason = useCallback(() => {
+    const nextId = nextSeason?.seriesId || '';
+    if (!nextId || nextId === seriesId) return false;
+    const episodes = data?.episodes || [];
+    const current = episodes.find((episode) => episode.videoId === data?.videoId);
+    if (!episodes.length || !current) return false;
+    if (episodes.some((episode) => episode.index > current.index)) return false;
+    const v = videoRef.current;
+    if (v) persistWatch(v.currentTime, true);
+    autoFirstSeriesRef.current = nextId;
+    nav(`/drama/${encodeURIComponent(nextId)}`);
+    return true;
+  }, [data?.episodes, data?.videoId, nav, nextSeason, persistWatch, seriesId]);
 
   // 元数据就绪后才能 seek，太靠前或快到结尾就不折腾了
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     const saved = savedRef.current;
     if (!v || !data) return;
-    if (saved && saved.videoId === data.videoId) {
+    if (pendingSeekRef.current != null) {
+      v.currentTime = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+    } else if (saved && saved.videoId === data.videoId) {
       const total = v.duration || 0;
       if (saved.time > 3 && total > 0 && saved.time < total - 3) v.currentTime = saved.time;
     }
     // 新打开或刚切集时，元数据就绪即记入历史与书架，不等第一次 timeupdate。
     persistWatch(v.currentTime, true);
   };
+
+  // 切清晰度：同一集换一条带 q 的流，实际换源与进度恢复由 streamSrc effect 统一处理。
+  const changeQuality = useCallback((next: string) => {
+    qualityFallbackRef.current = '';
+    setVideoError('');
+    setQuality(next);
+    writeQuality(next);
+  }, []);
 
   /**
    * 换集前在画中画里的话，新片源能播了就把小窗接回来。
@@ -525,18 +734,63 @@ export default function Drama() {
     setVideoError('');
   }, [currentVideoId]);
 
+  // 准备/转码进度：/drama-stream 首次会现场解密转码，轮询后端真实百分比
+  useEffect(() => {
+    if (!currentVideoId || switching || !preparing) {
+      setPrepProgress(null);
+      return;
+    }
+    let alive = true;
+    const tick = async () => {
+      try {
+        const query = new URLSearchParams({ videoId: currentVideoId });
+        if (effectiveQuality) query.set('q', effectiveQuality);
+        const response = await fetch('/drama-progress?' + query.toString(), { cache: 'no-store' });
+        if (!response.ok) return;
+        const payload = (await response.json()) as { stage?: string; percent?: number };
+        if (!alive) return;
+        const percent = Number(payload.percent);
+        setPrepProgress({
+          stage: String(payload.stage || ''),
+          percent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0,
+        });
+      } catch {
+        /* 进度拿不到不影响播放 */
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 400);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [currentVideoId, effectiveQuality, preparing, switching]);
+
   // <video> 不再按 videoId 重建（那样画中画必被关掉），只换 src。
   // 但换 src 不会自动重播，这里显式 load + play，保持「换集就接着放」。
   useEffect(() => {
+    if (!data) loadedStreamRef.current = '';
+  }, [data]);
+
+  useEffect(() => {
     const v = videoRef.current;
-    if (!v || !currentVideoId) return;
+    if (!v || !currentVideoId || !videoSrc) return;
+    if (loadedStreamRef.current === videoSrc) return;
+    const sameEpisode = !!loadedStreamRef.current &&
+      loadedStreamRef.current.includes(encodeURIComponent(currentVideoId));
+    if (sameEpisode && pendingSeekRef.current == null) {
+      pendingSeekRef.current = v.currentTime;
+    }
+    loadedStreamRef.current = videoSrc;
+    setPreparing(true);
+    setVideoError('');
     try {
       v.load();
       void v.play().catch(() => undefined);
     } catch {
       /* 自动播放被拦时用户点一下播放键即可 */
     }
-  }, [currentVideoId, useBackup]);
+  }, [currentVideoId, videoSrc]);
 
   const nextEpisode = data ? data.episodes.find((e) => e.index === data.index + 1) : undefined;
 
@@ -553,15 +807,21 @@ export default function Drama() {
   const schedulePrewarm = useCallback(() => {
     if (!data || prewarmKeyRef.current === data.videoId) return;
     const future = data.episodes.find((episode) => episode.index > data.index && !episode.needUnlock);
-    if (!future) return;
+    const nextSeasonId = nextSeason?.seriesId || '';
+    // 本季最后一集没有下一集可预热，改预热下一季首集（服务端 DramaPlay 会顺带备好其第二集）
+    if (!future && !nextSeasonId) return;
     prewarmKeyRef.current = data.videoId;
     const generation = prewarmGenerationRef.current;
     window.clearTimeout(prewarmTimerRef.current);
     prewarmTimerRef.current = window.setTimeout(() => {
       if (generation !== prewarmGenerationRef.current) return;
-      api.dramaPlay(seriesId, future.videoId).catch(() => undefined);
+      if (future) {
+        api.dramaPlay(seriesId, future.videoId, effectiveQuality).catch(() => undefined);
+      } else if (nextSeasonId) {
+        api.dramaPlay(nextSeasonId, '', effectiveQuality).catch(() => undefined);
+      }
     }, 1200);
-  }, [data, seriesId]);
+  }, [data, effectiveQuality, nextSeason?.seriesId, seriesId]);
 
   const switchEpisodeByStep = useCallback(
     (dir: number) => {
@@ -569,11 +829,12 @@ export default function Drama() {
       const at = data.episodes.findIndex((e) => e.videoId === data.videoId);
       if (at < 0) return false;
       const target = data.episodes[at + dir];
-      if (!target || target.needUnlock) return false;
+      if (!target) return dir > 0 ? goNextSeason() : false;
+      if (target.needUnlock) return false;
       playEpisode(target.videoId);
       return true;
     },
-    [data, playEpisode, switching],
+    [data, goNextSeason, playEpisode, switching],
   );
 
   mediaActionsRef.current = {
@@ -817,10 +1078,16 @@ export default function Drama() {
   const onEnded = () => {
     watchTick.current = 0;
     syncMediaPlaybackState();
-    if (nextEpisode && !nextEpisode.needUnlock) {
-      playEpisode(nextEpisode.videoId);
+    if (nextEpisode) {
+      if (!nextEpisode.needUnlock) {
+        playEpisode(nextEpisode.videoId);
+        return;
+      }
+      const v = videoRef.current;
+      if (v) persistWatch(v.currentTime, true);
       return;
     }
+    if (goNextSeason()) return;
     const v = videoRef.current;
     if (v) persistWatch(v.currentTime, true);
   };
@@ -847,6 +1114,54 @@ export default function Drama() {
   // ---- 本集原著 ----
   // 原著书 id 来自详情接口（related_novel_book_id），映射表按它查。
   const novelBookId = data?.relatedNovelBookId || data?.book?.id || '';
+  const openAudiobook = async (item: DramaAdaptation) => {
+    if (!novelBookId) return;
+    // 留在短剧页起播有声版：先停掉底层短剧视频，避免两路声音一起响
+    videoRef.current?.pause();
+    const seq = ++narrationStartRef.current;
+    const toneKey = `abook:${item.seriesId}`;
+    const bookTitle = data?.book?.title || data?.title || item.title;
+    setNarrationOpen(true);
+    const currentAudio = useAudio.getState();
+    if (currentAudio.open && currentAudio.bookId === novelBookId) {
+      if (currentAudio.toneKey === toneKey) {
+        setNarrationStarting(false);
+        return;
+      }
+      currentAudio.close();
+    }
+    setNarrationStarting(true);
+    try {
+      await useReader.getState().loadChapters(novelBookId);
+      if (seq !== narrationStartRef.current) return;
+      const ready = useReader.getState();
+      const first = ready.bookId === novelBookId ? ready.chapters[0] : undefined;
+      if (!first) {
+        setNarrationStarting(false);
+        toastError(ready.loadError || '章节列表还未准备好');
+        return;
+      }
+      await useAudio.getState().start({
+        bookId: novelBookId,
+        bookTitle,
+        chapterId: first.id,
+        para: 0,
+        toneKey,
+      });
+    } catch (e) {
+      if (seq === narrationStartRef.current) toastError(e, '真人主播启动失败');
+    } finally {
+      if (seq === narrationStartRef.current) setNarrationStarting(false);
+    }
+  };
+  const openAdaptation = (item: DramaAdaptation) => {
+    // 真人讲书是原著的有声版本（abookId），不能用短剧详情/播放接口取剧
+    if (isAudiobookAdaptation(item)) {
+      void openAudiobook(item);
+      return;
+    }
+    if (item.seriesId !== currentSeriesId) nav(`/drama/${item.seriesId}`);
+  };
   useEffect(() => {
     setNovelMap(null);
     setNovelChapters([]);
@@ -864,6 +1179,51 @@ export default function Drama() {
       alive = false;
     };
   }, [novelBookId, seriesKey]);
+
+  const switchBookRef = useRef('');
+  useEffect(() => {
+    if (!novelBookId) {
+      switchBookRef.current = '';
+      setSwitchItems([]);
+      setOtherKind('');
+      return;
+    }
+    if (switchBookRef.current !== novelBookId) {
+      switchBookRef.current = novelBookId;
+      setSwitchItems([]);
+      setOtherKind('');
+    }
+    let alive = true;
+    const apply = (items: DramaAdaptation[]) => {
+      if (!alive) return;
+      if (!items.length) return;
+      setSwitchItems((prev) => {
+        const merged = new Map(prev.map((item) => [item.seriesId, item]));
+        for (const item of items) {
+          if (item.playable || item.seriesId === seriesKey) merged.set(item.seriesId, item);
+        }
+        if (prev.length && merged.size < prev.length) return prev;
+        return [...merged.values()].sort(
+          (a, b) => Number(b.isMain) - Number(a.isMain) || a.order - b.order,
+        );
+      });
+    };
+    loadDramaAdaptations(novelBookId, seriesKey, apply)
+      .then(apply)
+      .catch(() => {
+        // 同书切剧失败时保留上一份列表，别把已经显示的封面清空
+      });
+    return () => {
+      alive = false;
+    };
+  }, [novelBookId, seriesKey]);
+
+  useEffect(() => {
+    if (!switchOpen) return;
+    warmDramaCovers(switchOptions.map((item) => item.cover));
+    // 只跟着列表数据源变化预热；switchOptions 每次 render 都是新数组
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [switchItems, novelMap, switchOpen]);
   // 当前这一集落在原著第几章第几段。
   // 服务端只标「一章开始的那一集」，同章后续集会查不到；这时往前找最近一个
   // 已标注且不晚于当前集的章节，避免第 3/5 集这种「本集原著」直接消失。
@@ -956,6 +1316,34 @@ export default function Drama() {
     ))
     : 0;
 
+  const prepPercent = prepProgress ? Math.round(prepProgress.percent) : null;
+  const prepLabel = (() => {
+    if (switching) return '换集中…';
+    if (!prepProgress) return '正在准备这一集…';
+    const pct = prepPercent != null && prepPercent > 0 ? ` ${prepPercent}%` : '';
+    switch (prepProgress.stage) {
+      case 'done':
+        return '马上开始…';
+      case 'transcoding':
+        return `正在转码这一集${pct}`;
+      case 'downloading':
+        return `正在下载这一集${pct}`;
+      case 'error':
+        return '准备失败，稍后重试';
+      default:
+        return '正在准备这一集…';
+    }
+  })();
+  const prepValue = !switching
+    && prepProgress
+    && prepProgress.stage !== 'idle'
+    && prepProgress.stage !== 'queued'
+    && prepProgress.stage !== 'error'
+    && prepPercent != null
+    && prepPercent > 0
+    ? prepPercent / 100
+    : undefined;
+
   return (
     <div className="drama-page">
       <header className="drama-head">
@@ -1033,8 +1421,21 @@ export default function Drama() {
       </header>
 
       {loading ? (
-        <div className="loading">
-          <InlineLoading text="正在拿播放地址…" />
+        <div className="drama-body drama-body-loading" role="status" aria-label="正在加载短剧">
+          <div className="drama-main">
+            <div className="drama-player drama-player-skeleton" aria-hidden="true" />
+            <div className="drama-skeleton-info" aria-hidden="true">
+              <i className="drama-skeleton-line wide" />
+              <i className="drama-skeleton-line" />
+              <i className="drama-skeleton-line short" />
+            </div>
+          </div>
+          <aside className="drama-eps drama-eps-skeleton" aria-hidden="true">
+            <i className="drama-skeleton-line short" />
+            <div className="drama-skeleton-episodes">
+              {Array.from({ length: 18 }, (_, index) => <i key={index} />)}
+            </div>
+          </aside>
         </div>
       ) : !data ? (
         <div className="empty-state">
@@ -1056,7 +1457,7 @@ export default function Drama() {
             >
               <video
                 ref={videoRef}
-                src={useBackup && data.backupUrl ? data.backupUrl : data.playUrl}
+                src={videoSrc}
                 controls={false}
                 autoPlay
                 playsInline
@@ -1070,6 +1471,8 @@ export default function Drama() {
                   resumePip();
                 }}
                 onPlay={() => {
+                  const audiobook = useAudio.getState();
+                  if (audiobook.open && audiobook.playing) audiobook.pause();
                   watchTick.current = performance.now();
                   syncMediaPlaybackState();
                 }}
@@ -1089,6 +1492,18 @@ export default function Drama() {
                     setUseBackup(true);
                     return;
                   }
+                  // 高码率转码失败/断网时退回这一集自带的默认档，别直接报黑屏。
+                  if (
+                    effectiveQuality && fallbackQuality &&
+                    effectiveQuality.toLowerCase() !== fallbackQuality.toLowerCase() &&
+                    qualityFallbackRef.current !== data.videoId
+                  ) {
+                    qualityFallbackRef.current = data.videoId;
+                    pendingSeekRef.current = videoRef.current?.currentTime ?? null;
+                    // 只在这次播放降档，不覆盖用户的清晰度偏好
+                    setQuality(fallbackQuality);
+                    return;
+                  }
                   setVideoError('这一集放不出来，可能是转码失败，过会儿再试');
                 }}
               />
@@ -1097,6 +1512,13 @@ export default function Drama() {
                 data={data}
                 portrait={portrait}
                 fullscreen={fullscreen}
+                resolutions={resolutions}
+                quality={quality}
+                effectiveQuality={effectiveQuality || data.defaultResolution || '当前片源'}
+                onQualityChange={changeQuality}
+                qualityLoading={qualityLoading}
+                qualityError={qualityError}
+                onRefreshResolutions={() => setQualityRetryKey((value) => value + 1)}
                 onFullscreenChange={(on) => { void setPlayerFullscreen(on); }}
                 onTogglePortrait={() => setPortrait((value) => {
                   const next = !value;
@@ -1107,7 +1529,12 @@ export default function Drama() {
               />
               {(switching || preparing) && (
                 <div className="drama-player-mask">
-                  <InlineLoading text={switching ? '换集中…' : '正在准备这一集（首次播放要转码，约十几秒）'} />
+                  <div className="drama-prep" role="status" aria-live="polite" style={themeVars}>
+                    <InlineLoading inline text={prepLabel} className="drama-prep-loading" />
+                    {prepValue !== undefined && (
+                      <ProgressBar className="drama-prep-bar" value={prepValue} tone="sweep" />
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -1215,42 +1642,154 @@ export default function Drama() {
         </div>
       )}
 
-      {/* 集评挂当前 vid，剧评挂 seriesId；集评/剧评由面板内 tab 切 */}
+      <ConfigProvider theme={antdDramaTheme}>
         <Drawer
-        open={switchOpen}
-        placement="bottom"
-        height="auto"
-        closable={false}
-        onClose={() => setSwitchOpen(false)}
-        styles={{ body: { padding: '8px 0 16px' }, content: { borderRadius: '12px 12px 0 0' } }}
-      >
-        <div className="drama-switch-head">
-          <span>改编剧</span>
-          <span className="drama-switch-count">{switchCount} 部</span>
-        </div>
-        <div className="drama-switch-row">
-          {switchOptions.map((it) => (
-            <button
-              key={it.seriesId}
-              type="button"
-              className={`drama-switch-card${it.seriesId === seriesId ? ' current' : ''}`}
-              title={`${it.label} · ${it.seriesId}`}
-              onClick={() => {
-                setSwitchOpen(false);
-                if (it.seriesId !== seriesId) nav(`/drama/${it.seriesId}`);
-              }}
-            >
-              {it.cover ? (
-                <img src={it.cover} alt="" referrerPolicy="no-referrer" />
-              ) : (
-                <span className="drama-switch-cover-empty" />
-              )}
-              <span className="drama-switch-label">{it.label}</span>
-              {it.seriesId === seriesId && <i className="drama-switch-dot" />}
-            </button>
-          ))}
-        </div>
-      </Drawer>
+          open={switchOpen}
+          placement="right"
+          width="min(420px, 92vw)"
+          title={(
+            <div className="drama-switch-head">
+              <span>改编剧</span>
+              <span className="drama-switch-count">{switchCount} 部</span>
+            </div>
+          )}
+          onClose={() => setSwitchOpen(false)}
+          className="drama-switch-drawer"
+          styles={{
+            content: {
+              ...themeVars,
+              background: themeVars['--bg-primary'],
+              color: themeVars['--text-primary'],
+            },
+            header: {
+              background: themeVars['--bg-primary'],
+              color: themeVars['--text-primary'],
+              borderBottomColor: themeVars['--border'],
+            },
+            body: {
+              background: themeVars['--bg-primary'],
+              color: themeVars['--text-primary'],
+            },
+          }}
+        >
+          <div className="drama-switch-layout">
+            {switchLayout.series.length > 0 && (
+              <section className="drama-switch-section">
+                <div className="drama-switch-section-title">系列剧</div>
+                {switchLayout.series.map((group) => (
+                  <section className="drama-switch-series" key={group.base}>
+                    <div className="drama-switch-series-head">
+                      <div className="drama-switch-series-title">
+                        <span className="drama-switch-series-prefix">系列剧 ·</span>
+                        <span>{group.title}</span>
+                      </div>
+                      <div className="drama-switch-series-meta">
+                        {group.latestSeason ? `连载至${group.latestSeason}` : ''} · 共{group.items.length}部
+                      </div>
+                    </div>
+                    <div className="drama-switch-season-row themed-hscroll">
+                      {group.items.map((it) => {
+                        const current = it.seriesId === currentSeriesId;
+                        const season = dramaSeasonLabel(it.title);
+                        return (
+                          <button
+                            key={it.seriesId}
+                            type="button"
+                            className={`drama-switch-season-card${current ? ' current' : ''}`}
+                            title={`${it.title} · ${it.seriesId}`}
+                            onClick={() => {
+                              if (!current) openAdaptation(it);
+                            }}
+                          >
+                            <span className="drama-switch-season-cover">
+                              {it.cover ? (
+                                <DramaCover src={it.cover} alt={it.title} />
+                              ) : (
+                                <span className="drama-switch-cover-empty" />
+                              )}
+                              {season && <i className="drama-switch-season-tag">{season}</i>}
+                              {it.isMain && <i className="drama-switch-main">主改编</i>}
+                            </span>
+                            <span className="drama-switch-season-count">
+                              {it.episodeCount > 0 ? `共${it.episodeCount}集` : '短剧'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </section>
+            )}
+
+            {switchLayout.other.length > 0 && (
+              <section className="drama-switch-section">
+                <div className="drama-switch-section-title">其他改编</div>
+                <div className="category-tabs drama-switch-filters" role="group" aria-label="其他改编类型筛选">
+                  {availableKinds.map(({ key, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`category-tab${effectiveOtherKind === key ? ' active' : ''}`}
+                      aria-pressed={effectiveOtherKind === key}
+                      onClick={() => setOtherKind(key)}
+                    >
+                      {label}
+                      <span className="tab-count">{otherCounts[key]}</span>
+                    </button>
+                  ))}
+                </div>
+                {visibleOther.length > 0 ? (
+                  <div className="drama-switch-other-list">
+                  {visibleOther.map((it) => {
+                    const current = it.seriesId === currentSeriesId;
+                    const kind = adaptationKind(it);
+                    const meta = isAudiobookAdaptation(it)
+                      ? `${kind} · 更新至${it.episodeCount}章`
+                      : `${kind} · ${it.episodeCount > 0 ? `共${it.episodeCount}集` : '改编'}`;
+                    return (
+                      <button
+                        key={it.seriesId}
+                        type="button"
+                        className={`drama-switch-other-card${current ? ' current' : ''}`}
+                        title={`${it.title} · ${it.seriesId}`}
+                        onClick={() => {
+                          if (!current) openAdaptation(it);
+                        }}
+                      >
+                        <span className="drama-switch-other-cover">
+                          {it.cover ? (
+                            <DramaCover src={it.cover} alt={it.title} />
+                          ) : (
+                            <span className="drama-switch-cover-empty" />
+                          )}
+                          <i className="drama-switch-kind-badge">{kind}</i>
+                          {it.isMain && <i className="drama-switch-main">主改编</i>}
+                          {current && (
+                            <span className="drama-switch-current">
+                              <i className="drama-switch-dot" />
+                              正在播放
+                            </span>
+                          )}
+                        </span>
+                        <span className="drama-switch-other-info">
+                          <span className="drama-switch-other-title">{it.title}</span>
+                          <span className="drama-switch-other-meta">
+                            {meta}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                  </div>
+                ) : (
+                  <div className="drama-switch-other-empty">该分类暂无改编</div>
+                )}
+              </section>
+            )}
+          </div>
+        </Drawer>
+      </ConfigProvider>
 
       {data && (
         <CommentDrawer
@@ -1262,6 +1801,15 @@ export default function Drama() {
           seriesId={seriesKey}
           onClose={() => setCommentOpen(false)}
           onPosted={() => undefined}
+        />
+      )}
+      {narrationOpen && (
+        <NarrationPanel
+          open
+          starting={narrationStarting}
+          onClose={() => setNarrationOpen(false)}
+          themeVars={themeVars}
+          antdTheme={antdDramaTheme}
         />
       )}
     </div>

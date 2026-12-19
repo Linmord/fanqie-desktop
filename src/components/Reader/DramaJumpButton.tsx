@@ -7,7 +7,7 @@ import { dramaProbe, dramaTimePoint } from '@/services/api';
  *
  * 两道关：
  *   1. dramaTimePoint(bookId) 的 NovelToVideoMap 给出与本书逐章绑定的 series_id
- *   2. 候选逐个 dramaProbe 探活：必须绑定当前原著、是真人短剧且仍可播
+ *   2. 候选逐个 dramaProbe 探活：必须绑定当前原著且仍可播
  * 第 2 步是必须的：映射表里会留着已经下架的剧，光看映射点进去就是 101121。
  * match_video_id 和 video_cover_map 会混入同名剧/推荐剧，不能再直接当本书改编剧。
  * 请求失败一律当作「没有」，不 toast，不打断阅读。
@@ -74,7 +74,13 @@ export function pickDramaVideoIds(raw: unknown): string[] {
   return out;
 }
 
-/** 探活必须同时证明：可播放、绑定当前书、内容类型为真人短剧 */
+/**
+ * 探活必须同时证明：可播放、绑定当前书。
+ *
+ * 以前这里还卡 contentType===1（只要真人剧），把大量漫剧改编挡掉了：
+ * 实测《大唐：李二你别慌》App 里能进并选集，探活返回 contentType=1004。
+ * App 自己并不按内容类型拒绝，只要 related_novel_book_id 对得上就行。
+ */
 export function isPlayableProbe(raw: unknown, bookId = ''): boolean {
   let value = raw;
   if (typeof value === 'string') {
@@ -98,7 +104,9 @@ export function isPlayableProbe(raw: unknown, bookId = ''): boolean {
   if (!bookId.trim()) return true;
   const contentType = Number(data.contentType ?? data.content_type);
   const related = idText(data.relatedNovelBookId) || idText(data.related_novel_book_id);
-  return contentType === 1 && related === bookId.trim();
+  const knownType = !Number.isFinite(contentType) || contentType === 0
+    || contentType === 1 || contentType === 1004;
+  return knownType && related === bookId.trim();
 }
 
 function probePlayable(seriesId: string, bookId: string): Promise<boolean> {

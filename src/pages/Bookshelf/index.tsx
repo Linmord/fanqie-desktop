@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ReloadOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
-import { Checkbox, Dropdown, message, Popconfirm, type MenuProps } from 'antd';
+import { App as AntApp, Checkbox, Dropdown, Popconfirm, type MenuProps } from 'antd';
 import { useBookshelf } from '@/stores/bookshelf';
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useAudioDownloads } from '@/stores/audioDownloads';
@@ -22,6 +22,7 @@ import InlineLoading from '@/components/InlineLoading';
 import ProgressBar from '@/components/ProgressBar';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
+import { imageSrc } from '@/utils/image';
 import type { Book, BookshelfItem, OfflineItem } from '@/types';
 import GroupBar, { UNGROUPED, useNamePrompt } from './GroupBar';
 import KindBar from './KindBar';
@@ -50,6 +51,14 @@ function whenText(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function historyProgressText(item: BookshelfItem): string {
+  const kind = bookKind(item.book);
+  if (!item.lastReadChapterTitle) return kind === 'audio' ? '开始收听' : '书封页';
+  if (kind === 'audio') return `听到：${item.lastReadChapterTitle}`;
+  if (kind === 'comic' || kind === 'drama') return `看到：${item.lastReadChapterTitle}`;
+  return `读到：${item.lastReadChapterTitle}`;
+}
+
 function sizeText(bytes?: number): string {
   const n = Number(bytes) || 0;
   if (n <= 0) return '';
@@ -58,8 +67,10 @@ function sizeText(bytes?: number): string {
 }
 
 export default function Bookshelf() {
+  const { message } = AntApp.useApp();
   const { items, loading, syncing, load, sync, remove } = useBookshelf();
-  const { user, openLogin } = useAccount();
+  const { user, currentAccountId, openLogin } = useAccount();
+  const accountScope = currentAccountId || user?.id || 'guest';
   const dramaJobs = useDramaDownloads((s) => s.jobs);
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -75,6 +86,7 @@ export default function Bookshelf() {
   const [histProgress, setHistProgress] = useState<[number, number]>([0, 0]);
   // 刚同步过的 60 秒内来回切选项卡不再重拉（历史 507 本要好几秒）
   const histFreshAt = useRef(0);
+  const activeHistoryScope = useRef(accountScope);
   const shelfFreshAt = useRef(0);
   // 哪些书已经下到本地，卡片右上角挂个角标
   const [offlineMap, setOfflineMap] = useState<Record<string, OfflineItem>>({});
@@ -94,6 +106,17 @@ export default function Bookshelf() {
   const [offlineDeleting, setOfflineDeleting] = useState(false);
   const [shelfSelectMode, setShelfSelectMode] = useState(false);
   const [shelfSelected, setShelfSelected] = useState<Set<string>>(new Set());
+  const [shelfDeleting, setShelfDeleting] = useState(false);
+  const [shelfProgress, setShelfProgress] = useState<{ done: number; total: number } | null>(null);
+  const [offlineProgress, setOfflineProgress] = useState<{ done: number; total: number } | null>(null);
+  const [shelfAbortRequested, setShelfAbortRequested] = useState(false);
+  const [offlineAbortRequested, setOfflineAbortRequested] = useState(false);
+  const shelfAbortRef = useRef(false);
+  const offlineAbortRef = useRef(false);
+  const longPressTimer = useRef<number | null>(null);
+  const longPressResetTimer = useRef<number | null>(null);
+  const longPressOrigin = useRef<{ x: number; y: number } | null>(null);
+  const longPressFired = useRef(false);
 
   useEffect(() => {
     load();
@@ -110,11 +133,92 @@ export default function Bookshelf() {
       setShelfSelectMode(false);
       setShelfSelected(new Set());
     }
-  }, [tab]);
+  }, [tab, accountScope]);
 
   useEffect(() => {
     if (tab === 'offline') setLocalAudio(readLocalAudioHistory());
   }, [tab, audioJobs]);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+    longPressOrigin.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    cancelLongPress();
+    if (longPressResetTimer.current !== null) {
+      window.clearTimeout(longPressResetTimer.current);
+      longPressResetTimer.current = null;
+    }
+  }, [cancelLongPress]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (shelfSelectMode) {
+        setShelfSelectMode(false);
+        setShelfSelected(new Set());
+      }
+      if (offlineSelectMode) {
+        setOfflineSelectMode(false);
+        setOfflineSelected(new Set());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shelfSelectMode, offlineSelectMode]);
+
+  const startLongPress = (event: ReactPointerEvent<HTMLElement>, action: () => void) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    cancelLongPress();
+    longPressOrigin.current = { x: event.clientX, y: event.clientY };
+    longPressTimer.current = window.setTimeout(() => {
+      longPressTimer.current = null;
+      longPressOrigin.current = null;
+      longPressFired.current = true;
+      action();
+      if (longPressResetTimer.current !== null) window.clearTimeout(longPressResetTimer.current);
+      longPressResetTimer.current = window.setTimeout(() => {
+        longPressFired.current = false;
+        longPressResetTimer.current = null;
+      }, 700);
+    }, 480);
+  };
+
+  const moveLongPress = (event: ReactPointerEvent<HTMLElement>) => {
+    const origin = longPressOrigin.current;
+    if (!origin) return;
+    if (Math.abs(event.clientX - origin.x) > 10 || Math.abs(event.clientY - origin.y) > 10) {
+      cancelLongPress();
+    }
+  };
+
+  const endLongPress = () => {
+    cancelLongPress();
+  };
+
+  const consumeLongPressClick = () => {
+    if (!longPressFired.current) return false;
+    longPressFired.current = false;
+    if (longPressResetTimer.current !== null) {
+      window.clearTimeout(longPressResetTimer.current);
+      longPressResetTimer.current = null;
+    }
+    return true;
+  };
+
+  const longPressHandlers = (action: () => void, disabled = false) => (
+    disabled ? {} : {
+      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => startLongPress(event, action),
+      onPointerMove: moveLongPress,
+      onPointerUp: endLongPress,
+      onPointerCancel: endLongPress,
+      onPointerLeave: endLongPress,
+    }
+  );
 
   // ---- 书架分组 ----
   const shelfGroups = useShelfGroups();
@@ -143,7 +247,13 @@ export default function Bookshelf() {
       ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group)
       : items;
   const histAll = useMemo(
-    () => mergeLocalDramaHistory(mergeLocalAudioHistory(hist, localAudio), localDrama),
+    () => mergeLocalDramaHistory(
+      mergeLocalAudioHistory(
+        hist,
+        localAudio.filter((record) => !!record.listenedAt || !!record.chapterId || !!record.episodeTitle),
+      ),
+      localDrama,
+    ),
     [hist, localAudio, localDrama],
   );
   const audioOffline = useMemo(
@@ -191,7 +301,7 @@ export default function Bookshelf() {
       onClick: ({ key }) => {
         if (key.startsWith('g:')) shelfGroups.move(bookId, key.slice(2));
         else if (key === 'new') askName('新建分组', '', async (name) => shelfGroups.move(bookId, await shelfGroups.create(name)));
-        else remove(bookId);
+        else void remove(bookId);
       },
     };
   };
@@ -249,14 +359,15 @@ export default function Bookshelf() {
 
   // 进页面先用本地缓存顶上，避免每次刷新都空白等三五秒
   useEffect(() => {
-    const { items: cached, at } = readHistoryCache();
-    if (!cached.length) return;
+    activeHistoryScope.current = accountScope;
+    const { items: cached, at } = readHistoryCache(accountScope);
     setHist(cached);
-    setHistReady(true);
+    setHistReady(cached.length > 0);
     setHistProgress([cached.length, cached.length]);
-    // 上一轮是 60 秒内拉到的就把它当刚同步过，刷新不重复拉
-    histFreshAt.current = at || Date.now();
-  }, []);
+    setHistLoading(false);
+    setHistErr('');
+    histFreshAt.current = at || 0;
+  }, [accountScope]);
 
   // 当前条数放进 ref，syncHistory 就不必依赖 hist.length（否则回调每次变，切选项卡的 effect 会反复触发）
   const histCountRef = useRef(0);
@@ -265,6 +376,7 @@ export default function Bookshelf() {
   }, [hist.length]);
 
   const syncHistory = useCallback((force = false) => {
+    const scope = accountScope;
     // 登录态还没恢复时什么都不做：这时清空会把刚读出来的缓存抹掉，表现为刷新后白屏
     if (!user) return;
     if (!force && histFreshAt.current && Date.now() - histFreshAt.current < 60000) return;
@@ -275,6 +387,7 @@ export default function Bookshelf() {
     const startedAt = Date.now();
     setHistProgress([0, total]);
     const timer = window.setInterval(() => {
+      if (activeHistoryScope.current !== scope) return;
       if (!total) return;
       const ratio = Math.min(0.94, (Date.now() - startedAt) / ESTIMATED_SYNC_MS);
       setHistProgress([Math.round(total * ratio), total]);
@@ -282,19 +395,22 @@ export default function Bookshelf() {
     api
       .history()
       .then((list) => {
+        if (activeHistoryScope.current !== scope) return;
         setHist(list);
         setLocalDrama(importCloudDramaProgress(list));
         setHistReady(true);
         setHistProgress([list.length, list.length]);
         histFreshAt.current = Date.now();
-        writeHistoryCache(list);
+        writeHistoryCache(list, scope);
       })
-      .catch((e) => setHistErr(errText(e)))
+      .catch((e) => {
+        if (activeHistoryScope.current === scope) setHistErr(errText(e));
+      })
       .finally(() => {
         window.clearInterval(timer);
-        setHistLoading(false);
+        if (activeHistoryScope.current === scope) setHistLoading(false);
       });
-  }, [user]);
+  }, [user, accountScope]);
 
   // 首次进入由 load() 负责拉书架（内部已含云同步）；直接落在历史页时要自己拉一次
   const firstRender = useRef(true);
@@ -339,6 +455,13 @@ export default function Bookshelf() {
   const openBook = (book: Book, chapterId?: string) => {
     if (book.drama && book.seriesId) {
       nav(`/drama/${book.seriesId}`);
+      return;
+    }
+    // 书架里的听书书（book.audio）也走「进正文并自动起播」：不等待接口，直接进正文
+    if (book.audio) {
+      const textId = book.novelId && book.novelId !== book.id ? book.novelId : book.id;
+      const ch = chapterId && textId === book.id ? `/${chapterId}` : '';
+      nav(`/reader/${textId}${ch}?listen=1`);
       return;
     }
     nav(chapterId ? `/reader/${book.id}/${chapterId}` : `/book/${book.id}`);
@@ -466,132 +589,86 @@ export default function Bookshelf() {
     return null;
   };
 
-  const audioCacheBookIDs = new Set(audioOffline.map((record) => record.book.id));
-  const shelfCacheIDs = items.flatMap((item) => {
-    const book = item.book;
-    const offlineID = book.drama ? (book.seriesId || book.id) : book.id;
-    const offline = offlineMap[offlineID] || offlineMap[book.id];
-    const hasTextOrDrama = !!offline && ((offline.cached ?? offline.done) > 0 || offline.state === 'downloading');
-    return hasTextOrDrama || audioCacheBookIDs.has(book.id) ? [book.id] : [];
-  });
-  const visibleShelfCacheIDs = shelfShown.flatMap((item) => (
-    shelfCacheIDs.includes(item.book.id) ? [item.book.id] : []
-  ));
-  const allShelfVisibleSelected = visibleShelfCacheIDs.length > 0
-    && visibleShelfCacheIDs.every((id) => shelfSelected.has(id));
+  const visibleShelfIDs = shelfShown.map((item) => item.book.id);
+  const allShelfVisibleSelected = visibleShelfIDs.length > 0
+    && visibleShelfIDs.every((id) => shelfSelected.has(id));
+  const selectedShelfCount = [...shelfSelected]
+    .filter((id) => items.some((item) => item.book.id === id)).length;
 
-  const deleteCacheTargets = async (targets: Array<{ kind: 'offline' | 'audio'; id: string }>) => {
-    let failed = 0;
-    const audioIDs = targets.filter((target) => target.kind === 'audio').map((target) => target.id);
-    if (audioIDs.length) {
-      if (!api.canCacheResources) throw new Error('当前服务端不支持删除听书资源，请更新客户端');
-      const resources = await api.cacheResources('audio');
-      const idSet = new Set(audioIDs);
-      const keys = resources.filter((item) => idSet.has(item.bookId)).map((item) => item.key);
-      if (keys.length) await api.clearCacheEntries('audio', keys);
-      for (const job of Object.values(useAudioDownloads.getState().jobs)) {
-        if (idSet.has(job.bookId)) useAudioDownloads.getState().remove(job.key);
-      }
-      forgetAudioDownloads(audioIDs);
-    }
-    for (const target of targets.filter((item) => item.kind === 'offline')) {
-      try {
-        const job = offlineItems.find((it) => it.bookId === target.id);
-        if (job?.state === 'downloading') await api.offlineCancel(target.id).catch(() => undefined);
-        await api.offlineRemove(target.id);
-        useDramaDownloads.getState().remove(target.id);
-      } catch {
-        failed += 1;
-      }
-    }
-    return failed;
+  const toggleShelfSelected = (bookId: string, checked?: boolean) => {
+    setShelfSelected((current) => {
+      const next = new Set(current);
+      const shouldSelect = checked ?? !next.has(bookId);
+      if (shouldSelect) next.add(bookId);
+      else next.delete(bookId);
+      return next;
+    });
   };
 
-  const refreshShelfCache = async () => {
-    const list = await api.offlineList();
-    setOfflineItems(list);
-    const map: Record<string, OfflineItem> = {};
-    list.forEach((it) => { map[it.bookId] = it; });
-    setOfflineMap(map);
-    setOfflineLoaded(true);
-    setLocalAudio(readLocalAudioHistory());
+  const enterShelfSelect = (bookId: string) => {
+    setShelfSelectMode(true);
+    setShelfSelected(new Set([bookId]));
+  };
+
+  const exitShelfSelect = () => {
+    setShelfSelectMode(false);
+    setShelfSelected(new Set());
   };
 
   const removeShelfSelected = async () => {
-    if (!shelfSelected.size) return;
-    setOfflineDeleting(true);
-    try {
-      const targets: Array<{ kind: 'offline' | 'audio'; id: string }> = [];
-      for (const bookID of shelfSelected) {
-        const book = items.find((item) => item.book.id === bookID)?.book;
-        const offlineID = book?.drama ? (book.seriesId || book.id) : bookID;
-        const offline = offlineMap[offlineID] || offlineMap[bookID];
-        if (offline && ((offline.cached ?? offline.done) > 0 || offline.state === 'downloading')) {
-          targets.push({ kind: 'offline', id: offlineID });
-        }
-        if (audioCacheBookIDs.has(bookID)) targets.push({ kind: 'audio', id: bookID });
+    const ids = [...shelfSelected].filter((id) => items.some((item) => item.book.id === id));
+    if (!ids.length) return;
+    shelfAbortRef.current = false;
+    setShelfAbortRequested(false);
+    setShelfDeleting(true);
+    setShelfProgress({ done: 0, total: ids.length });
+    let removed = 0;
+    let failed = 0;
+    let processed = 0;
+    const remaining: string[] = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      if (shelfAbortRef.current) {
+        remaining.push(...ids.slice(i));
+        break;
       }
-      const failed = await deleteCacheTargets(targets);
-      await refreshShelfCache();
-      setShelfSelected(new Set());
-      setShelfSelectMode(false);
-      if (failed) message.error(`${failed} 项没能删除，请重试`);
-      else message.success('选中的本地缓存已删除');
-    } catch (e) {
-      message.error(errText(e));
-    } finally {
-      setOfflineDeleting(false);
+      const id = ids[i];
+      try {
+        const ok = await remove(id);
+        if (ok) {
+          removed += 1;
+        } else {
+          failed += 1;
+          remaining.push(id);
+        }
+      } catch {
+        failed += 1;
+        remaining.push(id);
+      }
+      processed += 1;
+      setShelfProgress({ done: processed, total: ids.length });
     }
+    setShelfDeleting(false);
+    setShelfProgress(null);
+    setShelfAbortRequested(false);
+    const aborted = shelfAbortRef.current && processed < ids.length;
+    shelfAbortRef.current = false;
+    if (aborted || failed) {
+      setShelfSelected(new Set(remaining));
+      if (aborted) {
+        message.info(`已中止：移除了 ${removed} 本，剩余 ${remaining.length} 本保留在书架`);
+      } else {
+        message.error(`${failed} 本没能取消收藏，请重试`);
+      }
+      return;
+    }
+    setShelfSelected(new Set());
+    setShelfSelectMode(false);
+    message.success(`已取消收藏 ${removed} 本`);
   };
 
   const shelfHeader = (
     <div className="shelf-header">
       <h1 className="page-title">我的书架</h1>
-      {tab === 'shelf' && shelfCacheIDs.length > 0 && (
-        <span className="offline-bulk-actions">
-          <button
-            type="button"
-            className="btn-secondary offline-bulk-btn"
-            onClick={() => {
-              setShelfSelectMode((value) => !value);
-              setShelfSelected(new Set());
-            }}
-          >
-            {shelfSelectMode ? '退出批量选择' : '批量清理已下载'}
-          </button>
-          {shelfSelectMode && (
-            <>
-              <button
-                type="button"
-                className="btn-secondary offline-bulk-btn"
-                disabled={visibleShelfCacheIDs.length === 0}
-                onClick={() => setShelfSelected(allShelfVisibleSelected
-                  ? new Set()
-                  : new Set([...shelfSelected, ...visibleShelfCacheIDs]))}
-              >
-                {allShelfVisibleSelected ? '取消全选当前' : '全选已下载'}
-              </button>
-              <Popconfirm
-                title={`删除选中的 ${shelfSelected.size} 项本地缓存？`}
-                description="只删除已下载的正文、图片、听书或短剧，书架和阅读历史保留。"
-                okText="删除"
-                cancelText="取消"
-                okButtonProps={{ danger: true }}
-                disabled={shelfSelected.size === 0 || offlineDeleting}
-                onConfirm={removeShelfSelected}
-              >
-                <button
-                  type="button"
-                  className="btn-primary offline-bulk-btn danger"
-                  disabled={shelfSelected.size === 0 || offlineDeleting}
-                >
-                  {offlineDeleting ? '删除中…' : `删除选中${shelfSelected.size ? `（${shelfSelected.size}）` : ''}`}
-                </button>
-              </Popconfirm>
-            </>
-          )}
-        </span>
-      )}
       {user ? (
         <button
           className="shelf-sync"
@@ -726,6 +803,14 @@ export default function Bookshelf() {
         return next;
       });
     };
+    const enterOfflineSelect = (key: string) => {
+      setOfflineSelectMode(true);
+      setOfflineSelected(new Set([key]));
+    };
+    const exitOfflineSelect = () => {
+      setOfflineSelectMode(false);
+      setOfflineSelected(new Set());
+    };
     const refreshOffline = async () => {
       const list = await api.offlineList();
       setOfflineItems(list);
@@ -754,11 +839,18 @@ export default function Bookshelf() {
         return { kind: key.slice(0, separator), id: key.slice(separator + 1) };
       });
       if (!targets.length) return;
+      offlineAbortRef.current = false;
+      setOfflineAbortRequested(false);
       setOfflineDeleting(true);
+      setOfflineProgress({ done: 0, total: targets.length });
+      let removed = 0;
       let failed = 0;
-      try {
-        const audioIds = targets.filter((target) => target.kind === 'audio').map((target) => target.id);
-        if (audioIds.length) {
+      let processed = 0;
+      const remaining: string[] = [];
+      const audioIds = targets.filter((target) => target.kind === 'audio').map((target) => target.id);
+      const offlineTargets = targets.filter((target) => target.kind === 'offline');
+      if (audioIds.length) {
+        try {
           if (!api.canCacheResources) throw new Error('当前服务端不支持删除听书资源，请更新客户端');
           const resources = await api.cacheResources('audio');
           const idSet = new Set(audioIds);
@@ -769,30 +861,64 @@ export default function Bookshelf() {
             if (idSetToForget.has(job.bookId)) useAudioDownloads.getState().remove(job.key);
           }
           forgetAudioDownloads(audioIds);
+          removed += audioIds.length;
+          processed += audioIds.length;
+          setOfflineProgress({ done: processed, total: targets.length });
+        } catch (e) {
+          message.error(errText(e));
+          setOfflineDeleting(false);
+          setOfflineProgress(null);
+          setOfflineAbortRequested(false);
+          offlineAbortRef.current = false;
+          return;
         }
-        for (const target of targets.filter((item) => item.kind === 'offline')) {
-          try {
-            const job = offlineItems.find((it) => it.bookId === target.id);
-            if (job?.state === 'downloading') await api.offlineCancel(target.id).catch(() => undefined);
-            await api.offlineRemove(target.id);
-            useDramaDownloads.getState().remove(target.id);
-          } catch {
-            failed += 1;
-          }
+      }
+      for (let i = 0; i < offlineTargets.length; i += 1) {
+        if (offlineAbortRef.current) {
+          remaining.push(...offlineTargets.slice(i).map((target) => selectionKey('offline', target.id)));
+          break;
         }
-        await refreshOffline();
+        const target = offlineTargets[i];
+        try {
+          const job = offlineItems.find((it) => it.bookId === target.id);
+          if (job?.state === 'downloading') await api.offlineCancel(target.id).catch(() => undefined);
+          await api.offlineRemove(target.id);
+          useDramaDownloads.getState().remove(target.id);
+          removed += 1;
+        } catch {
+          failed += 1;
+          remaining.push(selectionKey('offline', target.id));
+        }
+        processed += 1;
+        setOfflineProgress({ done: processed, total: targets.length });
+      }
+      await refreshOffline().catch(() => undefined);
+      setOfflineDeleting(false);
+      setOfflineProgress(null);
+      setOfflineAbortRequested(false);
+      const aborted = offlineAbortRef.current && processed < targets.length;
+      offlineAbortRef.current = false;
+      if (aborted || failed) {
+        setOfflineSelected(new Set(remaining));
+        if (aborted) {
+          message.info(`已中止：删除了 ${removed} 项，剩余 ${remaining.length} 项保留`);
+        } else {
+          message.error(`${failed} 项没能删除，请重试`);
+        }
+        return;
+      }
+      if (!remaining.length) {
         setOfflineSelected(new Set());
         setOfflineSelectMode(false);
-        if (failed) message.error(`${failed} 项没能删除，请重试`);
-        else message.success(`已删除 ${targets.length} 项本地缓存`);
-      } catch (e) {
-        message.error(errText(e));
-      } finally {
-        setOfflineDeleting(false);
       }
+      message.success(`已删除 ${removed} 项本地缓存`);
     };
     const selectionCheckbox = (key: string) => (
-      <span className="offline-select-check" onClick={(event) => event.stopPropagation()}>
+      <span
+        className="offline-select-check"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
         <Checkbox
           checked={offlineSelected.has(key)}
           onChange={(event) => toggleSelected(key, event.target.checked)}
@@ -803,8 +929,13 @@ export default function Bookshelf() {
     const offlineCard = (it: OfflineItem) => (
       <div
         key={it.bookId}
-        className={`book-card bookshelf-card offline-card${offlineSelectMode ? ' selecting' : ''}`}
+        className={`book-card bookshelf-card offline-card${offlineSelectMode ? ' selecting' : ''}${offlineSelected.has(selectionKey('offline', it.bookId)) ? ' selected' : ''}`}
+        {...longPressHandlers(() => enterOfflineSelect(selectionKey('offline', it.bookId)), offlineSelectMode)}
+        onContextMenu={(event) => {
+          if (offlineSelectMode || longPressOrigin.current !== null || longPressFired.current) event.preventDefault();
+        }}
         onClick={() => {
+          if (consumeLongPressClick()) return;
           if (offlineSelectMode) toggleSelected(selectionKey('offline', it.bookId));
           else nav(it.drama ? `/drama/${it.seriesId || it.bookId}` : `/book/${it.bookId}`);
         }}
@@ -813,6 +944,7 @@ export default function Bookshelf() {
           <button
             className="bookshelf-remove"
             title="删除本地缓存"
+            onPointerDown={(event) => event.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               void removeOne(it.bookId);
@@ -825,7 +957,7 @@ export default function Bookshelf() {
           {it.cover && !coverErr[it.bookId] ? (
             <img
               className="offline-cover-img"
-              src={it.cover}
+              src={imageSrc(it.cover)}
               alt=""
               loading="lazy"
               draggable={false}
@@ -856,53 +988,6 @@ export default function Bookshelf() {
           <span className="shelf-sync as-text">
             {offlineTotal === 0 ? '还没有下载的内容' : `${done} 项已下载完成，共 ${offlineTotal} 项`}
           </span>
-          {offlineTotal > 0 && (
-            <span className="offline-bulk-actions">
-              <button
-                type="button"
-                className="btn-secondary offline-bulk-btn"
-                onClick={() => {
-                  setOfflineSelectMode((value) => !value);
-                  setOfflineSelected(new Set());
-                }}
-              >
-                {offlineSelectMode ? '退出批量选择' : '批量选择'}
-              </button>
-              {offlineSelectMode && (
-                <>
-                  <button
-                    type="button"
-                    className="btn-secondary offline-bulk-btn"
-                    disabled={visibleOfflineKeys.length === 0}
-                    onClick={() => {
-                      setOfflineSelected(allVisibleSelected
-                        ? new Set()
-                        : new Set([...offlineSelected, ...visibleOfflineKeys]));
-                    }}
-                  >
-                    {allVisibleSelected ? '取消全选当前' : '全选当前'}
-                  </button>
-                  <Popconfirm
-                    title={`删除选中的 ${selectedValid.length} 项缓存？`}
-                    description="只删除已下载资源，书架和阅读历史不受影响。"
-                    okText="删除"
-                    cancelText="取消"
-                    okButtonProps={{ danger: true }}
-                    disabled={selectedValid.length === 0 || offlineDeleting}
-                    onConfirm={removeSelected}
-                  >
-                    <button
-                      type="button"
-                      className="btn-primary offline-bulk-btn danger"
-                      disabled={selectedValid.length === 0 || offlineDeleting}
-                    >
-                      {offlineDeleting ? '删除中…' : `删除选中${selectedValid.length ? `（${selectedValid.length}）` : ''}`}
-                    </button>
-                  </Popconfirm>
-                </>
-              )}
-            </span>
-          )}
         </div>
         {tabs}
         {searchBar}
@@ -939,8 +1024,13 @@ export default function Bookshelf() {
                     return (
                       <div
                         key={bookId}
-                        className={`book-card bookshelf-card offline-card${offlineSelectMode ? ' selecting' : ''}`}
+                        className={`book-card bookshelf-card offline-card${offlineSelectMode ? ' selecting' : ''}${offlineSelected.has(selectionKey('audio', bookId)) ? ' selected' : ''}`}
+                        {...longPressHandlers(() => enterOfflineSelect(selectionKey('audio', bookId)), offlineSelectMode)}
+                        onContextMenu={(event) => {
+                          if (offlineSelectMode || longPressOrigin.current !== null || longPressFired.current) event.preventDefault();
+                        }}
                         onClick={() => {
+                          if (consumeLongPressClick()) return;
                           if (offlineSelectMode) toggleSelected(selectionKey('audio', bookId));
                           else void continueAudio(record);
                         }}
@@ -950,7 +1040,7 @@ export default function Bookshelf() {
                           {record.book.cover && !coverErr[bookId] ? (
                             <img
                               className="offline-cover-img"
-                              src={record.book.cover}
+                              src={imageSrc(record.book.cover)}
                               alt=""
                               loading="lazy"
                               draggable={false}
@@ -980,6 +1070,7 @@ export default function Bookshelf() {
                         <button
                           className="offline-listen-btn"
                           disabled={starting || offlineSelectMode}
+                          onPointerDown={(event) => event.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             void continueAudio(record);
@@ -1010,6 +1101,62 @@ export default function Bookshelf() {
                   {textOfflineShown.map(offlineCard)}
                 </div>
               </section>
+            )}
+          </div>
+        )}
+        {offlineSelectMode && (
+          <div className="batch-bar" role="region" aria-label="离线内容批量操作">
+            <span className="batch-count">已选 {selectedValid.length} 项</span>
+            {offlineDeleting ? (
+              <>
+                <span className="batch-progress">
+                  删除中 {offlineProgress?.done ?? 0}/{offlineProgress?.total ?? selectedValid.length}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary batch-btn"
+                  disabled={offlineAbortRequested}
+                  onClick={() => {
+                    offlineAbortRef.current = true;
+                    setOfflineAbortRequested(true);
+                  }}
+                >
+                  {offlineAbortRequested ? '正在中止…' : '中止'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary batch-btn"
+                  disabled={visibleOfflineKeys.length === 0}
+                  onClick={() => setOfflineSelected(allVisibleSelected
+                    ? new Set()
+                    : new Set([...offlineSelected, ...visibleOfflineKeys]))}
+                >
+                  {allVisibleSelected ? '取消全选' : '全选'}
+                </button>
+                <button type="button" className="btn-secondary batch-btn" onClick={exitOfflineSelect}>
+                  退出
+                </button>
+                <Popconfirm
+                  title={`删除选中的 ${selectedValid.length} 项缓存？`}
+                  description="只删除已下载资源，书架和阅读历史不受影响。"
+                  okText="删除"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  disabled={selectedValid.length === 0}
+                  onConfirm={() => { void removeSelected(); }}
+                >
+                  <button
+                    type="button"
+                    className="btn-primary batch-btn danger"
+                    disabled={selectedValid.length === 0}
+                  >
+                    删除缓存{selectedValid.length ? `（${selectedValid.length}）` : ''}
+                  </button>
+                </Popconfirm>
+              </>
             )}
           </div>
         )}
@@ -1057,7 +1204,7 @@ export default function Bookshelf() {
                 {bookBadges(item.book)}
                 <img
                   className="book-cover"
-                  src={item.book.cover || undefined}
+                  src={imageSrc(item.book.cover) || undefined}
                   alt={item.book.title}
                   onError={(e) => {
                     (e.target as HTMLImageElement).style.display = 'none';
@@ -1066,7 +1213,7 @@ export default function Bookshelf() {
                 <div className="book-title" title={item.book.title}>{item.book.title}</div>
                 <div className="book-author">{item.book.author}</div>
                 <div className={`bookshelf-progress${item.lastReadChapterTitle ? '' : ' cover-only'}`}>
-                  {item.lastReadChapterTitle ? `读到：${item.lastReadChapterTitle}` : '书封页'}
+                  {historyProgressText(item)}
                 </div>
                 <div className="bookshelf-progress">{whenText(item.updatedAt)}</div>
               </div>
@@ -1128,41 +1275,43 @@ export default function Bookshelf() {
               menu={cardMenu(item.book.id)}
             >
               <div
-                className={`book-card bookshelf-card${shelfSelectMode ? ' selecting' : ''}`}
+                className={`book-card bookshelf-card${shelfSelectMode ? ' selecting' : ''}${shelfSelected.has(item.book.id) ? ' selected' : ''}`}
+                {...longPressHandlers(() => enterShelfSelect(item.book.id), shelfSelectMode)}
+                onContextMenuCapture={(event) => {
+                  if (shelfSelectMode || longPressOrigin.current !== null || longPressFired.current) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                }}
                 onClick={() => {
+                  if (consumeLongPressClick()) return;
                   if (!shelfSelectMode) {
                     openBook(item.book, item.lastReadChapterId);
                     return;
                   }
-                  if (!shelfCacheIDs.includes(item.book.id)) return;
-                  setShelfSelected((current) => {
-                    const next = new Set(current);
-                    if (next.has(item.book.id)) next.delete(item.book.id);
-                    else next.add(item.book.id);
-                    return next;
-                  });
+                  toggleShelfSelected(item.book.id);
                 }}
               >
-                {shelfSelectMode && shelfCacheIDs.includes(item.book.id) && (
-                  <span className="offline-select-check" onClick={(event) => event.stopPropagation()}>
+                {shelfSelectMode && (
+                  <span
+                    className="offline-select-check"
+                    onClick={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                  >
                     <Checkbox
                       checked={shelfSelected.has(item.book.id)}
-                      onChange={(event) => setShelfSelected((current) => {
-                        const next = new Set(current);
-                        if (event.target.checked) next.add(item.book.id);
-                        else next.delete(item.book.id);
-                        return next;
-                      })}
-                      aria-label="选择这一项已下载内容"
+                      onChange={(event) => toggleShelfSelected(item.book.id, event.target.checked)}
+                      aria-label="选择这一本收藏书籍"
                     />
                   </span>
                 )}
                 {!shelfSelectMode && (
                   <button
                     className="bookshelf-remove"
+                    onPointerDown={(event) => event.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      remove(item.book.id);
+                      void remove(item.book.id, item.book.bookType === '1' || item.book.audio ? '1' : '0');
                     }}
                   >
                     ×
@@ -1172,7 +1321,7 @@ export default function Bookshelf() {
                 {bookBadges(item.book)}
                 <img
                   className="book-cover"
-                  src={item.book.cover || undefined}
+                  src={imageSrc(item.book.cover) || undefined}
                   alt={item.book.title}
                   onError={(e) => {
                     (e.target as HTMLImageElement).style.display = 'none';
@@ -1191,6 +1340,64 @@ export default function Bookshelf() {
               </div>
             </Dropdown>
           ))}
+        </div>
+      )}
+      {shelfSelectMode && (
+        <div className="batch-bar" role="region" aria-label="书架批量操作">
+          <span className="batch-count">
+            已选 {shelfDeleting ? (shelfProgress?.total ?? shelfSelected.size) : selectedShelfCount} 本
+          </span>
+          {shelfDeleting ? (
+            <>
+              <span className="batch-progress">
+                取消中 {shelfProgress?.done ?? 0}/{shelfProgress?.total ?? selectedShelfCount}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary batch-btn"
+                disabled={shelfAbortRequested}
+                onClick={() => {
+                  shelfAbortRef.current = true;
+                  setShelfAbortRequested(true);
+                }}
+              >
+                {shelfAbortRequested ? '正在中止…' : '中止'}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn-secondary batch-btn"
+                disabled={visibleShelfIDs.length === 0}
+                onClick={() => setShelfSelected(allShelfVisibleSelected
+                  ? new Set()
+                  : new Set([...shelfSelected, ...visibleShelfIDs]))}
+              >
+                {allShelfVisibleSelected ? '取消全选' : '全选'}
+              </button>
+              <button type="button" className="btn-secondary batch-btn" onClick={exitShelfSelect}>
+                退出
+              </button>
+              <Popconfirm
+                title={`取消收藏选中的 ${selectedShelfCount} 本？`}
+                description="只从书架移除，不会删除阅读历史和本地缓存。"
+                okText="取消收藏"
+                cancelText="再想想"
+                okButtonProps={{ danger: true }}
+                disabled={selectedShelfCount === 0}
+                onConfirm={() => { void removeShelfSelected(); }}
+              >
+                <button
+                  type="button"
+                  className="btn-primary batch-btn danger"
+                  disabled={selectedShelfCount === 0}
+                >
+                  取消收藏{selectedShelfCount ? `（${selectedShelfCount}）` : ''}
+                </button>
+              </Popconfirm>
+            </>
+          )}
         </div>
       )}
     </div>

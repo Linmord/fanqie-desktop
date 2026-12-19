@@ -1,0 +1,82 @@
+import { patchAccountState, readAccountState } from './accountState';
+
+export const DRAMA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
+export const DRAMA_RATIOS = ['contain', 'cover', 'fill'] as const;
+export type DramaRatio = (typeof DRAMA_RATIOS)[number];
+export const DRAMA_RATIO_LABEL: Record<DramaRatio, string> = {
+  contain: '完整显示',
+  cover: '裁切铺满',
+  fill: '拉伸铺满',
+};
+
+export interface DramaPlayerPrefs {
+  rate: number;
+  volume: number;
+  muted: boolean;
+  lastAudible: number;
+  ratio: DramaRatio;
+  danmakuOn: boolean;
+}
+
+export const DRAMA_QUALITY_OPTIONS = [
+  { value: '', label: '自动（最高）' },
+  { value: '1080p', label: '1080p' },
+  { value: '720p', label: '720p' },
+  { value: '540p', label: '540p' },
+  { value: '480p', label: '480p' },
+  { value: '360p', label: '360p' },
+];
+
+const PREFS_KEY = 'playerPrefs';
+const QUALITY_KEY = 'dramaQuality';
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
+  const record = asRecord(raw);
+  const rate = typeof record?.rate === 'number' && DRAMA_RATES.includes(record.rate) ? record.rate : 1;
+  const rawVolume = typeof record?.volume === 'number' && Number.isFinite(record.volume)
+    ? Math.min(1, Math.max(0, record.volume))
+    : 1;
+  const rawLastAudible = typeof record?.lastAudible === 'number' && Number.isFinite(record.lastAudible)
+    ? Math.min(1, Math.max(0, record.lastAudible))
+    : 0;
+  const muted = typeof record?.muted === 'boolean' ? record.muted : rawVolume <= 0;
+  const ratio = DRAMA_RATIOS.includes(record?.ratio as DramaRatio)
+    ? record?.ratio as DramaRatio
+    : 'contain';
+  return {
+    rate,
+    volume: muted ? 0 : rawVolume,
+    muted,
+    lastAudible: rawLastAudible > 0 ? rawLastAudible : rawVolume > 0 ? rawVolume : 1,
+    ratio,
+    danmakuOn: record?.danmakuOn !== false,
+  };
+}
+
+export function readDramaPlayerPrefs(): DramaPlayerPrefs {
+  return normalizeDramaPlayerPrefs(readAccountState<unknown>(PREFS_KEY, {}));
+}
+
+export function updateStoredPlayerPrefs(patch: Record<string, unknown>) {
+  const current = asRecord(readAccountState<unknown>(PREFS_KEY, {})) || {};
+  patchAccountState({ [PREFS_KEY]: { ...current, ...patch } });
+}
+
+export function patchDramaPlayerPrefs(patch: Partial<DramaPlayerPrefs>) {
+  updateStoredPlayerPrefs(patch);
+}
+
+export function readDramaQualityPreference(): string {
+  const saved = readAccountState<unknown>(QUALITY_KEY, undefined);
+  return typeof saved === 'string' ? saved : '';
+}
+
+export function writeDramaQualityPreference(quality: string) {
+  patchAccountState({ [QUALITY_KEY]: quality });
+}

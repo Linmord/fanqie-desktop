@@ -9,11 +9,11 @@ interface BookshelfState {
   items: BookshelfItem[];
   loading: boolean;
   syncing: boolean;
-  load: () => Promise<void>;
+  load: (resetForAccount?: boolean) => Promise<void>;
   sync: () => Promise<void>;
   uploadLocal: () => Promise<void>;
   add: (book: Book) => Promise<void>;
-  remove: (bookId: string) => Promise<void>;
+  remove: (bookId: string, bookType?: string) => Promise<boolean>;
   updateProgress: (bookId: string, chapterId: string, chapterTitle: string, index: number, total: number) => Promise<void>;
   savePosition: (bookId: string, chapterId: string, paraIndex: number) => Promise<void>;
   isInShelf: (bookId: string) => boolean;
@@ -47,7 +47,8 @@ function merge(cloud: BookshelfItem[], local: BookshelfItem[]): BookshelfItem[] 
         : { ...c, book, lastReadChapterTitle: c.lastReadChapterTitle || (sameChapter ? l.lastReadChapterTitle : ''), lastReadParaIndex: sameChapter ? l.lastReadParaIndex : undefined };
     });
   const localOnly = local
-    .filter((l) => !cloudIds.has(l.book.id) && (isDramaBook(l.book) || l.book.audio))
+    // 听书历史不是书架收藏；旧版自动加入的本地听书条目不再保留，避免同步反复冒出来。
+    .filter((l) => !cloudIds.has(l.book.id) && isDramaBook(l.book))
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
   return [...merged, ...localOnly];
 }
@@ -57,26 +58,42 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
   loading: false,
   syncing: false,
 
-  load: async () => {
-    set({ loading: get().items.length === 0 });
+  load: async (resetForAccount = false) => {
+    const scope = useAccount.getState().currentAccountId;
+    set({
+      loading: resetForAccount || get().items.length === 0,
+      ...(resetForAccount ? { items: [], syncing: false } : {}),
+    });
     const items = await api.getBookshelf();
-    set({ items, loading: false });
-    if (loggedIn()) await get().sync();
+    if (useAccount.getState().currentAccountId !== scope) return;
+    if (!loggedIn()) {
+      set({ items, loading: false });
+      return;
+    }
+    if (!resetForAccount) set({ items, loading: false });
+    await get().sync();
+    if (resetForAccount && useAccount.getState().currentAccountId === scope) set({ loading: false });
   },
 
   /** 拉取云书架，覆盖本地（本地作为离线缓存） */
   sync: async () => {
     if (get().syncing) return;
+    const scope = useAccount.getState().currentAccountId;
     set({ syncing: true });
     try {
       const cloud = await api.getCloudShelf();
+      if (useAccount.getState().currentAccountId !== scope) return;
       importCloudDramaProgress(cloud);
-      const items = await api.replaceBookshelf(merge(cloud, await api.getBookshelf()));
+      const local = await api.getBookshelf();
+      if (useAccount.getState().currentAccountId !== scope) return;
+      const items = await api.replaceBookshelf(merge(cloud, local));
+      if (useAccount.getState().currentAccountId !== scope) return;
       set({ items });
     } catch (err) {
+      if (useAccount.getState().currentAccountId !== scope) return;
       toastError(err, '书架同步失败');
     } finally {
-      set({ syncing: false });
+      if (useAccount.getState().currentAccountId === scope) set({ syncing: false });
     }
   },
 
@@ -85,7 +102,7 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
     try {
       const local = await api.getBookshelf();
       const cloudIds = new Set((await api.getCloudShelf()).map((i) => i.book.id));
-      const pending = local.filter((i) => !cloudIds.has(i.book.id));
+      const pending = local.filter((i) => !cloudIds.has(i.book.id) && (isDramaBook(i.book) || !i.book.audio));
       // 倒序加入，保持本地书架的先后顺序
       for (const item of [...pending].reverse()) {
         if (isDramaBook(item.book)) await api.addVideoToCloudShelf(item.book.id);
@@ -122,28 +139,31 @@ export const useBookshelf = create<BookshelfState>((set, get) => ({
     if (cloudError) toastError(cloudError, drama ? '短剧收藏失败，已保存到本机书架' : '云端书架添加失败，已保存到本机书架');
   },
 
-  remove: async (bookId) => {
-    let cloudError: unknown;
+  remove: async (bookId, bookType) => {
     const existing = get().items.find((i) => i.book.id === bookId);
     const drama = isDramaBook(existing?.book);
-    if (loggedIn() && drama) {
+    const resolvedType = bookType || existing?.book.bookType || (existing?.book.audio ? '1' : '0');
+    if (loggedIn()) {
       try {
-        await api.removeVideoFromCloudShelf(bookId);
+        if (drama) await api.removeVideoFromCloudShelf(bookId);
+        else await api.removeFromCloudShelf(bookId, resolvedType === '1' ? '1' : '0');
       } catch (err) {
-        cloudError = err;
+        toastError(err, drama ? '短剧取消收藏失败' : '云端书架移除失败，请重试');
+        return false;
       }
-      // 兼容旧版本把 series_id 加进小说书架留下的污染条目；删不到也不影响取消收藏。
-      api.removeFromCloudShelf(bookId).catch(() => undefined);
-    } else if (loggedIn()) {
-      try {
-        await api.removeFromCloudShelf(bookId);
-      } catch (err) {
-        cloudError = err;
+      if (drama) {
+        // 兼容旧版本把 series_id 加进小说书架留下的污染条目；删不到也不影响取消收藏。
+        api.removeFromCloudShelf(bookId).catch(() => undefined);
       }
     }
-    const items = await api.removeFromBookshelf(bookId);
-    set({ items });
-    if (cloudError) toastError(cloudError, drama ? '短剧取消收藏失败，已从本机书架移除' : '云端书架移除失败，已从本机书架移除');
+    try {
+      const items = await api.removeFromBookshelf(bookId);
+      set({ items });
+      return true;
+    } catch (err) {
+      toastError(err, '移出本机书架失败');
+      return false;
+    }
   },
 
   updateProgress: async (bookId, chapterId, chapterTitle, index, total) => {

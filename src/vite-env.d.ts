@@ -14,6 +14,8 @@ interface NativeAPI {
   commentDigg(bookId: string, id: string, like: boolean, isReply: boolean, serviceId: number): Promise<void>;
   commentEmojis(): Promise<Record<string, string>>;
   audioTones(bookId: string): Promise<import('./types').AudioTone[]>;
+  /** 听书反查原小说正文：{novelId, audioBookId, fromAudio} */
+  audioOrigin?(bookId: string): Promise<{ novelId: string; audioBookId: string; fromAudio: boolean }>;
   audioPlayInfo(itemId: string, toneId: number): Promise<{ url: string; backupUrl: string; proxyUrl?: string; cached?: boolean }>;
   audioTimepoints(bookId: string, itemId: string, toneId: number): Promise<import('./types').AudioTimepoint[]>;
   audioNarration(bookId: string, itemId: string, abookId: string): Promise<import('./types').AudioNarration>;
@@ -41,9 +43,14 @@ interface NativeAPI {
   /** 某个榜单的书；limit>0 时随机榜会多拉几轮去重 */
   rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
   /** 短剧：拿分集与直连播放地址；videoId 为空时后端挑第一集能看的 */
-  dramaPlay(seriesId: string, videoId?: string): Promise<import('./types').DramaPlay>;
+  dramaPlay(seriesId: string, videoId?: string, quality?: string): Promise<import('./types').DramaPlay>;
+  /** 短剧：按需补齐当前集可切换的清晰度列表（离线元数据或 App 多档通道） */
+  dramaResolutions?(videoId: string): Promise<{
+    resolutions: import('./types').DramaResolution[];
+    defaultResolution?: string;
+  }>;
   /** 按文件系统实际结果核对哪些集已下载 */
-  dramaCached?(videoIds: string[]): Promise<{ items: import('./types').DramaCachedFile[] }>;
+  dramaCached?(videoIds: string[], quality?: string): Promise<{ items: import('./types').DramaCachedFile[] }>;
   /** 在应用数据目录后台下载一集，立即返回任务状态 */
   dramaDownload?(
     videoId: string,
@@ -66,12 +73,16 @@ interface NativeAPI {
   getQrcode(): Promise<{ token: string; image: string; expireTime: number }>;
   checkQrcode(token: string): Promise<import('./types').QrcodeStatus>;
   getUser(): Promise<import('./types').FanqieUser | null>;
+  listAccounts?(): Promise<import('./types').AccountInfo[]>;
+  switchAccount?(accountId: string): Promise<import('./types').AccountInfo>;
+  removeAccount?(accountId: string): Promise<{ ok: boolean }>;
+  cancelLogin?(): Promise<{ ok: boolean }>;
   logout(): Promise<void>;
   /** 历史书架：云书架按最近阅读时间倒序（番茄没有独立的历史接口） */
   history(): Promise<import('./types').BookshelfItem[]>;
   getCloudShelf(): Promise<import('./types').BookshelfItem[]>;
   addToCloudShelf(bookId: string): Promise<void>;
-  removeFromCloudShelf(bookId: string): Promise<void>;
+  removeFromCloudShelf(bookId: string, bookType?: string): Promise<void>;
   addVideoToCloudShelf(seriesId: string): Promise<void>;
   removeVideoFromCloudShelf(seriesId: string): Promise<void>;
   updateCloudProgress(bookId: string, itemId: string, index: number, progress: number): Promise<void>;
@@ -146,6 +157,14 @@ interface NativeAPI {
   setFFmpeg?(path: string): Promise<{ ok: boolean }>;
   /** 读取外部组件路径配置（ffmpeg / ffprobe） */
   getExternal?(): Promise<Record<string, string>>;
+  /** 当前设备的注册信息与可选画像预设 */
+  deviceRegistration?(): Promise<import('./types').DeviceRegistration>;
+  /** 立即重新注册一台当前画像的新设备 */
+  renewDevice?(): Promise<import('./types').DeviceRegistration>;
+  /** 修改当前设备上报给客户端的画像字段 */
+  updateDeviceProfile?(profile: import('./types').DeviceProfileInput): Promise<import('./types').DeviceInfo>;
+  /** 手动指定当前设备的 device_id 与 iid */
+  setDeviceIdentity?(deviceId: string, installId: string): Promise<import('./types').DeviceInfo>;
   /** 某集的弹幕列表；startOffsetTime 毫秒，durationSeconds 秒 */
   dramaDanmaku?(
     videoId: string,
@@ -172,6 +191,7 @@ interface NativeAPI {
   dramaTimePoint?(bookId: string, seriesId?: string): Promise<unknown>;
   /** 轻量探活：这部剧还有没有可播放的分集（下架的剧会返回 playable=false） */
   dramaProbe?(seriesId: string): Promise<unknown>;
+  dramaProbeBatch?(seriesIds: string[]): Promise<unknown>;
   /** App 侧表情包 */
   dramaEmoticon?(bookId?: string): Promise<{ emojis: Record<string, string> }>;
   /** 发短剧评论：kind='series' 剧评（score 10 分制）/ 'ep' 集评 */

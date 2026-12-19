@@ -1,6 +1,5 @@
 import type { Book, BookshelfItem } from '@/types';
 import {
-  mergeLocalAudioHistory,
   readLocalAudioHistory,
   type LocalAudioRecord,
 } from './audioLocal';
@@ -10,13 +9,14 @@ import {
   type LocalDramaRecord,
 } from './dramaLocal';
 
-export type RecentKind = 'comic' | 'novel' | 'drama';
+export type RecentKind = 'comic' | 'novel' | 'drama' | 'audio';
 
-export const RECENT_KINDS: RecentKind[] = ['comic', 'novel', 'drama'];
+export const RECENT_KINDS: RecentKind[] = ['comic', 'novel', 'audio', 'drama'];
 
 export const RECENT_LABELS: Record<RecentKind, string> = {
   comic: '漫画',
   novel: '小说',
+  audio: '听书',
   drama: '短剧',
 };
 
@@ -24,9 +24,10 @@ export interface RecentEntry {
   item: BookshelfItem;
   kind: RecentKind;
   at: number;
+  audioRecord?: LocalAudioRecord;
 }
 
-export type RecentBuckets = Record<RecentKind, RecentEntry[]>;
+const RECENT_LIMIT = 15;
 
 const timeOf = (iso: string) => Date.parse(iso) || 0;
 
@@ -93,48 +94,76 @@ function mergeShelf(history: BookshelfItem[], shelf: BookshelfItem[]): Bookshelf
   return [...merged.values()];
 }
 
-function kindOf(item: BookshelfItem): RecentKind | null {
-  if (item.book.drama) {
-    return item.book.seriesId ? 'drama' : null;
-  }
-  if (!item.lastReadChapterId) return null;
-  return item.book.comic ? 'comic' : 'novel';
+function audioItem(record: LocalAudioRecord): BookshelfItem {
+  const listenedAt = record.listenedAt || record.updatedAt;
+  const episodeIndex = Math.max(0, Number(record.episodeIndex) || 0);
+  const episodeTotal = Math.max(0, Number(record.episodeTotal) || 0);
+  const progress = episodeTotal > 0
+    ? Math.min(1, (episodeIndex + 1) / episodeTotal)
+    : record.chapters > 0
+      ? Math.min(1, (record.chapterIndex + 1) / record.chapters)
+      : 0;
+  return {
+    book: { ...record.book, audio: true },
+    lastReadChapterId: record.chapterId || record.episodeId || '',
+    lastReadChapterTitle: record.episodeTitle || record.chapterTitle,
+    progress,
+    addedAt: listenedAt,
+    updatedAt: listenedAt,
+  };
 }
 
-/**
- * 汇总三组最近记录。
- *
- * 数据全部来自现有链路：云端 api.history / 本地书架进度 / 本地短剧观看记录 / 本地听书记录，
- * 不另存访问时间，排序沿用各链路已有的 updatedAt。
- */
 export function collectRecent(
   history: BookshelfItem[],
   shelf: BookshelfItem[],
   localDrama: LocalDramaRecord[] = readLocalDramaHistory(),
   localAudio: LocalAudioRecord[] = readLocalAudioHistory(),
-): RecentBuckets {
-  const merged = mergeLocalDramaHistory(
-    mergeLocalAudioHistory(mergeShelf(history, shelf), localAudio),
-    localDrama,
-  );
-  const buckets: RecentBuckets = { comic: [], novel: [], drama: [] };
+): RecentEntry[] {
+  const entries = new Map<string, RecentEntry>();
+  const put = (entry: RecentEntry) => {
+    const key = `${entry.kind}:${entry.item.book.id}`;
+    const previous = entries.get(key);
+    if (!previous || entry.at >= previous.at) entries.set(key, entry);
+  };
 
-  for (const item of merged) {
-    const kind = kindOf(item);
+  for (const item of mergeShelf(history, shelf)) {
+    let kind: RecentKind | null = null;
+    if (item.book.drama) kind = item.book.seriesId ? 'drama' : null;
+    else if (!item.lastReadChapterId) continue;
+    else if (item.book.audio) kind = 'audio';
+    else if (item.book.comic) kind = 'comic';
+    else kind = 'novel';
     if (!kind) continue;
-    buckets[kind].push({ item, kind, at: timeOf(item.updatedAt) });
+    put({ item, kind, at: timeOf(item.updatedAt) });
   }
 
-  for (const kind of RECENT_KINDS) {
-    buckets[kind].sort((a, b) => b.at - a.at);
+  for (const record of localAudio) {
+    if (!record.listenedAt && !record.chapterId && !record.episodeTitle) continue;
+    const listenedAt = record.listenedAt || record.updatedAt;
+    put({
+      item: audioItem(record),
+      kind: 'audio',
+      at: timeOf(listenedAt),
+      audioRecord: record,
+    });
   }
-  return buckets;
+
+  for (const item of mergeLocalDramaHistory([], localDrama)) {
+    put({ item: { ...item, book: { ...item.book, drama: true } }, kind: 'drama', at: timeOf(item.updatedAt) });
+  }
+
+  return [...entries.values()]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, RECENT_LIMIT);
 }
 
 export function recentProgressText(entry: RecentEntry): string {
   const { item, kind } = entry;
   if (kind === 'drama') {
     return item.lastReadChapterTitle ? `看到：${item.lastReadChapterTitle}` : '继续观看';
+  }
+  if (kind === 'audio') {
+    return item.lastReadChapterTitle ? `听到：${item.lastReadChapterTitle}` : '继续收听';
   }
   if (item.lastReadChapterTitle) {
     return `${kind === 'comic' ? '看到' : '读到'}：${item.lastReadChapterTitle}`;
@@ -146,6 +175,16 @@ export function recentProgressText(entry: RecentEntry): string {
 export function recentHref(entry: RecentEntry): string {
   const { book, lastReadChapterId } = entry.item;
   if (entry.kind === 'drama' && book.seriesId) return `/drama/${book.seriesId}`;
+  if (entry.kind === 'audio') {
+    const textId = book.novelId && book.novelId !== book.id ? book.novelId : book.id;
+    const query = new URLSearchParams({ listen: '1' });
+    const abook = entry.audioRecord?.abookId
+      || (entry.audioRecord?.toneKey?.startsWith('abook:') ? entry.audioRecord.toneKey.slice(6) : '')
+      || book.audioBookId
+      || '';
+    if (abook) query.set('abook', abook);
+    return `/reader/${encodeURIComponent(textId)}?${query.toString()}`;
+  }
   if (lastReadChapterId) return `/reader/${book.id}/${lastReadChapterId}`;
   return `/book/${book.id}`;
 }

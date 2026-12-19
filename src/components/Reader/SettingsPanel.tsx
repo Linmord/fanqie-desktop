@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { ConfigProvider, message, Slider } from 'antd';
+import { App as AntApp, ConfigProvider, Slider } from 'antd';
 import { CloseOutlined, MinusOutlined, PlusOutlined } from '@ant-design/icons';
 import { useReader } from '@/stores/reader';
 import { useFonts } from '@/stores/fonts';
@@ -164,6 +164,7 @@ function ComicSettings({ canPage }: { canPage: boolean }) {
 
 /** 「Aa」浮层：翻页方式、字号、行高、段距、缩进、宽度、字体、主题，改动立即生效 */
 export default function SettingsPanel({ comic, canPage = true }: { comic?: boolean; canPage?: boolean }) {
+  const { message } = AntApp.useApp();
   const { settings, updateSettings } = useReader();
   const readerTheme = useReader((s) => s.settings.theme);
   const appDark = useTheme((s) => s.dark);

@@ -30,7 +30,7 @@ export default function InlineLoading({
 }) {
   const core = (
     <>
-      <Spin size="small" />
+      <Spin size="small" className="inline-loading-spin" />
       {text && <span className="loading-text">{text}</span>}
       {extra && <span className="loading-extra">{extra}</span>}
     </>

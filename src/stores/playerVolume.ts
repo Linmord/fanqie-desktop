@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import { patchAppState, readAppState } from '@/services/appState';
+import {
+  readDramaPlayerPrefs,
+  updateStoredPlayerPrefs,
+} from '@/services/playbackPrefs';
 import {
   clampVolumePercent,
   playerVolumePercent,
@@ -9,51 +12,29 @@ import {
   volumeStateFromStored,
   type PlayerVolumeState,
 } from '@/services/playerVolumeLogic';
+import { useAccount } from '@/stores/account';
 
 const VOLUME_KEY = 'fanqie.audio.volume.v1';
-const PLAYER_PREFS_KEY = 'fanqie.drama.player-prefs.v1';
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function readJson(key: string): Record<string, unknown> | null {
-  try {
-    return asRecord(JSON.parse(localStorage.getItem(key) || 'null'));
-  } catch {
-    return null;
-  }
-}
 
 function readInitialVolume(): PlayerVolumeState {
-  const own = readJson(VOLUME_KEY);
-  if (own) return volumeStateFromStored(own.volume, own.muted, own.lastAudible);
-  const prefs = asRecord(readAppState().playerPrefs) || readJson(PLAYER_PREFS_KEY);
-  if (prefs && 'volume' in prefs) return volumeStateFromStored(prefs.volume);
-  return volumeStateFromStored(1);
+  const prefs = readDramaPlayerPrefs();
+  return volumeStateFromStored(prefs.volume, prefs.muted, prefs.lastAudible);
 }
 
 function persistVolume(state: PlayerVolumeState) {
-  const persisted = {
-    volume: state.volume,
+  updateStoredPlayerPrefs({
+    volume: state.muted ? 0 : state.volume,
     muted: state.muted,
     lastAudible: state.lastAudible,
-  };
+  });
   try {
-    localStorage.setItem(VOLUME_KEY, JSON.stringify(persisted));
-    const savedPrefs = readJson(PLAYER_PREFS_KEY) || {};
-    const appPrefs = asRecord(readAppState().playerPrefs) || {};
-    const merged = {
-      ...savedPrefs,
-      ...appPrefs,
+    localStorage.setItem(VOLUME_KEY, JSON.stringify({
       volume: state.muted ? 0 : state.volume,
-    };
-    localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(merged));
-    void patchAppState({ playerPrefs: merged });
+      muted: state.muted,
+      lastAudible: state.lastAudible,
+    }));
   } catch {
-    /* 本地存储不可用时仍保留本次会话内的全局音量 */
+    /* 本地存储不可用时仍由 app-state 保存账号音量 */
   }
 }
 
@@ -86,8 +67,11 @@ export const usePlayerVolume = create<PlayerVolumeStore>((set, get) => {
 });
 
 export function hydratePlayerVolume() {
-  const prefs = asRecord(readAppState().playerPrefs);
-  if (!prefs || !('volume' in prefs)) return;
-  const next = volumeStateFromStored(prefs.volume);
+  const prefs = readDramaPlayerPrefs();
+  const next = volumeStateFromStored(prefs.volume, prefs.muted, prefs.lastAudible);
   usePlayerVolume.setState(next);
 }
+
+useAccount.subscribe((state, previous) => {
+  if (state.currentAccountId !== previous.currentAccountId) hydratePlayerVolume();
+});

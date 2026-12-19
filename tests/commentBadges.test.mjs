@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  badgeTextColor,
   isIdentityOrLevelTitle,
   novelCommentBadges,
 } from '../src/components/CommentDrawer/commentBadges.ts';
@@ -10,6 +11,17 @@ const BOOK = {
   bookId: '7346057588347259929',
   bookAuthor: '不要大脑要小脑',
 };
+
+const full = (badges) => ({
+  author: false,
+  vip: null,
+  title: null,
+  titles: [],
+  sticker: null,
+  fanTitle: null,
+  owner: false,
+  ...badges,
+});
 
 test('《序列：吃神者》顶层真作者有且仅有一个作者标，SVIP 仍保留', () => {
   const badges = novelCommentBadges({
@@ -23,7 +35,7 @@ test('《序列：吃神者》顶层真作者有且仅有一个作者标，SVIP 
     isVip: true,
     titles: ['svip', '作者'],
   }, BOOK);
-  assert.deepEqual(badges, { author: true, vip: 'svip', title: null });
+  assert.deepEqual(badges, full({ author: true, vip: 'svip' }));
 });
 
 test('平台作家回复/顶层不误标成本书作者', () => {
@@ -122,21 +134,74 @@ test('作家Lv.N 被过滤，真实装饰称号继续显示', () => {
       isAuthor: true,
       titles: ['作者', '作家Lv.1', '２号地球', '祈愿星'],
     }, BOOK),
-    { author: true, vip: null, title: '２号地球' },
+    full({ author: true, title: '２号地球', titles: [{ text: '２号地球' }, { text: '祈愿星' }] }),
   );
 });
 
 test('VIP、SVIP 合并为单一规范等级，raw vip 也能显示一次', () => {
   assert.deepEqual(
     novelCommentBadges({ isAuthor: false, isVip: true, titles: ['SVIP'] }),
-    { author: false, vip: 'svip', title: null },
+    full({ vip: 'svip' }),
   );
   assert.deepEqual(
     novelCommentBadges({ isAuthor: false, isVip: false, titles: ['ｖ ｉ ｐ'] }),
-    { author: false, vip: 'vip', title: null },
+    full({ vip: 'vip' }),
   );
   assert.deepEqual(
     novelCommentBadges({ isAuthor: false, isVip: true, vipLevel: 'vip', titles: ['svip', '2号地球'] }),
-    { author: false, vip: 'svip', title: '2号地球' },
+    full({ vip: 'svip', title: '2号地球', titles: [{ text: '2号地球' }] }),
   );
+});
+
+test('多活动徽章、贴纸、粉丝榜与楼主一起输出', () => {
+  const badges = novelCommentBadges({
+    isAuthor: false,
+    isVip: false,
+    titles: ['svip', '好戏开场', '灵感探索者'],
+    titleBadges: [
+      { text: '好戏开场', bgColor: '#FFE4D8' },
+      { text: '灵感探索者', icon: 'https://example.com/icon.png' },
+      { text: 'svip', isVip: true, vipLevel: 'svip' },
+    ],
+    sticker: { name: '永不书荒', smallUrl: 'https://example.com/sticker.png' },
+    fanRankNum: 12,
+    fanRankTitle: '资深书友',
+    isOwner: true,
+  });
+  assert.equal(badges.vip, 'svip');
+  assert.deepEqual(badges.titles.map((badge) => badge.text), ['好戏开场', '灵感探索者']);
+  assert.equal(badges.titles[0].bgColor, '#FFE4D8');
+  assert.equal(badges.sticker?.name, '永不书荒');
+  assert.equal(badges.fanTitle, '资深书友');
+  assert.equal(badges.owner, true);
+});
+
+test('粉丝榜名次不在 1-100 时不显示称号', () => {
+  assert.equal(novelCommentBadges({ isAuthor: false, fanRankNum: 0, fanRankTitle: '资深书友' }).fanTitle, null);
+  assert.equal(novelCommentBadges({ isAuthor: false, fanRankNum: 101, fanRankTitle: '资深书友' }).fanTitle, null);
+});
+
+test('贴纸与活动称号同名时只保留贴纸，不重复显示', () => {
+  const badges = novelCommentBadges({
+    isAuthor: false,
+    titles: ['夜间旅人'],
+    titleBadges: [{ text: '夜间旅人' }],
+    sticker: { name: '夜间旅人', smallUrl: 'https://example.com/night.png' },
+    fanRankNum: 8,
+    fanRankTitle: '夜间旅人',
+  });
+  assert.equal(badges.sticker?.name, '夜间旅人');
+  assert.deepEqual(badges.titles, []);
+  assert.equal(badges.fanTitle, null);
+});
+
+test('活动徽章底色与文字对比度不足时自动换字色', () => {
+  // 橙色底 + 深蓝字：对比度不够，按底色选深色或白色
+  assert.equal(badgeTextColor({ text: '灵感探索者', bgColor: '#F5A623', color: '#3B82F6' }), '#1f1f1f');
+  // 深色底 + 深色字：换白字
+  assert.equal(badgeTextColor({ text: '夜行者', bgColor: '#222222', color: '#333333' }), '#ffffff');
+  // 对比度足够时尊重上游配色
+  assert.equal(badgeTextColor({ text: '好戏开场', bgColor: '#FFE4D8', color: '#8A3B12' }), '#8A3B12');
+  // 没有底色时沿用上游字色
+  assert.equal(badgeTextColor({ text: '纯文字', color: '#8A3B12' }), '#8A3B12');
 });

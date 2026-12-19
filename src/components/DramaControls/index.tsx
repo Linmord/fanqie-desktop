@@ -14,24 +14,21 @@ import {
 } from '@ant-design/icons';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import AudioVolumeControl from '@/components/AudioVolumeControl';
+import InlineLoading from '@/components/InlineLoading';
 import * as api from '@/services/api';
-import { patchAppState, readAppState } from '@/services/appState';
+import {
+  DRAMA_RATES, DRAMA_RATIOS, DRAMA_RATIO_LABEL, patchDramaPlayerPrefs, readDramaPlayerPrefs,
+} from '@/services/playbackPrefs';
 import { useAccount } from '@/stores/account';
 import { usePlayerVolume } from '@/stores/playerVolume';
-import type { DramaPlay } from '@/types';
+import type { DramaPlay, DramaResolution } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
-const RATIOS = ['contain', 'cover', 'fill'] as const;
-const RATIO_LABEL: Record<(typeof RATIOS)[number], string> = {
-  contain: '完整显示',
-  cover: '裁切铺满',
-  fill: '拉伸铺满',
-};
-const RESOLUTIONS = ['自动', '1080p', '720p', '480p'] as const;
+const RATES = DRAMA_RATES;
+const RATIOS = DRAMA_RATIOS;
+const RATIO_LABEL = DRAMA_RATIO_LABEL;
 const DANMAKU_TRAVEL_MS = 8000;
 const DANMAKU_LANES = 6;
-const PLAYER_PREFS_KEY = 'fanqie.drama.player-prefs.v1';
 const COMMENT_MAX_LENGTH = 50;
 
 const COMMENT_CSS = `
@@ -77,13 +74,6 @@ function getPlayerPopupContainer() {
   return (document.fullscreenElement as HTMLElement | null) || document.body;
 }
 
-type PlayerPrefs = {
-  rate: number;
-  volume: number;
-  ratio: (typeof RATIOS)[number];
-  danmakuOn: boolean;
-};
-
 type DanmakuItem = {
   id: string;
   time: number;
@@ -100,52 +90,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-function readPlayerPrefs(): PlayerPrefs {
-  const saved = asRecord(readAppState().playerPrefs);
-  if (saved) return normalizePlayerPrefs(saved);
-  try {
-    const raw = asRecord(JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || 'null'));
-    const rate = typeof raw?.rate === 'number' && RATES.includes(raw.rate) ? raw.rate : 1;
-    const volume = typeof raw?.volume === 'number' && Number.isFinite(raw.volume)
-      ? Math.min(1, Math.max(0, raw.volume))
-      : 1;
-    return {
-      rate,
-      volume,
-      ratio: RATIOS.includes(raw?.ratio as (typeof RATIOS)[number])
-        ? (raw?.ratio as (typeof RATIOS)[number])
-        : 'contain',
-      danmakuOn: raw?.danmakuOn !== false,
-    };
-  } catch {
-    return { rate: 1, volume: 1, ratio: 'contain', danmakuOn: true };
-  }
-}
-
-function normalizePlayerPrefs(raw: Record<string, unknown>): PlayerPrefs {
-  const rate = typeof raw.rate === 'number' && RATES.includes(raw.rate) ? raw.rate : 1;
-  const volume = typeof raw.volume === 'number' && Number.isFinite(raw.volume)
-    ? Math.min(1, Math.max(0, raw.volume))
-    : 1;
-  return {
-    rate,
-    volume,
-    ratio: RATIOS.includes(raw.ratio as (typeof RATIOS)[number])
-      ? (raw.ratio as (typeof RATIOS)[number])
-      : 'contain',
-    danmakuOn: raw.danmakuOn !== false,
-  };
-}
-
-function writePlayerPrefs(prefs: PlayerPrefs) {
-  void patchAppState({ playerPrefs: prefs });
-  try {
-    localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    /* 偏好存不下不影响本次播放 */
-  }
 }
 
 function firstText(...values: unknown[]) {
@@ -464,6 +408,15 @@ interface Props {
   data: DramaPlay;
   portrait: boolean;
   fullscreen: boolean;
+  resolutions: DramaResolution[];
+  /** 用户选中的标签；空字符串表示自动（最高档） */
+  quality: string;
+  /** 自动档实际落到的清晰度 */
+  effectiveQuality: string;
+  onQualityChange: (quality: string) => void;
+  qualityLoading?: boolean;
+  qualityError?: string;
+  onRefreshResolutions?: () => void;
   onFullscreenChange: (on: boolean) => void;
   onTogglePortrait: () => void;
   onSwitch: (videoId: string) => void;
@@ -475,11 +428,18 @@ export default function DramaControls({
   data,
   portrait,
   fullscreen,
+  resolutions,
+  quality,
+  effectiveQuality,
+  onQualityChange,
+  qualityLoading = false,
+  qualityError = '',
+  onRefreshResolutions,
   onFullscreenChange,
   onTogglePortrait,
   onSwitch,
 }: Props) {
-  const [initialPrefs] = useState(readPlayerPrefs);
+  const [initialPrefs] = useState(readDramaPlayerPrefs);
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
   const [total, setTotal] = useState(0);
@@ -501,7 +461,7 @@ export default function DramaControls({
   const [emojis, setEmojis] = useState<Record<string, string>>({});
   const [controlsVisible, setControlsVisible] = useState(true);
   const [shortcutHint, setShortcutHint] = useState('');
-  const { user } = useAccount();
+  const { user, currentAccountId } = useAccount();
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [commentSending, setCommentSending] = useState(false);
@@ -544,8 +504,14 @@ export default function DramaControls({
   }, [data.videoId, muted, rate, ratio, videoRef, volume]);
 
   useEffect(() => {
-    writePlayerPrefs({ rate, volume: muted ? 0 : volume, ratio, danmakuOn });
-  }, [danmakuOn, muted, rate, ratio, volume]);
+    const prefs = readDramaPlayerPrefs();
+    setRate(prefs.rate);
+    setRatio(prefs.ratio);
+    setDanmakuOn(prefs.danmakuOn);
+    setRateOpen(false);
+    setRatioOpen(false);
+    setVolumeOpen(false);
+  }, [currentAccountId]);
 
   useEffect(() => {
     let alive = true;
@@ -703,6 +669,7 @@ export default function DramaControls({
 
   const applyRatio = (next: (typeof RATIOS)[number]) => {
     setRatio(next);
+    patchDramaPlayerPrefs({ ratio: next });
     if (videoRef.current) videoRef.current.style.objectFit = next;
     setRatioOpen(false);
   };
@@ -864,6 +831,7 @@ export default function DramaControls({
                     className={value === rate ? 'active' : ''}
                     onClick={() => {
                       setRate(value);
+                      patchDramaPlayerPrefs({ rate: value });
                       if (videoRef.current) videoRef.current.playbackRate = value;
                       setRateOpen(false);
                     }}
@@ -919,23 +887,69 @@ export default function DramaControls({
             onOpenChange={setResOpen}
             content={(
               <div className="drama-res-pop">
-                {RESOLUTIONS.map((resolution) => (
+                <button
+                  type="button"
+                  className={quality ? '' : 'active'}
+                  onClick={() => {
+                    onQualityChange('');
+                    setResOpen(false);
+                  }}
+                >
+                  <span>自动</span>
+                  <em>
+                    {resolutions.length
+                      ? `最高 ${effectiveQuality}`
+                      : qualityLoading
+                        ? '正在获取…'
+                        : '当前片源'}
+                  </em>
+                </button>
+                {resolutions.map((item) => (
                   <button
-                    key={resolution}
+                    key={item.label}
                     type="button"
-                    className={resolution === '自动' ? 'active' : ''}
-                    disabled={resolution !== '自动'}
+                    className={
+                      quality && item.label.toLowerCase() === effectiveQuality.toLowerCase()
+                        ? 'active'
+                        : ''
+                    }
+                    onClick={() => {
+                      onQualityChange(item.label);
+                      setResOpen(false);
+                    }}
                   >
-                    <span>{resolution}</span>
-                    {resolution !== '自动' && <em>暂未提供</em>}
+                    <span>{item.label}</span>
+                    <em>{item.width && item.height ? `${item.width}×${item.height}` : '当前片源'}</em>
                   </button>
                 ))}
-                <p>网关暂未提供，自动为当前片源</p>
+                {!resolutions.length && (
+                  <div className="drama-res-empty">
+                    {qualityLoading ? (
+                      <InlineLoading inline text="正在获取可选清晰度…" />
+                    ) : (
+                      <>
+                        <p>{qualityError || '当前片源仅提供单一画质，可直接播放'}</p>
+                        {qualityError && onRefreshResolutions && (
+                          <button
+                            type="button"
+                            className="drama-res-retry"
+                            onClick={onRefreshResolutions}
+                          >
+                            重新获取
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           >
-            <button className="drama-ctrl drama-ctrl-text" title="分辨率：自动（当前片源）">
-              自动
+            <button
+              className="drama-ctrl drama-ctrl-text"
+              title={`分辨率：${quality ? effectiveQuality : `自动（${effectiveQuality}）`}`}
+            >
+              {quality ? effectiveQuality || quality : '自动'}
             </button>
           </Popover>
           <button
@@ -943,7 +957,11 @@ export default function DramaControls({
             title={danmakuOn ? '关闭弹幕' : '打开弹幕'}
             aria-label={danmakuOn ? '关闭弹幕' : '打开弹幕'}
             aria-pressed={danmakuOn}
-            onClick={() => setDanmakuOn((value) => !value)}
+            onClick={() => setDanmakuOn((value) => {
+              const next = !value;
+              patchDramaPlayerPrefs({ danmakuOn: next });
+              return next;
+            })}
           >
             <CommentOutlined />
           </button>

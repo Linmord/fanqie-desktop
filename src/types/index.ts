@@ -11,6 +11,10 @@ export interface Book {
   latestChapter: string;
   /** APP 榜单里带的人在读数，网页接口没有这个字段 */
   readCount?: number;
+  /** APP 榜单里带的热度文案（如「2529.4万热度」），听书榜用 */
+  rankScore?: string;
+  /** APP 榜单里带的阅读/收听人气文案（如「6027人在听」） */
+  readCntText?: string;
   /** APP 榜单里带的书架收藏数 */
   shelfCount?: number;
   /** 是不是漫画书（后端按 comic_book_type / img_number / 每章字数判的） */
@@ -23,6 +27,8 @@ export interface Book {
   audio?: boolean;
   /** 正文版合并进来的有声版 id；音色列表与主播章节映射要用它 */
   audioBookId?: string;
+  /** 有声版对应的原小说 id（榜单里带的 related_novel_bookid），点开听书时直接进正文用 */
+  novelId?: string;
   /** 上游书目类型；有声书为 "1" */
   bookType?: string;
   /** 这个是短剧不是书（首页「短剧」tab 里的卡片，点开走 /drama/:seriesId） */
@@ -117,6 +123,24 @@ export interface DramaPlay {
   relatedNovelBookId?: string;
   /** 详情里带回的书目摘要，同样只在有原著时下发 */
   book?: Book;
+  /** 片源提供的全部清晰度；旧网关没有这个字段 */
+  resolutions?: DramaResolution[];
+  /** 「自动」默认选的档位 */
+  defaultResolution?: string;
+  /** 真人剧 / 漫剧等 */
+  dramaType?: string;
+}
+
+export interface DramaResolution {
+  label: string;
+  width: number;
+  height: number;
+  bitrate: number;
+  codec: string;
+  /** 是否为后端默认档 */
+  default: boolean;
+  /** 网关播放地址（带 q=清晰度） */
+  url: string;
 }
 
 /** 剧↔原著映射的一条：某一集的哪一段时间落在原著第几章第几段 */
@@ -135,6 +159,8 @@ export interface DramaTimePointMap {
   hasTtvInfo: boolean;
   /** 主要改编剧的 series_id */
   matchVideoId: string;
+  /** NovelToVideoMap 里真正绑定章节的 series_id，按首次出现顺序去重 */
+  seriesIds: string[];
   /** {series_id: cover} */
   videoCover: Record<string, string>;
   /** {video_id: [{item_id, start_para, start_time, end_time}]} */
@@ -291,6 +317,7 @@ export interface QrcodeStatus {
   status: 'new' | 'scanned' | 'expired' | 'success' | 'error';
   user?: FanqieUser | null;
   message?: string;
+  deviceWarning?: string;
 }
 
 /** 漫画的一格图 */
@@ -365,12 +392,12 @@ export interface NarrationParagraph {
   text: string;
 }
 
-/** 口播稿字幕：段落、段内字符偏移和起止毫秒 */
+/** 口播稿字幕窗口：段落与起止毫秒；字符偏移已停用 */
 export interface NarrationCue {
   para: number;
-  startOffset: number;
+  startOffset?: number;
   endPara: number;
-  endOffset: number;
+  endOffset?: number;
   start: number;
   end: number;
 }
@@ -428,8 +455,8 @@ export interface ParaComment {
   /** 当前登录账号是否赞过 */
   liked: boolean;
   text: string;
-  /** 评论配图：thumb 是缩略图，url 是原图 */
-  images: { thumb: string; url: string; width: number; height: number }[];
+  /** 评论配图：thumb 是缩略图，url 是原图；sticker 为 App 表情包/贴纸（展示尺寸更小） */
+  images: { thumb: string; url: string; width: number; height: number; sticker?: boolean }[];
   time: number;
   userName: string;
   avatar: string;
@@ -446,6 +473,26 @@ export interface ParaComment {
   isWriter?: boolean;
   vipLevel?: 'vip' | 'svip';
   titles: string[];
+  /** 上游 user_title_info 铺平后的称号（活动徽章，可多个） */
+  titleBadges?: CommentTitleBadge[];
+  /** 佩戴中的 SVIP 贴纸 */
+  sticker?: CommentSticker | null;
+  /** 粉丝榜名次（1-100 才显示） */
+  fanRankNum?: number;
+  /** 作者自定义的粉丝榜称号 */
+  fanRankTitle?: string;
+  /** 楼主（评论主人） */
+  isOwner?: boolean;
+  /** 蓝 V 认证 */
+  blueVip?: boolean;
+  /** 官方认证 */
+  officialCert?: boolean;
+  /** CP 标识 */
+  cp?: boolean;
+  /** 作者回复过这条评论 */
+  authorReplied?: boolean;
+  /** 置顶评论 */
+  pinned?: boolean;
   diggCount: number;
   replyCount: number;
   authorLiked: boolean;
@@ -456,6 +503,27 @@ export interface ParaComment {
   scoreSuffix?: string;
   /** 上游是否允许当前用户删除这条评论 */
   canDelete?: boolean;
+}
+
+export interface CommentTitleBadge {
+  text: string;
+  enTitle?: string;
+  icon?: string;
+  iconWidth?: number;
+  iconHeight?: number;
+  bgColor?: string;
+  color?: string;
+  isAuthor?: boolean;
+  isVip?: boolean;
+  vipLevel?: 'vip' | 'svip';
+}
+
+export interface CommentSticker {
+  name: string;
+  bgColor?: string;
+  url?: string;
+  smallUrl?: string;
+  id?: number;
 }
 
 export interface CommentPage {
@@ -545,4 +613,80 @@ export interface CacheResource {
   dir: string;
   offline?: boolean;
   deletable?: boolean;
+}
+
+export interface DeviceInfo {
+  device_id: string;
+  install_id: string;
+  device_type: string;
+  device_brand: string;
+  cdid: string;
+  openudid: string;
+  os_version?: string;
+  os_api?: number;
+  build_id?: string;
+  resolution?: string;
+  dpi?: string;
+  language?: string;
+  cpu_abi?: string;
+  /** 被判定失效后暂停使用的时间（Unix 秒）；空/0 表示正常 */
+  paused_at?: number;
+  paused_reason?: string;
+  v5_used?: number;
+  v5_total?: number;
+  v5_paused_until?: number;
+  v5_paused_reason?: string;
+  v5_disabled_at?: number;
+  v5_last_success_at?: number;
+  v5_last_empty_at?: number;
+  v5_empty_streak?: number;
+  registered_at?: number;
+  manual_identity?: boolean;
+  replaced_at?: number;
+  previous_device_id?: string;
+  replace_reason?: string;
+}
+
+export interface DeviceProfile {
+  id: string;
+  name: string;
+  brand: string;
+  model: string;
+  osVersion: string;
+  osApi: number;
+  buildId: string;
+  resolution: string;
+  dpi: string;
+  language: string;
+  cpuAbi: string;
+}
+
+export interface DeviceProfileInput {
+  brand: string;
+  model: string;
+  osVersion: string;
+  osApi: number;
+  buildId: string;
+  resolution: string;
+  dpi: string;
+  language: string;
+  cpuAbi: string;
+}
+
+export interface DeviceRegistration {
+  device: DeviceInfo;
+  profiles: DeviceProfile[];
+  appVersion?: string;
+  appVersionCode?: number;
+}
+
+export interface AccountInfo {
+  id: string;
+  name: string;
+  avatar: string;
+  isVip: boolean;
+  deviceId: string;
+  deviceIds?: string[];
+  current: boolean;
+  deviceWarning?: string;
 }

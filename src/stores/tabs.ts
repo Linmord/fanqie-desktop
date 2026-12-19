@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { hydrateAppState, patchAppState, readAppState } from '@/services/appState';
+import { currentAccountScope } from '@/services/accountScope';
+import { useAccount } from '@/stores/account';
 
 export type SidebarTabKind = 'novel' | 'comic' | 'drama' | 'audio';
 
@@ -26,13 +28,18 @@ interface OpenSidebarTab {
 interface SidebarTabsState {
   tabs: SidebarTab[];
   limit: SidebarTabLimit;
+  scope: string;
+  byAccount: Record<string, SidebarTab[]>;
+  legacyTabs: SidebarTab[] | null;
   openTab: (tab: OpenSidebarTab) => void;
   closeTab: (bookId: string, kind: SidebarTabKind) => void;
   setLimit: (limit: SidebarTabLimit) => void;
+  switchScope: (scope: string) => void;
 }
 
 const LIMIT_KEY = 'fanqie.sidebar.tabs.limit';
-const STATE_KEY = 'sidebarTabs';
+const STATE_KEY = 'sidebarTabsByAccount';
+const LEGACY_STATE_KEY = 'sidebarTabs';
 const DEFAULT_LIMIT: SidebarTabLimit = 4;
 const TAB_KINDS: SidebarTabKind[] = ['novel', 'comic', 'drama', 'audio'];
 const MAX_BOOK_ID_LENGTH = 200;
@@ -90,6 +97,16 @@ function normalizeTabs(value: unknown): SidebarTab[] {
   return tabs;
 }
 
+function normalizeTabsByAccount(value: unknown): Record<string, SidebarTab[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, SidebarTab[]> = {};
+  for (const [scope, tabs] of Object.entries(value as Record<string, unknown>)) {
+    if (!scope || !Array.isArray(tabs)) continue;
+    out[scope] = normalizeTabs(tabs);
+  }
+  return out;
+}
+
 function trimTabs(tabs: SidebarTab[], limit: number): SidebarTab[] {
   if (limit <= 0) return [];
   const latest = new Map<string, SidebarTab>();
@@ -138,10 +155,15 @@ let tabsRevision = 0;
 export const useSidebarTabs = create<SidebarTabsState>((set, get) => ({
   tabs: [],
   limit: DEFAULT_LIMIT,
+  scope: currentAccountScope(),
+  byAccount: {},
+  legacyTabs: null,
 
   openTab: (input) => {
     const state = get();
-    const lastOpenedAt = state.tabs.reduce(
+    const scope = currentAccountScope();
+    const currentTabs = state.byAccount[scope] || state.tabs;
+    const lastOpenedAt = currentTabs.reduce(
       (latest, tab) => Math.max(latest, tab.openedAt),
       0,
     );
@@ -151,48 +173,90 @@ export const useSidebarTabs = create<SidebarTabsState>((set, get) => ({
     });
     if (!tab) return;
     const next = [
-      ...state.tabs.filter((item) => tabKey(item) !== tabKey(tab)),
+      ...currentTabs.filter((item) => tabKey(item) !== tabKey(tab)),
       tab,
     ];
     const tabs = trimTabs(next, state.limit);
-    set({ tabs });
+    const byAccount = { ...state.byAccount, [scope]: tabs };
+    set({ scope, tabs, byAccount });
     tabsRevision += 1;
-    void patchAppState({ [STATE_KEY]: tabs });
+    void patchAppState({ [STATE_KEY]: byAccount });
   },
 
   closeTab: (bookId, kind) => {
-    const current = get().tabs;
+    const state = get();
+    const scope = currentAccountScope();
+    const current = state.byAccount[scope] || state.tabs;
     const tabs = current.filter((tab) => !(tab.bookId === bookId && tab.kind === kind));
     if (tabs.length === current.length) return;
-    set({ tabs });
+    const byAccount = { ...state.byAccount, [scope]: tabs };
+    set({ scope, tabs, byAccount });
     tabsRevision += 1;
-    void patchAppState({ [STATE_KEY]: tabs });
+    void patchAppState({ [STATE_KEY]: byAccount });
   },
 
   setLimit: (value) => {
+    const state = get();
     const limit = normalizeLimit(value);
-    const tabs = trimTabs(get().tabs, limit);
+    const scope = currentAccountScope();
+    const tabs = trimTabs(state.byAccount[scope] || state.tabs, limit);
+    const byAccount = { ...state.byAccount, [scope]: tabs };
     writeLimit(limit);
-    set({
-      limit,
-      tabs,
-    });
+    set({ limit, scope, tabs, byAccount });
     tabsRevision += 1;
-    void patchAppState({ sidebarTabLimit: limit, [STATE_KEY]: tabs });
+    void patchAppState({ sidebarTabLimit: limit, [STATE_KEY]: byAccount });
+  },
+
+  switchScope: (next) => {
+    const state = get();
+    const scope = String(next || '').trim() || 'guest';
+    let { byAccount, legacyTabs } = state;
+    let changed = false;
+    if (!(scope in byAccount)) {
+      let seeded: SidebarTab[] = [];
+      if (legacyTabs) {
+        seeded = trimTabs(legacyTabs, state.limit);
+        legacyTabs = null;
+      }
+      byAccount = { ...byAccount, [scope]: seeded };
+      changed = true;
+    }
+    const rawTabs = byAccount[scope] || [];
+    const tabs = trimTabs(rawTabs, state.limit);
+    if (tabs.length !== rawTabs.length) {
+      byAccount = { ...byAccount, [scope]: tabs };
+      changed = true;
+    }
+    if (changed) void patchAppState({ [STATE_KEY]: byAccount });
+    set({ scope, tabs, byAccount, legacyTabs });
   },
 }));
+
+useAccount.subscribe((state, prev) => {
+  if (state.currentAccountId === prev.currentAccountId) return;
+  useSidebarTabs.getState().switchScope(state.currentAccountId || 'guest');
+});
 
 export async function hydrateSidebarTabs() {
   const revision = tabsRevision;
   await hydrateAppState();
   const appState = readAppState();
   const limit = normalizeLimit(appState.sidebarTabLimit ?? readLimit());
-  const hasSavedTabs = Array.isArray(appState[STATE_KEY]);
-  const savedTabs = normalizeTabs(appState[STATE_KEY]);
-  useSidebarTabs.setState((state) => ({
-    limit,
-    tabs: hasSavedTabs && revision === tabsRevision
-      ? trimTabs(savedTabs, limit)
-      : trimTabs(state.tabs, limit),
-  }));
+  const byAccount = normalizeTabsByAccount(appState[STATE_KEY]);
+  const legacyRaw = appState[LEGACY_STATE_KEY];
+  const legacyTabs = Object.keys(byAccount).length === 0 && Array.isArray(legacyRaw)
+    ? normalizeTabs(legacyRaw)
+    : null;
+  const scope = currentAccountScope();
+  const tabs = trimTabs(byAccount[scope] || [], limit);
+  useSidebarTabs.setState((state) => {
+    if (revision !== tabsRevision) {
+      return {
+        limit,
+        byAccount: { ...byAccount, [state.scope]: state.tabs },
+        legacyTabs,
+      };
+    }
+    return { limit, scope, byAccount, legacyTabs, tabs };
+  });
 }

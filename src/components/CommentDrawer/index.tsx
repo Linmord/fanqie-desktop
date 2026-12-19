@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Button, ConfigProvider, Drawer, Image, Input, Popconfirm, Segmented, Spin } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { DeleteOutlined, LikeFilled, LikeOutlined, StarFilled, StarOutlined, UserOutlined } from '@ant-design/icons';
-import type { ParaComment } from '@/types';
+import type { CommentTitleBadge, ParaComment } from '@/types';
 import * as api from '@/services/api';
 import { parseDramaCommentPage, parseDramaReplyPage, parseSentComment } from '@/services/dramaParse';
 import { useAccount } from '@/stores/account';
@@ -12,7 +12,7 @@ import { humanizeError, toastError, toastOk } from '@/utils/toast';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import { readDramaWatchSeconds } from '@/services/dramaLocal';
-import { novelCommentBadges } from './commentBadges';
+import { badgeTextColor, novelCommentBadges } from './commentBadges';
 
 /** 短剧一次拉满 100 条，到底给「加载更多」按钮，不做无限滚动 */
 const DRAMA_PAGE_SIZE = 100;
@@ -108,6 +108,13 @@ function CommentText({ text }: { text: string }) {
 }
 
 const IMAGE_BOX = 200;
+const STICKER_BOX = 120;
+
+/** 评论头像/配图常是 .heic（Chromium 不解码），交给网关 /heic-img 转成 JPEG */
+function heicSrc(url: string): string {
+  if (!url) return '';
+  return /\.heic(\?|$)/i.test(url) ? `/heic-img?url=${encodeURIComponent(url)}` : url;
+}
 
 /** 评论配图：按原比例缩到 200px 以内，点击看原图 */
 function CommentImages({ images }: { images: ParaComment['images'] }) {
@@ -116,15 +123,16 @@ function CommentImages({ images }: { images: ParaComment['images'] }) {
     <div className="cmt-images">
       <Image.PreviewGroup>
         {images.map((im) => {
-          const scale = im.width && im.height ? Math.min(1, IMAGE_BOX / im.width, IMAGE_BOX / im.height) : 0;
+          const box = im.sticker ? STICKER_BOX : IMAGE_BOX;
+          const scale = im.width && im.height ? Math.min(1, box / im.width, box / im.height) : 0;
           return (
             <Image
               key={im.url}
-              className="cmt-image"
-              src={im.thumb}
-              preview={{ src: im.url }}
-              width={scale ? Math.round(im.width * scale) : undefined}
-              height={scale ? Math.round(im.height * scale) : undefined}
+              className={`cmt-image${im.sticker ? ' sticker' : ''}`}
+              src={heicSrc(im.thumb)}
+              preview={{ src: heicSrc(im.url) }}
+              width={scale ? Math.round(im.width * scale) : (im.sticker ? STICKER_BOX : undefined)}
+              height={scale ? Math.round(im.height * scale) : (im.sticker ? STICKER_BOX : undefined)}
               referrerPolicy="no-referrer"
               alt=""
             />
@@ -165,6 +173,35 @@ function ScoreLine({ score, suffix }: { score: number; suffix?: string }) {
       ))}
       {suffix ? <em className="cmt-score-suffix">{suffix}</em> : null}
     </span>
+  );
+}
+
+/** 活动称号：带底色的是文字胶囊，否则优先用上游给的图标 */
+function TitleBadge({ badge }: { badge: CommentTitleBadge }) {
+  if (badge.bgColor || !badge.icon) {
+    return (
+      <span
+        className="cmt-tag custom"
+        style={badge.bgColor
+          ? { background: badge.bgColor, color: badgeTextColor(badge), borderColor: badge.bgColor }
+          : badge.color
+          ? { color: badge.color }
+          : undefined}
+      >
+        {badge.text}
+      </span>
+    );
+  }
+  return (
+    <img
+      className="cmt-tag-icon"
+      src={badge.icon}
+      width={badge.iconWidth || 26}
+      height={badge.iconHeight || 16}
+      alt={badge.text}
+      title={badge.text}
+      referrerPolicy="no-referrer"
+    />
   );
 }
 
@@ -212,7 +249,7 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const isWriter = c.isWriter ?? c.isAuthor;
-  const novelBadges = kind === 'drama' ? null : novelCommentBadges(c, { bookId, bookAuthor });
+  const novelBadges = novelCommentBadges(c, { bookId, bookAuthor });
   const currentUserId = useAccount((s) => s.user?.id);
   const canDelete = !!onDelete && !!currentUserId && !!c.userId
     && c.userId === currentUserId && c.serviceId >= 2 && c.serviceId <= 4
@@ -231,26 +268,43 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
   return (
     <div className="cmt-item">
       {c.avatar && !avatarFailed ? (
-        <img className="cmt-avatar" src={c.avatar} referrerPolicy="no-referrer" alt="" onError={() => setAvatarFailed(true)} />
+          <img className="cmt-avatar" src={heicSrc(c.avatar)} referrerPolicy="no-referrer" alt="" onError={() => setAvatarFailed(true)} />
       ) : (
         <span className="cmt-avatar cmt-avatar-empty"><UserOutlined /></span>
       )}
       <div className="cmt-main">
         <div className="cmt-user">
+          {c.pinned && <span className="cmt-tag pinned">置顶</span>}
           <span className="cmt-name">{c.userName}</span>
           {kind === 'drama'
             ? isWriter && <span className="cmt-tag author">作家</span>
-            : novelBadges?.author && <span className="cmt-tag author">作者</span>}
+            : novelBadges.author && <span className="cmt-tag author">作者</span>}
           {kind === 'drama' ? (
             c.vipLevel === 'svip'
               ? <span className="vip-badge svip">SVIP</span>
               : (c.vipLevel === 'vip' || (!c.vipLevel && c.isVip)) && <span className="vip-badge">VIP</span>
-          ) : novelBadges?.vip === 'svip'
+          ) : novelBadges.vip === 'svip'
             ? <span className="vip-badge svip">SVIP</span>
-            : novelBadges?.vip === 'vip' && <span className="vip-badge">VIP</span>}
-          {kind === 'drama'
-            ? c.titles.slice(0, 1).map((t) => <span key={t} className="cmt-tag">{t}</span>)
-            : novelBadges?.title && <span className="cmt-tag">{novelBadges.title}</span>}
+            : novelBadges.vip === 'vip' && <span className="vip-badge">VIP</span>}
+          {novelBadges.titles.map((badge, i) => (
+            <TitleBadge key={`${badge.text}-${i}`} badge={badge} />
+          ))}
+          {novelBadges.sticker && (novelBadges.sticker.smallUrl || novelBadges.sticker.url) ? (
+            <img
+              className="cmt-sticker"
+              src={novelBadges.sticker.smallUrl || novelBadges.sticker.url}
+              alt={novelBadges.sticker.name}
+              title={novelBadges.sticker.name}
+              referrerPolicy="no-referrer"
+              style={novelBadges.sticker.bgColor ? { background: novelBadges.sticker.bgColor } : undefined}
+            />
+          ) : novelBadges.sticker && (
+            <span className="cmt-tag" style={{ background: novelBadges.sticker.bgColor }}>{novelBadges.sticker.name}</span>
+          )}
+          {novelBadges.fanTitle && (
+            <span className="cmt-tag fan" title={`粉丝榜第 ${c.fanRankNum} 名`}>{novelBadges.fanTitle}</span>
+          )}
+          {novelBadges.owner && !c.isReply && <span className="cmt-tag owner">楼主</span>}
         </div>
         {c.score ? <ScoreLine score={c.score} suffix={c.scoreSuffix} /> : null}
         <div className="cmt-text">
@@ -260,6 +314,7 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
         <CommentImages images={c.images} />
         <div className="cmt-meta">
           <span>{formatTime(c.time)}</span>
+          {c.authorReplied && <span className="cmt-author-liked">作者回复</span>}
           {c.authorLiked && <span className="cmt-author-liked">作者赞过</span>}
           {canReply && <button className="cmt-action" onClick={() => onReply(root, c)}>回复</button>}
           {canDelete && (
@@ -628,23 +683,72 @@ export default function CommentDrawer({
     const my = reset ? ++gen.current : gen.current;
     setLoading(true);
     setError('');
+    const beforeCount = reset ? 0 : comments.length;
+    const expected = reset ? (isDrama ? 0 : (para?.count || 0)) : total;
     try {
-      if (isDrama) {
-        const res = await api.dramaCommentFeed(targetId, kind, DRAMA_PAGE_SIZE, reset ? '' : cursor);
+      for (let attempt = 0; attempt < 5; attempt++) {
         if (my !== gen.current) return;
-        const page = parseDramaCommentPage(res, DRAMA_PAGE_SIZE);
-        setComments((prev) => (reset ? page.comments : [...prev, ...page.comments]));
-        setCursor(page.cursor);
-        setHasMore(page.hasMore);
-        setTotal(page.total || page.comments.length);
-        if (kind === 'series') setWatchThreshold(page.watchThreshold);
-      } else {
-        const page = await api.commentList(itemId, bookId, para!.index, reset ? '' : cursor, sort);
+        let page: {
+          comments: ParaComment[];
+          cursor: string;
+          hasMore: boolean;
+          total: number;
+          watchThreshold?: number;
+          transientEmpty?: boolean;
+        };
+        try {
+          if (isDrama) {
+            const res = await api.dramaCommentFeed(targetId, kind, DRAMA_PAGE_SIZE, reset ? '' : cursor);
+            const parsed = parseDramaCommentPage(res, DRAMA_PAGE_SIZE);
+            page = {
+              comments: parsed.comments,
+              cursor: parsed.cursor,
+              hasMore: parsed.hasMore,
+              total: parsed.total,
+              watchThreshold: parsed.watchThreshold,
+              transientEmpty: parsed.transientEmpty,
+            };
+          } else {
+            const parsed = await api.commentList(itemId, bookId, para!.index, reset ? '' : cursor, sort);
+            page = {
+              comments: parsed.comments,
+              cursor: parsed.cursor,
+              hasMore: parsed.hasMore,
+              total: parsed.total,
+            };
+          }
+        } catch (err) {
+          if (my !== gen.current) return;
+          if (attempt < 4) {
+            await new Promise((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
+            continue;
+          }
+          throw err;
+        }
         if (my !== gen.current) return;
-        setComments((prev) => (reset ? page.comments : [...prev, ...page.comments]));
+        const unexpectedEmpty = page.comments.length === 0 && (
+          isDrama
+            ? page.transientEmpty === true || (expected > beforeCount)
+            : expected > beforeCount || page.hasMore || !!page.cursor
+        );
+        if (unexpectedEmpty && attempt < 4) {
+          await new Promise((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
+          continue;
+        }
+        if (unexpectedEmpty) throw new Error('评论接口暂时返回空数据，请重试');
+        const append = (prev: ParaComment[]) => {
+          if (reset) return page.comments;
+          const seen = new Set(prev.map((item) => item.id));
+          return [...prev, ...page.comments.filter((item) => !seen.has(item.id))];
+        };
+        setComments(append);
         setCursor(page.cursor);
         setHasMore(page.hasMore && page.comments.length > 0);
-        setTotal(page.total || page.comments.length);
+        setTotal(page.total || (reset ? page.comments.length : beforeCount + page.comments.length));
+        if (isDrama && kind === 'series' && page.watchThreshold != null) {
+          setWatchThreshold(page.watchThreshold);
+        }
+        return;
       }
     } catch (err) {
       if (my === gen.current) setError(humanizeError(err, '评论加载失败'));
