@@ -54,44 +54,35 @@
 </p>
 <p align="center"><sub><strong>发现</strong> · 实时榜单、多榜单切换、侧栏打开的标签与最近在看</sub></p>
 
-<table align="center">
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/drama.png" alt="短剧播放页：选集、清晰度、弹幕与本地播放" width="100%" />
-      <br />
-      <sub><strong>短剧</strong> · 在线播放、清晰度切换、选集与弹幕</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/audio-book.png" alt="听书：正文高亮与播放控制" width="100%" />
-      <br />
-      <sub><strong>听书</strong> · 正文跟随、倍速与播放控制</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/audio-man.png" alt="真人主播：口播稿与字幕" width="100%" />
-      <br />
-      <sub><strong>真人主播</strong> · 分集、口播稿与字幕同步</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/comic.jpg" alt="漫画阅读：双页视野与自动阅读" width="100%" />
-      <br />
-      <sub><strong>漫画</strong> · 滚读/翻页、双页视野与自动阅读</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/reader.jpg" alt="小说阅读器：主题、排版与书签" width="100%" />
-      <br />
-      <sub><strong>阅读器</strong> · 多种主题、排版缩放与书签</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="./docs/screenshots/bookshelf.jpg" alt="书架：分组、分类与阅读进度" width="100%" />
-      <br />
-      <sub><strong>书架</strong> · 云同步、分组、分类与批量管理</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./docs/screenshots/drama.png" alt="短剧播放页：选集、清晰度、弹幕与本地播放" width="100%" />
+</p>
+<p align="center"><sub><strong>短剧</strong> · 在线播放、清晰度切换、选集与弹幕</sub></p>
+
+<p align="center">
+  <img src="./docs/screenshots/audio-book.png" alt="听书：正文高亮与播放控制" width="100%" />
+</p>
+<p align="center"><sub><strong>听书</strong> · 正文跟随、倍速与播放控制</sub></p>
+
+<p align="center">
+  <img src="./docs/screenshots/audio-man.png" alt="真人主播：口播稿与字幕" width="100%" />
+</p>
+<p align="center"><sub><strong>真人主播</strong> · 分集、口播稿与字幕同步</sub></p>
+
+<p align="center">
+  <img src="./docs/screenshots/comic.jpg" alt="漫画阅读：双页视野与自动阅读" width="100%" />
+</p>
+<p align="center"><sub><strong>漫画</strong> · 滚读/翻页、双页视野与自动阅读</sub></p>
+
+<p align="center">
+  <img src="./docs/screenshots/reader.jpg" alt="小说阅读器：主题、排版与书签" width="100%" />
+</p>
+<p align="center"><sub><strong>阅读器</strong> · 多种主题、排版缩放与书签</sub></p>
+
+<p align="center">
+  <img src="./docs/screenshots/bookshelf.jpg" alt="书架：分组、分类与阅读进度" width="100%" />
+</p>
+<p align="center"><sub><strong>书架</strong> · 云同步、分组、分类与批量管理</sub></p>
 
 ## 功能全景
 
