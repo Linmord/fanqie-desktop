@@ -6,7 +6,7 @@ import { useFonts } from '@/stores/fonts';
 import { useTheme } from '@/stores/theme';
 import type { ReaderFontId } from '@/types';
 import {
-  COMIC_MODES, COMIC_PRELOAD, COMIC_VIEWS, COMIC_WIDTHS, CUSTOM_FONT_PREFIX, FONT_SIZE, FONTS, INDENTS,
+  COMIC_MODES, COMIC_PRELOAD, COMIC_QUALITY_OPTIONS, COMIC_VIEWS, COMIC_WIDTHS, CUSTOM_FONT_PREFIX, FONT_SIZE, FONTS, INDENTS,
   LINE_HEIGHTS, PARA_SPACINGS, PAGE_WIDTHS, READER_ZOOM, READING_MODES, THEMES,
   clampReaderZoom, stepReaderZoom,
 } from './options';
@@ -87,11 +87,19 @@ function ZoomControl({ comic = false }: { comic?: boolean }) {
   );
 }
 
-/** 漫画只有这几样要调：翻页方式、画面宽度、自动速度、预载、主题。字号行距这些对图片没意义 */
+/** 漫画只有这几样要调：翻页方式、画面宽度、画质、自动速度、预载、主题。字号行距这些对图片没意义 */
 function ComicSettings({ canPage }: { canPage: boolean }) {
   const { settings, updateSettings } = useReader();
   return (
     <div className="reader-settings">
+      <div className="rs-row">
+        <span className="rs-label">画质</span>
+        <Seg
+          options={COMIC_QUALITY_OPTIONS}
+          value={settings.comicQuality}
+          onChange={(comicQuality) => updateSettings({ comicQuality })}
+        />
+      </div>
       <div className="rs-row">
         <span className="rs-label">翻页</span>
         <Seg

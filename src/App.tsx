@@ -17,6 +17,7 @@ const Reader = lazy(() => import('./pages/Reader'));
 const Drama = lazy(() => import('./pages/Drama'));
 const AudioNarrationPage = lazy(() => import('./pages/AudioNarration'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Downloads = lazy(() => import('./pages/Downloads'));
 
 function Page({ children }: { children: ReactNode }) {
   return (
@@ -44,6 +45,39 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
+  // 原生全屏（标题栏最大化钩子/全屏按钮）下按 Esc 退出全屏；播放器全屏和各类浮层自己优先处理 Esc。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector(
+        '.ant-drawer-open, .ant-modal-wrap, .ant-popover:not(.ant-popover-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), .drama-fs-drawer, .drama-player.fullscreen',
+      )) return;
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => undefined);
+        return;
+      }
+      void api.isFullScreen()
+        .then((on) => (on ? api.setFullScreen(false) : undefined))
+        .catch(() => undefined);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // 自建画中画窗口：只渲染短剧播放器的精简模式，不要左侧导航和全局浮层。
+  const pipWindow = typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).get('pip') === '1';
+  if (pipWindow) {
+    return (
+      <Routes>
+        <Route path="/drama/:seriesId" element={<Page><Drama /></Page>} />
+      </Routes>
+    );
+  }
+
   // 登录弹窗放在最外层：阅读器不在 Layout 里，点赞、发段评时也要能弹出来
   return (
     <>
@@ -64,6 +98,7 @@ export default function App() {
           <Route path="/history" element={<Navigate to="/bookshelf?tab=history" replace />} />
           <Route path="/book/:id" element={<Page><BookDetail /></Page>} />
           <Route path="/settings" element={<Page><Settings /></Page>} />
+          <Route path="/downloads" element={<Page><Downloads /></Page>} />
           {/* 短剧播放页：地址来自首页「短剧」tab 的卡片 */}
           <Route path="/drama/:seriesId" element={<Page><Drama /></Page>} />
         </Route>

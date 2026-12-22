@@ -88,6 +88,18 @@ export function dramaAdaptationCategory(
   return '';
 }
 
+function seasonRank(item: DramaAdaptation): number {
+  const rank = seasonNumber(dramaSeasonLabel(item.title));
+  // 无季号标题（如《大明：我真不是万寿帝君》）在系列组内视作第一季
+  return rank > 0 ? rank : 1;
+}
+
+/** 同名独立改编（如另一条《第二季》专辑）用 related_album_id 隔离，避免混进主系列。 */
+function adaptationGroupKey(item: DramaAdaptation, base: string): string {
+  const album = String(item.relatedAlbumId || '').trim();
+  return album ? `${base}\u0001${album}` : base;
+}
+
 /** 当前季在系列分组里的下一季；已是最后一季或不在系列里时返回 undefined。 */
 export function nextDramaSeason(
   layout: DramaAdaptationLayout,
@@ -96,54 +108,68 @@ export function nextDramaSeason(
   if (!seriesId) return undefined;
   for (const group of layout.series) {
     const index = group.items.findIndex((item) => item.seriesId === seriesId);
-    if (index >= 0) return group.items[index + 1];
+    if (index < 0) continue;
+    const currentRank = seasonRank(group.items[index]);
+    for (let i = index + 1; i < group.items.length; i += 1) {
+      const candidate = group.items[i];
+      if (seasonRank(candidate) > currentRank) return candidate;
+    }
+    return undefined;
   }
   return undefined;
 }
 
 /**
  * 改编剧场布局：
- * - 有明确「第 N 季/部」且同一系列至少 2 部的，收进「系列剧」横向季卡；
+ * - 有明确「第 N 季/部」且同一系列（同归一化剧名 + 同 related_album_id）至少 2 部的，
+ *   收进「系列剧」横向季卡；组内缺显式第一季时，无季号的同名条目按第一季补入；
  * - 单季、3D 版、同名独立改编等，全部放进「其他改编」竖排列表。
  */
 export function splitDramaAdaptationLayout(items: DramaAdaptation[]): DramaAdaptationLayout {
-  const grouped = new Map<string, { title: string; items: DramaAdaptation[] }>();
-  const other: DramaAdaptation[] = [];
+  const grouped = new Map<string, { base: string; title: string; items: DramaAdaptation[] }>();
 
   for (const item of items) {
-    if (!dramaSeasonLabel(item.title)) {
-      other.push(item);
-      continue;
-    }
-    const key = normalizedBase(item.title);
-    if (!key) {
-      other.push(item);
-      continue;
-    }
+    const base = normalizedBase(item.title);
+    if (!base) continue;
+    const key = adaptationGroupKey(item, base);
     const group = grouped.get(key);
     if (group) group.items.push(item);
-    else grouped.set(key, { title: stripSeason(item.title).trim() || item.title, items: [item] });
+    else {
+      grouped.set(key, {
+        base,
+        title: stripSeason(item.title).trim() || item.title,
+        items: [item],
+      });
+    }
   }
 
   const series: DramaAdaptationGroup[] = [];
-  for (const [base, group] of grouped) {
-    if (group.items.length < 2) {
-      other.push(...group.items);
-      continue;
-    }
-    const seasonItems = [...group.items].sort((a, b) => {
-      const rank = seasonNumber(dramaSeasonLabel(a.title)) - seasonNumber(dramaSeasonLabel(b.title));
+  const consumed = new Set<DramaAdaptation>();
+
+  for (const group of grouped.values()) {
+    const explicit = group.items.filter((item) => !!dramaSeasonLabel(item.title));
+    if (!explicit.length) continue;
+    const hasFirstSeason = explicit.some(
+      (item) => seasonNumber(dramaSeasonLabel(item.title)) === 1,
+    );
+    const seasonless = group.items.filter((item) => !dramaSeasonLabel(item.title));
+    const extras = hasFirstSeason ? [] : seasonless;
+    const seasonItems = [...explicit, ...extras].sort((a, b) => {
+      const rank = seasonRank(a) - seasonRank(b);
       return rank || a.order - b.order;
     });
+    if (seasonItems.length < 2) continue;
     const latest = seasonItems[seasonItems.length - 1];
     series.push({
-      base,
+      base: group.base,
       title: group.title,
       latestSeason: dramaSeasonLabel(latest.title),
       items: seasonItems,
     });
+    for (const item of seasonItems) consumed.add(item);
   }
 
+  const other = items.filter((item) => !consumed.has(item));
   series.sort((a, b) => a.items[0].order - b.items[0].order);
   other.sort((a, b) => a.order - b.order);
   return { series, other };

@@ -1,0 +1,5367 @@
+/* ============================================================
+   竖屏剧场 · 桌面（>760px）
+   · 左上：返回 + 横排剧名
+   · 左下：玻璃信息面板（功能区按钮 → 两行剧目数据 → 简介滚动 → 上下集/退出竖屏）
+   · 中间：9:16 画面撑满高度、带立体投影与环境光；选集收进播放器（控制条胶囊 + 画布内上滑抽屉）
+   · 右侧留空，后续再放内容；手机窄屏样式见 drama-theater-mobile.css
+   ============================================================ */
+
+.content:has(> .drama-page.theater-mode) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.drama-page.theater-mode {
+  --theater-pad-y: 18px;
+  --theater-pad-x: clamp(18px, 2.4vw, 38px);
+  --side-gap: clamp(16px, 1.7vw, 32px);
+  --explore-peek: clamp(208px, 20.5vw, 250px);
+  --video-h: calc(100dvh - var(--theater-pad-y) * 2);
+  --video-w: calc(var(--video-h) * 9 / 16);
+  position: relative;
+  z-index: 11;
+  isolation: isolate;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: var(--theater-pad-y) var(--theater-pad-x);
+  overflow: hidden;
+  border-radius: 0;
+  background:
+    radial-gradient(56% 44% at 50% 40%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 74%),
+    #08090d;
+  color: #fff;
+}
+
+.drama-mobile-top,
+.drama-mobile-rail,
+.drama-mobile-info,
+.drama-mobile-dock,
+.drama-mobile-bigplay,
+.drama-mobile-sheet {
+  display: none;
+}
+
+/* 整块背景直接用短剧封面，重度虚化后当环境底图 */
+.drama-page.theater-mode::before {
+  position: absolute;
+  inset: -12%;
+  z-index: 0;
+  background-image: var(--theater-cover, none);
+  background-position: center 26%;
+  background-size: cover;
+  content: '';
+  filter: blur(10px) saturate(1.18) brightness(0.74);
+  opacity: 0.94;
+  pointer-events: none;
+}
+
+/* 只压顶部/底部和四角，中间露出模糊封面，保证白字可读又不把封面埋掉 */
+.drama-page.theater-mode::after {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    linear-gradient(180deg, rgba(6, 7, 11, 0.56) 0%, rgba(6, 7, 11, 0.16) 17%, rgba(6, 7, 11, 0.04) 44%, rgba(6, 7, 11, 0.14) 72%, rgba(6, 7, 11, 0.62) 100%),
+    radial-gradient(122% 86% at 50% 44%, rgba(6, 7, 11, 0) 0%, rgba(6, 7, 11, 0.14) 62%, rgba(6, 7, 11, 0.56) 100%);
+  content: '';
+  pointer-events: none;
+}
+
+/* ---------- 舞台：左列 = 标题(head) + 玻璃面板(panel)，右侧整块给画面；探索卡浮在右缘 ---------- */
+.drama-page.theater-mode > .drama-body:not(.drama-body-loading) {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-areas:
+    'head stage'
+    'panel stage';
+  grid-template-columns: clamp(200px, 18.5vw, 300px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: var(--side-gap);
+  row-gap: 12px;
+  align-items: stretch;
+  width: 100%;
+  max-width: 1620px;
+  height: 100%;
+  margin: 0 auto;
+}
+
+/* ---------- 左上：返回 + 横排标题（元信息移入左下玻璃面板） ---------- */
+.drama-page.theater-mode .drama-left {
+  grid-area: head;
+  justify-self: start;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  max-width: 336px;
+  min-width: 0;
+  padding: 2px 2px 0;
+  overflow: visible;
+  color: #fff;
+}
+
+.drama-left-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin: 0 0 4px -4px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.drama-left-back:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.drama-left-back .anticon {
+  font-size: 12px;
+}
+
+.drama-left-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+.drama-left-title {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.97);
+  font-size: clamp(25px, 2vw, 34px);
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  text-shadow: 0 4px 22px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- 中间：9:16 画面 ---------- */
+.drama-page.theater-mode .drama-main {
+  position: relative;
+  grid-area: stage;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0 calc(var(--right-peek, 160px) + 14px) 0 0;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) {
+  flex: none;
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #000;
+  box-shadow:
+    /* 外沿：1px 亮线 + 一圈薄雾，勾出屏幕的厚度 */
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 0 0 8px rgba(255, 255, 255, 0.024),
+    /* 近景接触阴影：紧贴机身下沿，把画面从背景上托起来 */
+    0 6px 12px -4px rgba(0, 0, 0, 0.55),
+    0 18px 32px -10px rgba(0, 0, 0, 0.62),
+    /* 远景投影：更宽更柔，落在两侧与下方 */
+    0 44px 80px -18px rgba(0, 0, 0, 0.8),
+    0 72px 120px -28px rgba(0, 0, 0, 0.82),
+    /* 屏幕向外散的光：极淡的白雾 + 跟随主题色的环境光，暗场里也能读出轮廓 */
+    0 0 42px -4px rgba(255, 255, 255, 0.07),
+    0 22px 92px -16px color-mix(in srgb, var(--accent) 42%, transparent),
+    /* 内沿高光：给平面一点玻璃质感 */
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+  display: none;
+}
+
+/* ---------- 横屏模式：沿用同一套剧场页，中央画面改为 16:9 ---------- */
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) {
+  flex: none;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #000;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 0 0 8px rgba(255, 255, 255, 0.024),
+    0 6px 12px -4px rgba(0, 0, 0, 0.55),
+    0 18px 32px -10px rgba(0, 0, 0, 0.62),
+    0 44px 80px -18px rgba(0, 0, 0, 0.8),
+    0 72px 120px -28px rgba(0, 0, 0, 0.82),
+    0 0 42px -4px rgba(255, 255, 255, 0.07),
+    0 22px 92px -16px color-mix(in srgb, var(--accent) 42%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+  padding: 34px 14px 10px;
+  border: 0;
+  border-radius: 0 0 18px 18px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.9) 0%,
+    rgba(0, 0, 0, 0.58) 40%,
+    rgba(0, 0, 0, 0.18) 74%,
+    transparent 100%
+  );
+  box-shadow: none;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress {
+  height: 3px;
+  margin: 0 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress:hover {
+  height: 5px;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress i {
+  background: var(--accent);
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress i::after {
+  display: none;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: #fff;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl,
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+  flex: none;
+  width: auto;
+  min-width: 30px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  box-shadow: none;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl:hover:not(:disabled),
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-play {
+  min-width: 32px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-play:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl.active {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-time {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: visible;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  opacity: 1;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-spacer {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 4px;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-prev,
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-next,
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-ratio {
+  display: none;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-quality {
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-rate {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-volume-control {
+  display: flex;
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+
+.drama-page.theater-mode.landscape-mode .drama-body-loading .drama-main {
+  width: min(calc((100dvh - var(--theater-pad-y) * 2) * 16 / 9), 720px);
+}
+
+.drama-page.theater-mode.landscape-mode .drama-player-skeleton {
+  aspect-ratio: 16 / 9;
+}
+
+/* 画面内控制条：选集胶囊 + 细进度线 + 一行轻量按钮 */
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+  padding: 32px 12px 8px;
+  border: 0;
+  border-radius: 0 0 18px 18px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.88) 0%,
+    rgba(0, 0, 0, 0.58) 38%,
+    rgba(0, 0, 0, 0.2) 72%,
+    transparent 100%
+  );
+  box-shadow: none;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+.drama-page.theater-mode .drama-controls-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0 2px 9px;
+}
+
+.drama-pick-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 999px;
+  background: rgba(14, 16, 22, 0.56);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.drama-pick-pill:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(28, 30, 40, 0.82);
+}
+
+.drama-pick-pill:active {
+  transform: scale(0.97);
+}
+
+.drama-pick-pill .anticon {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.drama-pick-pill em {
+  color: rgba(255, 255, 255, 0.54);
+  font-size: 11.5px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-pick-pill > .anticon:last-child {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.46);
+}
+
+.drama-pick-act {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 50%;
+  background: rgba(14, 16, 22, 0.56);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 15px;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+}
+
+.drama-pick-act:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(28, 30, 40, 0.82);
+}
+
+.drama-pick-act.liked {
+  color: var(--accent);
+}
+
+.drama-pick-act.danmaku {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.drama-pick-act.side-toggle {
+  font-family: inherit;
+}
+
+.drama-pick-act.side-toggle.liked {
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, rgba(14, 16, 22, 0.56));
+}
+
+.drama-pick-act:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-pick-act {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  font-size: 17px;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-progress {
+  height: 3px;
+  margin: 0 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-progress:hover {
+  height: 5px;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-progress i {
+  background: var(--accent);
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-progress i::after {
+  display: none;
+}
+
+/* 进度线保持细，但上下各给一块透明命中区，点进度条更轻松 */
+.drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress {
+  position: relative;
+}
+
+.drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress::before {
+  position: absolute;
+  inset: -9px -4px;
+  content: '';
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  color: #fff;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl,
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+  flex: none;
+  width: auto;
+  min-width: 30px;
+  height: 32px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  box-shadow: none;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl:hover:not(:disabled),
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-play {
+  min-width: 32px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-play:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl.active {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-time {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: visible;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  opacity: 1;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-spacer {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 4px;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-prev,
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-next,
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-ratio,
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-portrait {
+  display: none;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-quality {
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-rate {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-volume-control {
+  display: flex;
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+
+/* 小画面再收一档，单行不能溢出 */
+@container (max-width: 380px) {
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls {
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .drama-page.theater-mode .drama-controls-top {
+    margin-bottom: 8px;
+  }
+
+  .drama-page.theater-mode .drama-pick-pill {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar {
+    gap: 0;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl,
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+    min-width: 27px;
+    padding: 0 4px;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-time {
+    padding: 0 2px;
+    font-size: 10px;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-quality {
+    font-size: 10px;
+  }
+}
+
+/* 窄横屏（播放器 ≤380px）：给发弹幕按钮让位，单行不溢出 */
+@container (max-width: 380px) {
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar {
+    gap: 0;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl,
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+    min-width: 26px;
+    padding: 0 3px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-time {
+    padding: 0 2px;
+    font-size: 10px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-quality {
+    font-size: 10px;
+  }
+}
+
+@container (max-width: 250px) {
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ctrl-rate {
+    display: none;
+  }
+
+  .drama-page.theater-mode .drama-pick-pill em {
+    display: none;
+  }
+}
+
+/* ---------- 左侧玻璃面板：功能区 + 简介 + 上下集 ---------- */
+.drama-page.theater-mode .drama-left-panel {
+  grid-area: panel;
+  justify-self: start;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 336px;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 250, 0.055) 0%, rgba(255, 255, 250, 0.024) 100%),
+    rgba(12, 13, 18, 0.58);
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #fff;
+  backdrop-filter: blur(24px) saturate(1.2);
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+}
+
+.drama-panel-notes {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.drama-panel-note {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.drama-panel-note.warn {
+  border-color: rgba(255, 110, 110, 0.22);
+  background: rgba(255, 90, 90, 0.12);
+  color: #ffb0b0;
+}
+
+.drama-panel-actions {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.drama-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  min-width: 0;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-action-btn > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drama-action-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.drama-action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.drama-action-btn .anticon {
+  flex: none;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.62);
+  transition: color 0.16s ease;
+}
+
+.drama-action-btn:hover:not(:disabled) .anticon {
+  color: #fff;
+}
+
+.drama-action-btn em {
+  flex: none;
+  margin-left: auto;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-action-btn.active {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.drama-action-btn.active .anticon,
+.drama-action-btn.active em {
+  color: var(--accent);
+}
+
+.drama-action-btn.fav-on {
+  border-color: rgba(255, 207, 102, 0.26);
+  background: rgba(255, 207, 102, 0.12);
+  color: #ffcf66;
+}
+
+.drama-action-btn.fav-on .anticon {
+  color: #ffcf66;
+}
+
+.drama-action-btn-wide,
+.drama-action-btn-source {
+  grid-column: 1 / -1;
+}
+
+/* ---------- 面板内剧目数据：功能按钮下方、简介上方的两行小字 ---------- */
+.drama-panel-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 12px;
+  padding: 0 2px;
+}
+
+.drama-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+.drama-meta-item {
+  white-space: nowrap;
+}
+
+.drama-meta-item + .drama-meta-item::before {
+  display: inline-block;
+  margin: 0 5px;
+  color: rgba(255, 255, 255, 0.2);
+  font-weight: 400;
+  content: '·';
+  pointer-events: none;
+}
+
+/* 第一行：剧集规格（全70集 · 连载中 · 真人剧），整体收一点、字距略放宽 */
+.drama-meta-facts {
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 12px;
+  letter-spacing: 0.035em;
+}
+
+.drama-meta-facts .drama-meta-item:first-child {
+  color: rgba(255, 255, 255, 0.74);
+  font-weight: 500;
+}
+
+/* 第二行：当前进度 + 播放/追剧数；当前集提亮加粗，其余数据保持安静的次级色 */
+.drama-meta-stats {
+  color: rgba(255, 255, 255, 0.54);
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+
+.drama-meta-stats .drama-meta-item.is-current {
+  color: rgba(255, 255, 255, 0.94);
+  font-weight: 600;
+  letter-spacing: 0.025em;
+}
+
+.drama-panel-intro {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.drama-panel-intro-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.drama-panel-intro h2 {
+  flex: none;
+  margin: 0;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.4;
+}
+
+.drama-panel-collapse {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: -3px -2px -3px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-panel-collapse:hover,
+.drama-panel-collapse:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.drama-left-peek {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 9px;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.drama-left-peek-label {
+  letter-spacing: 0.24em;
+  line-height: 1;
+  writing-mode: vertical-rl;
+}
+
+.drama-left-peek svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.drama-panel-intro p {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding-right: 6px;
+  overflow-y: auto;
+  color: rgba(255, 255, 255, 0.64);
+  font-size: 13px;
+  line-height: 1.92;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.drama-panel-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.drama-navbtn {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-navbtn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.drama-navbtn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.drama-navbtn .anticon {
+  font-size: 11px;
+}
+
+.drama-nav-exit {
+  flex: none;
+  width: 34px;
+  padding: 0;
+}
+
+.drama-nav-exit .anticon {
+  font-size: 13px;
+}
+
+.drama-page.theater-mode .drama-nav-exit.drama-nav-mode {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0 10px;
+  gap: 4px;
+}
+
+.drama-page.theater-mode .drama-nav-exit.drama-nav-mode span {
+  line-height: 1;
+}
+
+.drama-left-back:focus-visible,
+.drama-action-btn:focus-visible,
+.drama-navbtn:focus-visible,
+.drama-pick-pill:focus-visible,
+.drama-inplayer-scrim:focus-visible,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-close:focus-visible,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep:focus-visible,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-autoplay:focus-visible,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-shortcut-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+/* 外部选集栏不再占位：桌面只在播放器里展开 */
+.drama-page.theater-mode .drama-eps {
+  display: none;
+}
+
+/* ---------- 播放器内选集抽屉（与 9:16 画布同宽、底部上滑） ---------- */
+.drama-page .drama-fs-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  background: rgba(4, 5, 8, 0.56);
+  backdrop-filter: blur(6px);
+}
+
+.drama-page .drama-fs-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+}
+
+.drama-inplayer-eps {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+/* 抽屉已挪到画布层（不再挂播放器内）：桌面全屏时它要盖住 fixed 的播放器 */
+.drama-page.theater-mode .drama-main:has(> .drama-player:is(.fullscreen, :fullscreen)) > .drama-inplayer-eps {
+  position: fixed;
+  inset: 0;
+  z-index: 980;
+}
+
+.drama-inplayer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: drama-inplayer-fade 0.2s ease both;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet {
+  position: relative;
+  inset: auto;
+  z-index: 1;
+  flex: none;
+  width: 100%;
+  height: auto;
+  max-height: 86%;
+  margin: 0;
+  padding: 26px 14px 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
+  background: linear-gradient(180deg, #1d1e27 0%, #121319 100%);
+  box-shadow: 0 -22px 60px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #fff;
+  animation: drama-sheet-up 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  transform: none;
+  --bg-primary: rgba(8, 10, 16, 0.72);
+  --bg-secondary: transparent;
+  --border: rgba(255, 255, 255, 0.09);
+  --hover-bg: rgba(255, 255, 255, 0.08);
+  --text-primary: rgba(255, 255, 255, 0.9);
+  --text-secondary: rgba(255, 255, 255, 0.52);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet::before {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  content: '';
+  transform: translateX(-50%);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-head {
+  align-items: flex-start;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-title h3 {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-title p {
+  margin-top: 4px;
+  color: rgba(255, 255, 255, 0.48);
+  font-size: 11px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-close {
+  width: 28px;
+  height: 28px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 12px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-sub {
+  align-items: center;
+  margin-top: 12px;
+  padding-bottom: 8px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-sub h4 {
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-drawer-sub span {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+}
+
+.drama-fs-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.drama-fs-mode-tabs button {
+  min-width: 48px;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.58);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.drama-fs-mode-tabs button:hover {
+  color: #fff;
+}
+
+.drama-fs-mode-tabs button.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-weight: 600;
+}
+
+.drama-fs-mode-tabs button:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+/* 下载设置收成居中的紧凑一条：已选 + 全选/清空/开始下载 + 清晰度，不再横向铺满整行 */
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-tools {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 2px auto 10px;
+  padding: 7px 13px;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-status {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-status b {
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-meter {
+  flex: 1 1 84px;
+  min-width: 64px;
+  max-width: 160px;
+  height: 4px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-rate {
+  flex: none;
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-note {
+  flex: 1 1 100%;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: center;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-actions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-actions button {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-quality {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-download-quality select {
+  width: auto;
+  min-width: 82px;
+  max-width: 112px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(8, 10, 16, 0.72);
+  color: rgba(255, 255, 255, 0.9);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid {
+  flex: 0 1 auto;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  padding: 2px 3px 10px 0;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 40px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12.5px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.11);
+  color: #fff;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.watched:not(.active) {
+  background: rgba(255, 255, 255, 0.028);
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* 当前集：不亮底色，显示播放图标 + 白字加粗，描边用主题色 */
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: transparent;
+  color: #fff;
+  font-weight: 700;
+  box-shadow: none;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep-play {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep-play > svg {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.locked {
+  opacity: 0.3;
+}
+
+/* 下载选中态：细描边 + 淡色底 + 右上角小圆勾，保持克制且不与当前集样式冲突 */
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.selected:not(.active) {
+  border-color: color-mix(in srgb, var(--accent) 46%, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--accent) 9%, rgba(255, 255, 255, 0.05));
+  color: #fff;
+  font-weight: 600;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.selected.active {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.selected::after {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  content: '✓';
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.downloaded {
+  border-color: color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.12));
+}
+
+.drama-fs-ep-cache {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-foot {
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-autoplay,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-shortcut-btn {
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 11.5px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-switch {
+  width: 32px;
+  height: 18px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-switch i {
+  width: 14px;
+  height: 14px;
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-switch.on i {
+  transform: translateX(14px);
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-shortcut-pop {
+  right: 12px;
+  bottom: 52px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: #24252e;
+  font-size: 11px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes drama-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(36px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drama-inplayer-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ---------- 右侧探索卡：不够宽时半隐藏、点按向左弹出；页面够宽时随宽度自动展开，无遮罩 ---------- */
+.drama-right-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  padding: 0;
+  border: 0;
+  background: radial-gradient(104% 104% at 86% 48%, rgba(4, 5, 8, 0.34) 0%, rgba(4, 5, 8, 0.64) 100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  cursor: default;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  transition: opacity 0.28s ease, visibility 0.28s ease;
+}
+
+.drama-right-scrim.show {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.drama-right-card {
+  position: absolute;
+  top: var(--theater-pad-y);
+  right: 0;
+  bottom: var(--theater-pad-y);
+  z-index: 14;
+  display: flex;
+  width: min(440px, 48vw);
+  min-width: 360px;
+  max-width: calc(100% - 76px);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-right: 0;
+  border-radius: 22px 0 0 22px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 250, 0.055) 0%, rgba(255, 255, 250, 0.02) 32%, rgba(255, 255, 250, 0.012) 100%),
+    linear-gradient(180deg, rgba(30, 32, 42, 0.62) 0%, rgba(14, 15, 21, 0.74) 100%);
+  box-shadow:
+    -30px 0 82px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  color: #fff;
+  backdrop-filter: blur(26px) saturate(1.22);
+  -webkit-backdrop-filter: blur(26px) saturate(1.22);
+  cursor: pointer;
+  transform: translateX(calc(100% - var(--explore-peek)));
+  transition:
+    transform 0.34s cubic-bezier(0.22, 0.61, 0.36, 1),
+    box-shadow 0.34s ease;
+  will-change: transform;
+}
+
+.drama-right-card:not(.is-open):hover {
+  transform: translateX(calc(100% - var(--right-peek) - 12px));
+}
+
+.drama-right-card.is-open {
+  cursor: default;
+  box-shadow:
+    -40px 0 100px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  transform: translateX(0);
+}
+
+.drama-right-peek {
+  display: none;
+}
+
+/* 页面够宽（≥960）：左简介栏完整舒展展示；右探索栏收成边缘竖签，点开后完整铺开，
+   同时把左简介栏挤走、把主区/播放器压紧；关闭后左简介栏回来、主区放开。 */
+@media (min-width: 960px) {
+  .drama-page.theater-mode {
+    --left-col: clamp(340px, 30%, 440px);
+    --explore-peek: clamp(300px, 22vw, 400px);
+    --left-peek: clamp(140px, 11vw, 190px);
+    --right-peek: clamp(140px, 12vw, 190px);
+    --explore-edge: clamp(140px, 12vw, 190px);
+    --explore-gap: 14px;
+  }
+
+  /* 两列主布局：右探索关闭时左简介列完整显示；打开时左列收成 0，主区顺势向左铺开 */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) {
+    grid-template-columns: var(--left-col) minmax(0, 1fr);
+    grid-template-rows: minmax(94px, auto) minmax(0, 1fr);
+    column-gap: var(--side-gap);
+    transition:
+      grid-template-columns 0.38s cubic-bezier(0.22, 0.61, 0.36, 1),
+      column-gap 0.38s cubic-bezier(0.22, 0.61, 0.36, 1),
+      padding 0.38s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(.drama-right-card.is-open) > .drama-body:not(.drama-body-loading) {
+    grid-template-columns: 0px minmax(0, 1fr);
+    column-gap: 0px;
+  }
+
+  .drama-page.theater-mode .drama-left {
+    max-width: var(--left-col);
+    gap: 10px;
+    transition:
+      opacity 0.24s ease,
+      transform 0.34s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+
+  .drama-page.theater-mode .drama-left-title {
+    font-size: clamp(28px, 2.1vw, 36px);
+    line-height: 1.26;
+  }
+
+  /* 右栏展开时返回/剧名浮在左上角保留可达性，不随简介栏一起消失 */
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(.drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-left {
+    position: absolute;
+    grid-area: auto;
+    top: 6px;
+    left: 4px;
+    z-index: 4;
+    width: auto;
+    max-width: min(340px, 32vw);
+  }
+
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(.drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-left .drama-left-title {
+    font-size: clamp(22px, 1.75vw, 30px);
+  }
+
+  /* 左侧简介玻璃栏：始终整栏完整展示，不再有 54px 边缘/半藏态 */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-panel {
+    position: relative;
+    width: 100%;
+    max-width: var(--left-col);
+    height: 100%;
+    padding: 20px 20px 18px;
+    opacity: 1;
+    overflow: hidden;
+    cursor: default;
+    border-radius: 22px;
+    transition:
+      max-width 0.36s cubic-bezier(0.22, 0.61, 0.36, 1),
+      padding 0.36s cubic-bezier(0.22, 0.61, 0.36, 1),
+      opacity 0.22s ease,
+      transform 0.36s cubic-bezier(0.22, 0.61, 0.36, 1),
+      box-shadow 0.3s ease,
+      border-radius 0.36s ease,
+      visibility 0s linear 0s;
+  }
+
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-panel > :not(.drama-left-peek) {
+    width: 100%;
+    min-width: calc(var(--left-col) - 40px);
+    transition: opacity 0.18s ease;
+  }
+
+  /* 右探索栏展开时：左侧简介栏贴边露出一截（peek），不完全消失 */
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(.drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-left-panel {
+    position: absolute;
+    left: var(--theater-pad-x);
+    top: calc(var(--theater-pad-y) + 92px);
+    bottom: var(--theater-pad-y);
+    width: var(--left-col);
+    max-width: var(--left-col);
+    padding: 20px 20px 18px;
+    border-width: 1px;
+    border-radius: 22px;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    overflow: hidden;
+    transform: translateX(calc(-100% + var(--left-peek)));
+    transition: transform 0.38s cubic-bezier(0.22, 0.61, 0.36, 1), opacity 0.24s ease;
+    z-index: 3;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(.drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-left {
+    transform: translateX(calc(-100% + var(--left-peek)));
+    opacity: 0;
+    transition: transform 0.38s cubic-bezier(0.22, 0.61, 0.36, 1), opacity 0.24s ease;
+  }
+  .drama-page.theater-mode .drama-action-btn {
+    height: 44px;
+    padding: 0 13px;
+    gap: 8px;
+    border-radius: 14px;
+    font-size: 13px;
+  }
+
+  .drama-page.theater-mode .drama-action-btn .anticon {
+    font-size: 15px;
+  }
+
+  .drama-page.theater-mode .drama-action-btn em {
+    font-size: 11.5px;
+  }
+
+  .drama-page.theater-mode .drama-action-btn-source,
+  .drama-page.theater-mode .drama-action-btn-wide {
+    grid-column: 1 / -1;
+  }
+
+  /* 元信息两行：收紧对齐，不折成三行 */
+  .drama-page.theater-mode .drama-panel-meta {
+    gap: 4px;
+    margin-top: 14px;
+    padding: 0 1px;
+  }
+
+  .drama-page.theater-mode .drama-meta-line {
+    flex-wrap: nowrap;
+    font-size: 12.5px;
+    line-height: 1.65;
+  }
+
+  .drama-page.theater-mode .drama-meta-facts,
+  .drama-page.theater-mode .drama-meta-stats {
+    font-size: 12.5px;
+  }
+
+  .drama-page.theater-mode .drama-meta-item + .drama-meta-item::before {
+    margin: 0 4px;
+  }
+
+  /* 简介滚动区与底部导航收紧到同一左右基线 */
+  .drama-page.theater-mode .drama-panel-intro {
+    margin-top: 12px;
+    padding-top: 12px;
+  }
+
+  .drama-page.theater-mode .drama-panel-intro-head {
+    margin-bottom: 8px;
+  }
+
+  .drama-page.theater-mode .drama-panel-intro h2 {
+    font-size: 12px;
+    letter-spacing: 0.18em;
+  }
+
+  .drama-page.theater-mode .drama-panel-intro p {
+    padding-right: 8px;
+    font-size: 14px;
+    line-height: 1.95;
+  }
+
+  .drama-page.theater-mode .drama-panel-nav {
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+  }
+
+  .drama-page.theater-mode .drama-navbtn {
+    height: 40px;
+    padding: 0 12px;
+    gap: 6px;
+    border-radius: 12px;
+    font-size: 13px;
+  }
+
+  .drama-page.theater-mode .drama-nav-exit .anticon {
+    font-size: 14px;
+  }
+
+  .drama-page.theater-mode .drama-nav-exit.drama-nav-mode {
+    padding: 0 12px;
+  }
+
+  /* 右侧探索栏：收起为右缘竖排「探索」签，点击/回车打开后完整展示并挤压主区 */
+  .drama-page.theater-mode .drama-right-card {
+    width: var(--explore-peek);
+    min-width: 0;
+    cursor: pointer;
+    transform: translateX(calc(100% - var(--explore-edge)));
+  }
+
+  .drama-page.theater-mode .drama-right-card.is-open {
+    cursor: default;
+    transform: none;
+  }
+
+  .drama-page.theater-mode .drama-right-card:not(.is-open):hover {
+    transform: translateX(calc(100% - var(--explore-edge) - 8px));
+  }
+
+  .drama-page.theater-mode .drama-right-card:not(.is-open) .drama-right-body {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: none;
+  }
+
+  .drama-page.theater-mode .drama-right-body {
+    transition: opacity 0.18s ease, visibility 0s linear 0.18s;
+  }
+
+  .drama-page.theater-mode .drama-right-card.is-open .drama-right-body {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.2s ease, visibility 0s linear 0s;
+  }
+
+  .drama-page.theater-mode .drama-right-card:not(.is-open) .drama-right-peek {
+    display: none;
+  }
+
+  .drama-page.theater-mode .drama-right-peek {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: var(--explore-edge);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
+  }
+
+  .drama-page.theater-mode .drama-right-peek-label {
+    writing-mode: vertical-rl;
+    letter-spacing: 0.26em;
+    line-height: 1;
+  }
+
+  .drama-page.theater-mode .drama-right-peek .anticon {
+    font-size: 11px;
+  }
+
+  /* 右侧探索栏的舒展排版 */
+  .drama-page.theater-mode .drama-right-body {
+    padding: 22px 20px 20px 24px;
+  }
+
+  .drama-page.theater-mode .drama-rc-title {
+    font-size: 22px;
+  }
+
+  .drama-page.theater-mode .drama-rc-scroll {
+    margin-top: 18px;
+    gap: 20px;
+  }
+
+  .drama-page.theater-mode .drama-rc-section-head h3 {
+    font-size: 14px;
+  }
+
+  .drama-page.theater-mode .drama-rc-cast {
+    width: 76px;
+  }
+
+  .drama-page.theater-mode .drama-rc-avatar {
+    width: 62px;
+    height: 62px;
+  }
+
+  .drama-page.theater-mode .drama-rc-cast-name {
+    font-size: 12.5px;
+  }
+
+  .drama-page.theater-mode .drama-rc-item {
+    width: 100px;
+    gap: 7px;
+  }
+
+  .drama-page.theater-mode .drama-rc-cover {
+    width: 100px;
+    border-radius: 13px;
+  }
+
+  .drama-page.theater-mode .drama-rc-name {
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .drama-page.theater-mode .drama-rc-sub {
+    font-size: 11px;
+  }
+
+  /* 探索卡打开时主区收紧到贴靠卡片；收起时主区放开，只给右缘竖签让出窄边 */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-main {
+    padding-right: calc(var(--explore-peek) - var(--theater-pad-x) + var(--explore-gap));
+    transition: padding-right 0.36s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+
+  .drama-page.theater-mode:has(.drama-right-card:not(.is-open)) > .drama-body:not(.drama-body-loading) > .drama-main {
+    padding-right: calc(var(--explore-edge) - var(--theater-pad-x) + var(--explore-gap));
+  }
+}
+
+.drama-right-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 16px 16px 20px;
+}
+
+.drama-right-card:not(.is-open) .drama-right-body {
+  pointer-events: none;
+  user-select: none;
+}
+
+.drama-rc-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0 2px 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.drama-rc-head-text {
+  min-width: 0;
+}
+
+.drama-rc-eyebrow {
+  margin: 0 0 4px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  line-height: 1.4;
+}
+
+.drama-rc-title {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.96);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+}
+
+.drama-rc-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.drama-rc-close:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+}
+
+.drama-rc-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  margin-top: 16px;
+  padding-right: 3px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.drama-rc-section {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.drama-rc-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.drama-rc-section-head h3 {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+
+.drama-rc-section-head span {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.drama-rc-row {
+  display: flex;
+  gap: 10px;
+  margin: 0 -2px;
+  padding: 2px 2px 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  scroll-snap-type: x proximity;
+}
+
+.drama-rc-cast-row {
+  display: flex;
+  gap: 12px;
+  margin: 0 -2px;
+  padding: 2px 2px 7px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.drama-rc-row::-webkit-scrollbar,
+.drama-rc-cast-row::-webkit-scrollbar,
+.drama-rc-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.drama-rc-row::-webkit-scrollbar-thumb,
+.drama-rc-cast-row::-webkit-scrollbar-thumb,
+.drama-rc-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.drama-rc-cast {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 70px;
+  min-width: 0;
+  text-align: center;
+}
+
+.drama-rc-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 58px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 35% 25%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.035) 70%),
+    rgba(255, 255, 255, 0.04);
+  box-shadow:
+    0 10px 22px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.drama-rc-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+}
+
+.drama-rc-avatar-empty {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.drama-rc-cast-name {
+  width: 100%;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-rc-cast-role {
+  width: 100%;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.43);
+  font-size: 10.5px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-rc-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  width: 92px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+}
+
+.drama-rc-cover {
+  position: relative;
+  display: block;
+  width: 92px;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.drama-rc-item:hover .drama-rc-cover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.4);
+  transform: translateY(-2px);
+}
+
+.drama-rc-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.drama-rc-cover-empty {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+}
+
+.drama-rc-name {
+  display: -webkit-box;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.38;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.drama-rc-sub {
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-rc-skeleton {
+  flex: none;
+  width: 92px;
+  aspect-ratio: 3 / 4;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 12px;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.05) 20%, rgba(255, 255, 255, 0.1) 40%, rgba(255, 255, 255, 0.05) 60%);
+  background-size: 220% 100%;
+  animation: drama-rc-shimmer 1.4s linear infinite;
+}
+
+@keyframes drama-rc-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+
+.drama-rc-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 2px;
+  color: rgba(255, 255, 255, 0.44);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.drama-rc-state button {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.82);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.drama-rc-state button:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+}
+
+.drama-rc-close:focus-visible,
+.drama-rc-item:focus-visible,
+.drama-rc-state button:focus-visible,
+.drama-right-card:focus-visible,
+.drama-right-scrim:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+/* ---------- 下载选择：收进剧场页内的玻璃抽屉，不再切回旧播放页 ---------- */
+/* 剧场主体带独立层叠上下文；下载选择打开时把主体整体抬到探索卡(z14)之上，避免探索卡压住弹窗 */
+.drama-page.theater-mode:has(.drama-download-layer) > .drama-body:not(.drama-body-loading) {
+  z-index: 20;
+}
+
+.drama-page.theater-mode:has(.drama-download-layer) .drama-right-card {
+  visibility: hidden;
+}
+
+/* 选集/下载打开时探索卡隐藏，别挡在面板上面 */
+.drama-page.theater-mode:has(.drama-inplayer-eps) .drama-right-card {
+  visibility: hidden;
+}
+
+/* 页面全宽（≥960）：右侧探索卡完全展示时把左侧与画面往左挤，收起时挤回来（动画） */
+.drama-page.theater-mode .drama-main {
+  transition: padding-right 0.34s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* 全屏播放时模糊封面背景常驻（控制栏隐藏也不消失），控制栏隐藏时只收敛控制元素和两侧栏 */
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) {
+  background: #07080c;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen)::before {
+  position: absolute;
+  inset: -8%;
+  z-index: 0;
+  background-image:
+    linear-gradient(180deg, rgba(6, 7, 11, 0.5) 0%, rgba(6, 7, 11, 0.12) 24%, rgba(6, 7, 11, 0.1) 66%, rgba(6, 7, 11, 0.55) 100%),
+    var(--theater-cover, none);
+  background-position: center, center 26%;
+  background-repeat: no-repeat;
+  background-size: cover, cover;
+  content: '';
+  filter: blur(14px) saturate(1.12) brightness(0.7);
+  opacity: 0.95;
+  pointer-events: none;
+  transition: opacity 0.24s ease;
+}
+
+/* 全屏：功能栏常驻；进度条/控制栏隐藏时功能栏自动落到底部左下角，出现时回原位 */
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls {
+  opacity: 1;
+  transform: none;
+  pointer-events: none;
+  background: transparent;
+}
+
+.drama-page.theater-mode .drama-main:not(.chrome-hidden) .drama-player:is(.fullscreen, :fullscreen) .drama-controls.show {
+  pointer-events: auto;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.drama-page.theater-mode .drama-main:not(.chrome-hidden) .drama-player:is(.fullscreen, :fullscreen) .drama-controls.show::before {
+  opacity: 1;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  transition: margin-bottom 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-progress,
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar,
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-comment-row {
+  transition:
+    opacity 0.22s ease,
+    max-height 0.26s cubic-bezier(0.22, 0.61, 0.36, 1),
+    margin 0.26s cubic-bezier(0.22, 0.61, 0.36, 1),
+    padding 0.26s cubic-bezier(0.22, 0.61, 0.36, 1),
+    transform 0.22s ease;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-progress {
+  max-height: 16px;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar {
+  max-height: 64px;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-comment-row {
+  max-height: 180px;
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-progress,
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-bar,
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-comment-row,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-progress,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-comment-row {
+  max-height: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-top,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top {
+  margin-bottom: 0;
+}
+
+.drama-download-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.drama-download-scrim {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: rgba(4, 5, 8, 0.64);
+  cursor: default;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.drama-page.theater-mode .drama-download-layer .drama-eps,
+.drama-page.theater-mode .drama-download-layer .drama-download-sheet {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  margin: 0;
+  padding: 24px 28px 18px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 250, 0.07) 0%, rgba(255, 255, 250, 0.025) 34%, rgba(255, 255, 250, 0.015) 100%),
+    linear-gradient(180deg, rgba(30, 32, 42, 0.96) 0%, rgba(14, 15, 21, 0.98) 100%);
+  box-shadow:
+    0 32px 96px rgba(0, 0, 0, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  color: #fff;
+  backdrop-filter: blur(26px) saturate(1.15);
+  -webkit-backdrop-filter: blur(26px) saturate(1.15);
+  --bg-primary: rgba(8, 10, 16, 0.72);
+  --bg-secondary: transparent;
+  --border: rgba(255, 255, 255, 0.09);
+  --hover-bg: rgba(255, 255, 255, 0.08);
+  --text-primary: rgba(255, 255, 255, 0.9);
+  --text-secondary: rgba(255, 255, 255, 0.5);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.drama-download-sheet .drama-eps-head {
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.drama-download-sheet .drama-eps-head h2 {
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 17px;
+}
+
+.drama-download-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.drama-download-close:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff;
+}
+
+.drama-download-sheet .drama-download-tools {
+  margin-top: 14px;
+  padding: 13px;
+  border-radius: 12px;
+}
+
+.drama-download-sheet .drama-ep-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+  padding: 2px 5px 2px 0;
+}
+
+.drama-download-sheet .drama-ep {
+  min-height: 40px;
+  border-color: rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.drama-download-sheet .drama-ep:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.drama-download-close:focus-visible,
+.drama-download-scrim:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+/* 选集 / 下载网格滚动条：细而弱 */
+.drama-download-sheet .drama-ep-grid,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.drama-download-sheet .drama-ep-grid::-webkit-scrollbar,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.drama-download-sheet .drama-ep-grid::-webkit-scrollbar-track,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid::-webkit-scrollbar-track {
+  background: transparent;
+}
+.drama-download-sheet .drama-ep-grid::-webkit-scrollbar-thumb,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.drama-download-sheet .drama-ep-grid::-webkit-scrollbar-thumb:hover,
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+@media (max-width: 760px) {
+  .drama-download-layer {
+    padding: 0;
+  }
+
+  .drama-page.theater-mode .drama-download-layer .drama-eps,
+  .drama-page.theater-mode .drama-download-layer .drama-download-sheet {
+    max-height: none;
+    padding: 18px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+    border-radius: 0;
+  }
+
+  .drama-download-sheet .drama-ep-grid {
+    grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  }
+}
+
+/* ---------- 加载 / 空态 ---------- */
+.drama-page.theater-mode > .drama-body.drama-body-loading {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+.drama-page.theater-mode .drama-body-loading .drama-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: min(calc(var(--video-h) * 9 / 16), 360px);
+  height: auto;
+}
+
+.drama-page.theater-mode .drama-player-skeleton {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: none;
+  aspect-ratio: 9 / 16;
+  border: 0;
+  border-radius: 16px;
+  background:
+    linear-gradient(115deg, rgba(255, 255, 255, 0.03) 20%, rgba(255, 255, 255, 0.09) 40%, rgba(255, 255, 255, 0.03) 60%),
+    rgba(255, 255, 255, 0.05);
+  background-size: 220% 100%, auto;
+}
+
+.drama-page.theater-mode .drama-skeleton-info {
+  padding: 4px 2px;
+}
+
+.drama-page.theater-mode .drama-skeleton-line {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.drama-page.theater-mode .drama-eps-skeleton {
+  display: none;
+}
+
+.drama-page.theater-mode > .empty-state {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 360px);
+  margin: 24vh auto 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.72);
+  text-align: center;
+}
+
+/* ---------- 全宽样式自动隐藏：选集胶囊、进度条与控制条跟随 .drama-main 的唤醒状态 ---------- */
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen),
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-media-stage {
+  cursor: none;
+}
+
+@media (min-width: 761px) {
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-bigplay {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.58);
+    font-size: clamp(58px, 9vw, 76px);
+    filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.45));
+    pointer-events: none;
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-bigplay > svg {
+    width: 1em;
+    height: 1em;
+  }
+}
+
+/* ---------- 播放器全屏 / 非剧场模式的底部抽屉 ---------- */
+@media (max-width: 720px) {
+  .drama-page .drama-fs-drawer {
+    padding: 18px 14px 12px;
+  }
+
+  .drama-fs-drawer-title h3 {
+    font-size: 16px;
+  }
+
+  .drama-fs-drawer-sub {
+    margin-top: 14px;
+  }
+
+  .drama-fs-drawer-sub h4 {
+    font-size: 15px;
+  }
+
+  .drama-page .drama-fs-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .drama-page .drama-fs-ep {
+    height: 36px;
+    font-size: 12px;
+  }
+}
+
+/* ---------- 窄于宽屏档时收窄左列，保证画面仍是主角 ---------- */
+@media (max-width: 959px) {
+  .drama-page.theater-mode {
+    --side-gap: clamp(12px, 1.2vw, 24px);
+  }
+
+  .drama-page.theater-mode .drama-left,
+  .drama-page.theater-mode .drama-left-panel {
+    max-width: 300px;
+  }
+
+  .drama-page.theater-mode .drama-left-panel {
+    padding: 12px;
+    border-radius: 18px;
+  }
+
+  .drama-page.theater-mode .drama-panel-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .drama-page.theater-mode .drama-action-btn-wide,
+  .drama-page.theater-mode .drama-action-btn-source {
+    grid-column: auto;
+  }
+
+  .drama-page.theater-mode .drama-action-btn {
+    height: 34px;
+  }
+
+  /* 左列变窄后分隔点收紧，保证「第 N 集 · 播放 · 追剧」仍是一行 */
+  .drama-page.theater-mode .drama-meta-item + .drama-meta-item::before {
+    margin: 0 4px;
+  }
+}
+
+@media (max-width: 959px) {
+  .drama-page.theater-mode {
+    --theater-pad-x: 12px;
+    --side-gap: 10px;
+  }
+
+  .drama-page.theater-mode .drama-left,
+  .drama-page.theater-mode .drama-left-panel {
+    max-width: 260px;
+  }
+
+  .drama-page.theater-mode .drama-left-panel {
+    padding: 10px;
+  }
+
+  .drama-page.theater-mode .drama-action-btn {
+    gap: 6px;
+    padding: 0 9px;
+  }
+
+  .drama-page.theater-mode .drama-meta-stats {
+    font-size: 11.5px;
+  }
+
+  .drama-page.theater-mode .drama-meta-item + .drama-meta-item::before {
+    margin: 0 2px;
+  }
+}
+
+@media (max-height: 720px) {
+  .drama-page.theater-mode {
+    --theater-pad-y: 12px;
+    --side-gap: 16px;
+  }
+
+  .drama-page.theater-mode .drama-left {
+    gap: 6px;
+  }
+
+  .drama-page.theater-mode .drama-left-back {
+    margin-bottom: 2px;
+  }
+
+  .drama-page.theater-mode .drama-left-title {
+    font-size: clamp(23px, 2vw, 30px);
+  }
+
+  .drama-page.theater-mode .drama-panel-meta {
+    gap: 3px;
+    margin-top: 9px;
+  }
+
+  .drama-page.theater-mode .drama-left-panel {
+    padding: 10px;
+    border-radius: 16px;
+  }
+
+  .drama-page.theater-mode .drama-action-btn {
+    height: 34px;
+  }
+
+  .drama-page.theater-mode .drama-panel-intro {
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+
+  .drama-page.theater-mode .drama-panel-nav {
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+
+  .drama-page.theater-mode .drama-navbtn {
+    height: 32px;
+  }
+
+  .drama-page.theater-mode .drama-nav-exit {
+    width: 32px;
+  }
+
+  .drama-right-body {
+    padding: 13px 14px 12px 18px;
+  }
+
+  .drama-rc-head {
+    padding-bottom: 10px;
+  }
+
+  .drama-rc-title {
+    font-size: 18px;
+  }
+
+  .drama-rc-avatar {
+    width: 50px;
+    height: 50px;
+  }
+
+  .drama-rc-cast {
+    width: 62px;
+  }
+
+  .drama-rc-scroll {
+    margin-top: 12px;
+    gap: 14px;
+  }
+}
+
+@media (max-height: 520px) {
+  .drama-page.theater-mode .drama-left-panel {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-page .drama-fs-drawer.theater-sheet,
+  .drama-inplayer-scrim,
+  .drama-rc-skeleton {
+    animation: none;
+  }
+
+  .drama-right-card,
+  .drama-right-scrim,
+  .drama-rc-cover,
+  .drama-left-panel,
+  .drama-left-panel > :not(.drama-left-peek),
+  .drama-player:is(.fullscreen, :fullscreen)::before,
+  .drama-player:is(.fullscreen, :fullscreen) .drama-controls::before,
+  .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-player:is(.fullscreen, :fullscreen) .drama-controls-progress,
+  .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar,
+  .drama-player:is(.fullscreen, :fullscreen) .drama-comment-row {
+    transition: none;
+  }
+}
+
+
+/* ============================================================
+   Theater 响应式三栏联动 · 统一重写
+   ┌ 左简介栏 ┐  ┌ 播放器 ┐  ┌ 右探索栏 ┐
+   默认：左栏完整 + 播放器居中 + 右栏贴边露内容
+   点右：右栏完整展开 + 播放器紧贴 + 左栏滑成贴边 peek
+   点左/关闭右：平滑回到默认
+   ============================================================ */
+
+/* 窄屏：保持原有 head / panel 网格行为 */
+.drama-left-group {
+  display: contents;
+}
+
+/* 竖屏保高、横屏保宽 */
+.drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) {
+  flex: none;
+  width: auto;
+  height: min(100cqh, calc(100cqw * 16 / 9));
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  aspect-ratio: 9 / 16;
+}
+.drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) {
+  flex: none;
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  aspect-ratio: 16 / 9;
+}
+.drama-page.theater-mode .drama-player.portrait video,
+.drama-page.theater-mode .drama-player.portrait .drama-video-el {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain;
+}
+.drama-page.theater-mode.landscape-mode .drama-player video,
+.drama-page.theater-mode.landscape-mode .drama-player .drama-video-el {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain;
+}
+
+@media (min-width: 960px) {
+  .drama-page.theater-mode {
+    --th-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+    --th-dur: 0.38s;
+    --th-gap: clamp(12px, 1vw, 16px);
+    --left-col: clamp(340px, 30%, 440px);
+    --left-peek: clamp(132px, 10vw, 170px);
+    --right-peek: clamp(140px, 11.5vw, 188px);
+    --explore-max: 1100px;
+    --explore-gap: 14px;
+  }
+
+  /* 主舞台：两列网格。右栏关闭时保留左列；右栏打开时左列收起、播放器占满整行 */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) {
+    position: relative;
+    display: grid;
+    grid-template-areas: none;
+    grid-template-columns: var(--left-col) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: var(--th-gap);
+    row-gap: 0;
+    align-items: stretch;
+    width: 100%;
+    max-width: 1640px;
+    height: 100%;
+    margin: 0 auto;
+    transition:
+      grid-template-columns var(--th-dur) var(--th-ease),
+      column-gap var(--th-dur) var(--th-ease);
+  }
+
+  /* 左栏整体（返回+标题+玻璃简介面板） */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: var(--left-col);
+    max-width: var(--left-col);
+    height: 100%;
+    min-width: 0;
+    transform: translateX(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.24s ease,
+      visibility 0s linear 0s;
+    will-change: transform;
+  }
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left {
+    flex: none;
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    width: 100%;
+    max-width: 100%;
+    transition: none !important;
+  }
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left-title {
+    font-size: clamp(28px, 2.1vw, 36px);
+    line-height: 1.26;
+  }
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: static !important;
+    inset: auto !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    z-index: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    padding: 20px 20px 18px !important;
+    border-radius: 22px;
+    overflow: hidden;
+    transition: none !important;
+  }
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left-panel > :not(.drama-left-peek) {
+    width: 100%;
+    min-width: calc(var(--left-col) - 40px) !important;
+    opacity: 1 !important;
+  }
+  .drama-page.theater-mode .drama-panel-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+  .drama-page.theater-mode .drama-action-btn-wide,
+  .drama-page.theater-mode .drama-action-btn-source {
+    grid-column: 1 / -1 !important;
+  }
+  .drama-page.theater-mode .drama-panel-meta,
+  .drama-page.theater-mode .drama-panel-intro,
+  .drama-page.theater-mode .drama-panel-nav {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  /* 播放器舞台 */
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-main {
+    grid-area: 1 / 2 / 2 / 3;
+    position: relative;
+    z-index: 4;
+    display: flex;
+    container-type: size;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    --main-pad-left: 0px;
+    --main-pad-right: max(0px, calc(var(--right-peek) - var(--theater-pad-x) + var(--explore-gap)));
+    padding: 0 var(--main-pad-right) 0 0 !important;
+    transition: padding var(--th-dur) var(--th-ease);
+  }
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) > .drama-main:has(> .drama-player:is(.fullscreen, :fullscreen)) {
+    container-type: normal;
+  }
+
+  /* 右探索栏：默认贴右侧露出一截内容，展开为大卡片 */
+  .drama-page.theater-mode > .drama-right-card {
+    position: absolute;
+    top: var(--theater-pad-y);
+    right: 0;
+    bottom: var(--theater-pad-y);
+    z-index: 14;
+    display: flex;
+    width: min(
+      var(--explore-max),
+      max(260px, var(--right-peek), calc(100% - var(--theater-pad-x) - var(--left-peek) - var(--video-w) - 28px))
+    );
+    min-width: 0;
+    max-width: none;
+    height: auto;
+    cursor: pointer;
+    transform: translateX(calc(100% - var(--right-peek)));
+    opacity: 0.96;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.22s ease,
+      box-shadow 0.3s ease;
+    will-change: transform;
+  }
+  .drama-page.theater-mode > .drama-right-card:hover:not(.is-open) {
+    transform: translateX(calc(100% - var(--right-peek) - 8px));
+  }
+  .drama-page.theater-mode > .drama-right-card.is-open {
+    transform: translateX(0);
+    opacity: 1;
+    cursor: default;
+    box-shadow:
+      -40px 0 100px rgba(0, 0, 0, 0.62),
+      inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  }
+  .drama-page.theater-mode > .drama-right-card:not(.is-open) .drama-right-body {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: none;
+  }
+  .drama-page.theater-mode > .drama-right-card.is-open .drama-right-body {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .drama-page.theater-mode > .drama-right-card .drama-right-peek {
+    display: none;
+  }
+
+  /* 点击右探索栏：左列让位，左栏滑到贴边 peek；播放器居中且与两侧保持 14px */
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(> .drama-right-card.is-open) > .drama-body:not(.drama-body-loading) {
+    grid-template-columns: 0px minmax(0, 1fr);
+    column-gap: 0px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(> .drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    transform: translateX(calc(-100% + var(--left-peek)));
+    opacity: 0.96;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(> .drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-main {
+    --th-card-open: min(
+      var(--explore-max),
+      max(260px, var(--right-peek), calc(100% + var(--theater-pad-x) - var(--left-peek) - var(--video-w) - 28px))
+    );
+    --main-pad-right: calc(var(--th-card-open) - var(--theater-pad-x) + var(--explore-gap));
+    --main-pad-left: calc(var(--left-peek) + var(--explore-gap));
+    padding-left: var(--main-pad-left) !important;
+    padding-right: var(--main-pad-right) !important;
+    justify-content: center !important;
+  }
+
+  /* 全屏播放：封面模糊常驻；两侧栏作为附随层，只在控制栏/按钮状态允许时出现 */
+  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) {
+    width: 100vw !important;
+    height: 100dvh !important;
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+  }
+  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-video-el,
+  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) video {
+    width: 100% !important;
+    height: 100% !important;
+    max-width: 100% !important;
+    max-height: 100% !important;
+    object-fit: contain;
+  }
+
+  /* 全屏横屏：左右栏为可开关的侧边玻璃抽屉，默认关闭；底部留出控制条 */
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: clamp(72px, 12vh, 96px);
+    z-index: 940;
+    display: flex;
+    flex-direction: column;
+    width: clamp(300px, 25vw, 368px);
+    max-width: clamp(300px, 25vw, 368px);
+    height: auto;
+    padding: 22px 22px 18px;
+    border-radius: 0 22px 22px 0;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 250, 0.055) 0%, rgba(255, 255, 250, 0.018) 36%, rgba(255, 255, 250, 0.008) 100%),
+      linear-gradient(180deg, rgba(24, 26, 35, 0.82) 0%, rgba(10, 11, 17, 0.92) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-left: 0;
+    box-shadow: 28px 0 72px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(28px) saturate(1.16);
+    -webkit-backdrop-filter: blur(28px) saturate(1.16);
+    overflow: hidden;
+    transform: translateX(-100%);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.24s ease,
+      visibility 0s linear var(--th-dur);
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-body:not(.drama-body-loading) > .drama-left-group.is-open {
+    transform: translateX(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.24s ease,
+      visibility 0s linear 0s;
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-right-card {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: clamp(72px, 12vh, 96px);
+    z-index: 940;
+    width: clamp(300px, 25vw, 368px);
+    max-width: clamp(300px, 25vw, 368px);
+    height: auto;
+    border-radius: 22px 0 0 22px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-right: 0;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 250, 0.055) 0%, rgba(255, 255, 250, 0.018) 36%, rgba(255, 255, 250, 0.008) 100%),
+      linear-gradient(180deg, rgba(24, 26, 35, 0.82) 0%, rgba(10, 11, 17, 0.92) 100%);
+    box-shadow: -28px 0 72px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(28px) saturate(1.16);
+    -webkit-backdrop-filter: blur(28px) saturate(1.16);
+    overflow: hidden;
+    transform: translateX(100%);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.24s ease,
+      visibility 0s linear var(--th-dur);
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-right-card.is-open {
+    transform: translateX(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      transform var(--th-dur) var(--th-ease),
+      opacity 0.24s ease,
+      visibility 0s linear 0s;
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left-panel {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-left-group .drama-left-title {
+    font-size: clamp(22px, 2vw, 30px);
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-right-card .drama-right-body {
+    padding: 22px 22px 18px;
+    overflow-y: auto;
+  }
+
+  /* 全屏竖屏：两侧栏占满视频左右安全区，整条竖栏撑满高度，不盖住视频 */
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) {
+    --fs-video-w: min(100vw, calc(100dvh * var(--drama-video-ratio, 0.5625)));
+    --fs-side-w: max(0px, calc((100vw - var(--fs-video-w)) / 2));
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--fs-side-w);
+    max-width: var(--fs-side-w);
+    height: 100dvh;
+    padding: clamp(20px, 3vh, 34px) clamp(20px, 2.3vw, 36px);
+    border: 0;
+    border-right: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) > .drama-right-card {
+    top: 0;
+    bottom: 0;
+    width: var(--fs-side-w);
+    max-width: var(--fs-side-w);
+    height: 100dvh;
+    border: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) > .drama-right-card.is-open {
+    box-shadow:
+      -20px 0 56px rgba(0, 0, 0, 0.28),
+      inset 1px 0 0 rgba(255, 255, 255, 0.06);
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) .drama-right-card .drama-right-body {
+    padding: clamp(20px, 3vh, 34px) clamp(20px, 2.3vw, 36px);
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) .drama-left-group > .drama-left-panel > :not(.drama-left-peek) {
+    max-width: none;
+    margin: 0;
+  }
+  /* 竖屏全屏时播放器本身收成居中的 9:16，控制条铺满播放器即可，不再重复扣侧栏宽度 */
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) .drama-player.portrait:is(.fullscreen, :fullscreen) .drama-controls {
+    left: 0;
+    right: 0;
+  }
+  .drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) .drama-player.portrait:is(.fullscreen, :fullscreen) .drama-controls-top {
+    justify-content: center;
+  }
+
+  /* 全屏中只有打开选集/下载面板时才收起两侧栏；进度条/控制栏隐藏不影响「简」「探」侧栏状态 */
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)):has(.drama-inplayer-eps) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    transform: translateX(-100%) !important;
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)):has(.drama-inplayer-eps) > .drama-right-card {
+    transform: translateX(100%) !important;
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
+
+/* 窄桌面宽度：侧栏略收，保持中间画面与两侧呼吸感 */
+@media (min-width: 960px) and (max-width: 1199px) {
+  .drama-page.theater-mode {
+    --left-col: clamp(260px, 28vw, 320px);
+    --left-peek: clamp(112px, 10vw, 144px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-body,
+  .drama-left-group,
+  .drama-main,
+  .drama-right-card {
+    transition: none !important;
+  }
+}
+
+/* ============================================================
+   横屏剧场适配
+   · 标题在上，16:9 视频全宽展开
+   · 简介玻璃栏移到视频下方，内部紧凑双列
+   · 右探索栏保持右侧贴边；点击后作为浮层覆盖，不挤视频
+   · 全屏横屏沿用浮层抽屉交互
+   ============================================================ */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) {
+    --land-right: max(0px, calc(var(--right-peek) - var(--theater-pad-x) + var(--explore-gap)));
+  }
+
+  /* 滚动内容留在 body 内，右探索浮层仍锚在页面右侧 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading),
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(> .drama-right-card.is-open) > .drama-body:not(.drama-body-loading) {
+    position: relative;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: auto max-content max-content;
+    grid-template-areas:
+      'land-head'
+      'land-stage'
+      'land-info';
+    column-gap: 0 !important;
+    row-gap: 12px;
+    align-content: start;
+    align-items: start;
+    width: 100%;
+    max-width: 1640px;
+    height: 100%;
+    min-height: 0;
+    margin: 0 auto;
+    padding: 0 0 18px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  /* 合并容器在横屏下展开为独立网格项：标题→视频→简介 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    display: contents !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: stretch;
+    width: 100%;
+    max-width: 100%;
+    padding: 0 2px;
+    gap: 6px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group .drama-left-title {
+    font-size: clamp(28px, 2.5vw, 42px);
+    line-height: 1.2;
+  }
+
+  /* 视频舞台：占满可用宽度，仅给右侧探索贴边留出 14px 安全间距 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main,
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):has(> .drama-right-card.is-open) > .drama-body:not(.drama-body-loading) > .drama-main {
+    grid-column: 1;
+    grid-row: 2;
+    position: relative;
+    z-index: 4;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    container-type: normal !important;
+    width: 100%;
+    height: auto !important;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0 var(--land-right) 0 0 !important;
+    overflow: visible;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-player:not(.fullscreen):not(:fullscreen) {
+    flex: none;
+    width: 100% !important;
+    height: auto !important;
+    max-width: 100%;
+    max-height: none !important;
+    margin: 0;
+    aspect-ratio: 16 / 9;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.1),
+      0 14px 30px -24px rgba(0, 0, 0, 0.5);
+  }
+
+  /* 简介玻璃栏：视频下方横向紧凑排版 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel {
+    grid-column: 1;
+    grid-row: 3;
+    display: grid !important;
+    grid-template-columns: clamp(260px, 28%, 340px) minmax(0, 1fr);
+    grid-template-areas:
+      'actions intro'
+      'meta intro'
+      'nav intro';
+    align-content: start;
+    align-items: start;
+    gap: 12px 22px;
+    width: calc(100% - var(--land-right)) !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0;
+    max-height: none;
+    margin: 0;
+    padding: 16px 20px 18px !important;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 20px;
+    background: linear-gradient(180deg, rgba(28, 30, 40, 0.94) 0%, rgba(16, 17, 23, 0.97) 100%);
+    box-shadow:
+      0 12px 26px -20px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(18px) saturate(1.12);
+    -webkit-backdrop-filter: blur(18px) saturate(1.12);
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel > :not(.drama-left-peek) {
+    min-width: 0 !important;
+    width: 100%;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-notes {
+    grid-column: 1 / -1;
+    margin-bottom: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions {
+    grid-area: actions;
+    width: 100%;
+    gap: 10px !important;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-meta {
+    grid-area: meta;
+    margin-top: 0;
+    padding: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-intro {
+    grid-area: intro;
+    min-height: 0;
+    max-height: 210px;
+    margin-top: 0;
+    padding-top: 0;
+    padding-right: 6px;
+    padding-left: 22px;
+    overflow-y: auto;
+    border-top: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.1);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-intro-head {
+    margin-bottom: 8px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-intro h2 {
+    color: rgba(255, 255, 255, 0.68);
+    font-size: 12px;
+    letter-spacing: 0.14em;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-intro p {
+    max-width: none;
+    padding-right: 0;
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 14px;
+    line-height: 1.78;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-meta-facts {
+    color: rgba(255, 255, 255, 0.64);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-meta-facts .drama-meta-item:first-child {
+    color: rgba(255, 255, 255, 0.9);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-meta-stats {
+    color: rgba(255, 255, 255, 0.7);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-meta-stats .drama-meta-item.is-current {
+    color: #fff;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-meta-item + .drama-meta-item::before {
+    color: rgba(255, 255, 255, 0.32);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.94);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn .anticon {
+    color: rgba(255, 255, 255, 0.82);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn em {
+    color: rgba(255, 255, 255, 0.62);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn:hover:not(:disabled) .anticon {
+    color: #fff;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn.fav-on {
+    border-color: rgba(255, 207, 102, 0.42);
+    background: rgba(255, 207, 102, 0.15);
+    color: #ffe2a1;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn.fav-on .anticon,
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-actions .drama-action-btn.fav-on em {
+    color: #ffd77a;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-notes .drama-panel-note {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.07);
+    color: rgba(255, 255, 255, 0.86);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-notes .drama-panel-note.warn {
+    border-color: rgba(255, 110, 110, 0.35);
+    background: rgba(255, 90, 90, 0.16);
+    color: #ffc4c4;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-nav {
+    grid-area: nav;
+    margin-top: 0;
+    padding-top: 0;
+    gap: 8px;
+    border-top: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-navbtn {
+    height: 40px;
+    font-size: 13px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-nav .drama-navbtn {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.94);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-nav .drama-navbtn .anticon {
+    color: rgba(255, 255, 255, 0.82);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-panel-nav .drama-navbtn:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+
+  /* 右探索栏：横屏下始终浮在右侧，点击展开覆盖视频，不改变布局 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-right-card {
+    z-index: 30;
+  }
+}
+
+/* ============================================================
+   非播放器全屏：横屏 / 竖屏剧场内的选集与下载弹层
+   · 贴合实际播放器范围，不再铺满主区、压住侧栏或下方简介
+   · 横屏对齐 16:9 播放器，竖屏对齐居中的 9:16 播放器
+   ============================================================ */
+@media (min-width: 761px) {
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps {
+    z-index: 12;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps {
+    left: 0;
+    right: var(--land-right);
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps {
+    left: var(--main-pad-left, 0px);
+    right: var(--main-pad-right, max(0px, calc(var(--right-peek) - var(--theater-pad-x) + var(--explore-gap))));
+  }
+
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    max-height: min(64%, 420px);
+    margin: 0 0 8px;
+    padding: 20px 14px 10px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 18px;
+    box-shadow:
+      0 16px 40px -20px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    width: calc(100% - 16px);
+    max-height: min(62%, 380px);
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    width: min(calc(100cqh * 9 / 16 - 12px), calc(100cqw - 12px));
+    max-height: min(64%, 500px);
+    margin-bottom: 10px;
+    padding: 18px 12px 10px;
+  }
+
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet::before {
+    top: 7px;
+    width: 30px;
+    height: 3px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-drawer-title h3 {
+    font-size: 14px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-drawer-title p {
+    margin-top: 3px;
+    font-size: 10.5px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-close {
+    width: 26px;
+    height: 26px;
+    font-size: 11px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-drawer-sub {
+    margin-top: 9px;
+    padding-bottom: 6px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-grid {
+    gap: 6px;
+    padding: 2px 2px 8px 0;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-ep {
+    height: 34px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-fs-foot {
+    padding-top: 7px;
+  }
+  .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet .drama-download-tools {
+    margin: 0 auto 8px;
+    padding: 6px 10px;
+  }
+}
+
+/* ============================================================
+   剧场新版：左侧信息栏、播放器功能圆钮、右侧栏顺序
+   ============================================================ */
+
+/* ---------- 左侧信息栏：标题 + 封面 + 元信息 + 简介 ---------- */
+.drama-page.theater-mode .drama-left-panel {
+  display: flex !important;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 18px 16px !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(28, 30, 40, 0.92) 0%, rgba(16, 17, 23, 0.96) 100%) !important;
+  box-shadow:
+    0 12px 26px -18px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(20px) saturate(1.14);
+  -webkit-backdrop-filter: blur(20px) saturate(1.14);
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-title {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(22px, 2vw, 30px);
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: clamp(150px, 23vh, 210px);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: 0 10px 22px -14px rgba(0, 0, 0, 0.55);
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover-empty {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 0;
+  padding: 0;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-line {
+  color: rgba(255, 255, 255, 0.64);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-facts .drama-meta-item:first-child {
+  color: rgba(255, 255, 255, 0.9);
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats {
+  color: rgba(255, 255, 255, 0.7);
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item.is-current {
+  color: #fff;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-item + .drama-meta-item::before {
+  color: rgba(255, 255, 255, 0.32);
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-intro {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  margin-top: 0;
+  padding: 12px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-intro p {
+  flex: none;
+  margin: 0;
+  padding-right: 4px;
+  overflow: visible;
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 13.5px;
+  line-height: 1.82;
+}
+
+@media (min-width: 960px) {
+  /* 横屏面板：封面 | 标题与元信息 || 简介 */
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel {
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1fr);
+    grid-template-areas: 'head intro';
+    align-content: start;
+    align-items: start;
+    gap: 12px 22px;
+    padding: 14px 20px 15px !important;
+    border-radius: 18px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-head {
+    grid-area: head;
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    grid-template-areas:
+      'cover title'
+      'cover meta';
+    column-gap: 14px;
+    row-gap: 6px;
+    align-items: start;
+    align-content: start;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-title {
+    grid-area: title;
+    font-size: clamp(19px, 1.65vw, 25px);
+    line-height: 1.25;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-cover {
+    grid-area: cover;
+    width: 88px;
+    height: 118px;
+    border-radius: 12px;
+    box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.55);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-meta {
+    grid-area: meta;
+    margin-top: 0;
+    padding: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-intro {
+    grid-area: intro;
+    align-self: stretch;
+    max-height: 132px;
+    margin-top: 0;
+    padding: 0 6px 0 22px;
+    border-top: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-intro p {
+    color: rgba(255, 255, 255, 0.84);
+    font-size: 13.5px;
+    line-height: 1.78;
+  }
+}
+
+/* ---------- 右侧栏顺序：演职人员 → 猜你喜欢 → 其他改编 ---------- */
+.drama-page.theater-mode .drama-rc-scroll > .drama-rc-cast-section {
+  order: 1;
+}
+.drama-page.theater-mode .drama-rc-scroll > .drama-rc-recs-section {
+  order: 2;
+}
+.drama-page.theater-mode .drama-rc-scroll > .drama-rc-other-section {
+  order: 3;
+}
+
+/* ---------- 播放器：原著入口 + 选集胶囊 + 五个圆形功能钮 ---------- */
+.drama-novel-inplayer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 4px);
+  height: 24px;
+  margin: 0 2px 7px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(14, 16, 22, 0.52);
+  color: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.drama-novel-inplayer:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(28, 30, 40, 0.82);
+  color: #fff;
+}
+.drama-novel-inplayer .anticon {
+  flex: none;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
+.drama-novel-inplayer > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-controls-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 2px 9px;
+}
+
+.drama-act-btn {
+  display: inline-flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 50px;
+  height: 50px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 50%;
+  background: rgba(14, 16, 22, 0.56);
+  color: rgba(255, 255, 255, 0.94);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+.drama-act-btn .anticon {
+  flex: none;
+  font-size: 16px;
+  line-height: 1;
+}
+.drama-act-btn .drama-act-label {
+  max-width: 44px;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drama-act-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(28, 30, 40, 0.84);
+  color: #fff;
+  transform: translateY(-1px);
+}
+.drama-act-btn:hover:not(:disabled) .drama-act-label {
+  color: #fff;
+}
+.drama-act-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+.drama-act-btn.liked {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, rgba(14, 16, 22, 0.56));
+  color: var(--accent);
+}
+.drama-act-btn.liked .drama-act-label {
+  color: var(--accent);
+}
+.drama-act-btn.fav-on {
+  border-color: rgba(255, 207, 102, 0.46);
+  background: rgba(255, 207, 102, 0.15);
+  color: #ffd77a;
+}
+.drama-act-btn.fav-on .drama-act-label {
+  color: #ffe2a1;
+}
+.drama-act-btn.drama-act-danmaku .drama-act-glyph {
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+.drama-act-btn.drama-act-danmaku.liked .drama-act-glyph {
+  color: var(--accent);
+}
+
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  gap: 12px;
+}
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-act-btn {
+  width: 52px;
+  height: 52px;
+}
+.drama-page.theater-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) .drama-player.portrait:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  justify-content: center;
+}
+
+/* 全屏：功能栏常驻；控制条隐藏时进度条/底栏收起，功能栏留在左下角 */
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-novel-inplayer {
+  max-height: 26px;
+  transition:
+    opacity 0.22s ease,
+    max-height 0.26s cubic-bezier(0.22, 0.61, 0.36, 1),
+    margin 0.26s cubic-bezier(0.22, 0.61, 0.36, 1),
+    padding 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  transition: margin-bottom 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-novel-inplayer,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-novel-inplayer {
+  max-height: 0;
+  height: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+}
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-actions,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  margin-bottom: 0;
+}
+
+/* ---------- 播放器右侧切集条：上一集 / 下一集常驻，原选集钮换横竖屏 ---------- */
+.drama-ep-rail-btn.drama-ep-rail-mode {
+  margin-top: 8px;
+  background: rgba(22, 22, 25, 0.86);
+}
+
+@media (min-width: 761px) {
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+    display: flex;
+  }
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+    right: 14px;
+    z-index: 6;
+    gap: 8px;
+  }
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+  }
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail-count {
+    font-size: 11px;
+  }
+}
+@media (max-width: 760px) {
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .drama-page.theater-mode .drama-controls-actions,
+  .drama-page.theater-mode .drama-novel-inplayer {
+    display: none !important;
+  }
+}
+
+/* ============================================================
+   竖屏左栏精修：封面电影感裁切、信息胶囊化、卡片贴合内容
+   ============================================================ */
+
+/* 竖屏非全屏：左栏卡片按内容高度自适应，不再留下大片空白卡面 */
+@media (min-width: 960px) {
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel {
+    flex: 0 1 auto;
+    height: auto !important;
+    max-height: calc(100% - 48px);
+  }
+}
+
+/* 标题：收一点字号、稳住层级，不与封面抢视觉 */
+.drama-page.theater-mode .drama-left-panel .drama-panel-title {
+  color: rgba(255, 255, 255, 0.98);
+  font-size: clamp(21px, 1.55vw, 24px);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.015em;
+  text-shadow: none;
+}
+
+/* 封面：保持横幅比例，裁切焦点上移，底部渐隐融入卡片 */
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover {
+  height: clamp(140px, 21vh, 190px);
+  border-color: rgba(255, 255, 255, 0.09);
+  border-radius: 16px;
+  box-shadow:
+    0 12px 26px -16px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover img {
+  object-position: center 22%;
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-cover::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 42%;
+  background: linear-gradient(180deg, rgba(21, 23, 31, 0) 0%, rgba(21, 23, 31, 0.86) 100%);
+  content: '';
+  pointer-events: none;
+}
+
+/* 剧集规格：做成一行轻胶囊，替代裸文本 */
+.drama-page.theater-mode .drama-left-panel .drama-panel-meta {
+  gap: 8px;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 11.5px;
+  line-height: 1;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-facts .drama-meta-item {
+  display: inline-flex;
+  align-items: center;
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-facts .drama-meta-item:first-child {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: color-mix(in srgb, var(--accent) 55%, #fff);
+  font-weight: 600;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-facts .drama-meta-item + .drama-meta-item::before,
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item + .drama-meta-item::before {
+  display: none;
+}
+
+/* 当前集数据：收成一条带细描边的数据条，当前集做视觉锚点 */
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 4px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 11.5px;
+  letter-spacing: 0.015em;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item {
+  color: rgba(255, 255, 255, 0.68);
+  line-height: 1.45;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item.is-current {
+  margin-right: 10px;
+  padding-right: 10px;
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-weight: 600;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item:nth-child(3) {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* 简介：拉开行距与字距，弱化裸段落，保留分界线 */
+.drama-page.theater-mode .drama-left-panel .drama-panel-intro {
+  margin-top: 2px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+.drama-page.theater-mode .drama-left-panel .drama-panel-intro p {
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 14px;
+  line-height: 1.86;
+  letter-spacing: 0.01em;
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+
+/* ============================================================
+   响应式精修：拖动窗体宽度时保持舒展不挤压
+   ============================================================ */
+
+/* 当前集数据：圆点分隔，窄栏换行也不会出现悬空竖线 */
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 11.5px;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item,
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item.is-current,
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item:nth-child(3) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 400;
+  line-height: 1.45;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item.is-current {
+  color: #fff;
+  font-weight: 600;
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item::before,
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item + .drama-meta-item::before {
+  display: inline-block;
+  flex: none;
+  width: 4px;
+  height: 4px;
+  margin: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.32);
+  color: transparent;
+  font-size: 0;
+  content: '';
+}
+.drama-page.theater-mode .drama-left-panel .drama-meta-stats .drama-meta-item.is-current::before {
+  background: var(--accent);
+}
+
+/* 窄播放器：原著条、选集胶囊和五个功能圆钮一起缩小，避免盖满画面 */
+@container (max-width: 480px) {
+  .drama-page.theater-mode .drama-novel-inplayer {
+    height: 21px;
+    margin-bottom: 6px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+  .drama-page.theater-mode .drama-controls-top {
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+  .drama-page.theater-mode .drama-pick-pill {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  .drama-page.theater-mode .drama-controls-actions {
+    gap: 7px;
+    margin-bottom: 7px;
+  }
+  .drama-page.theater-mode .drama-act-btn {
+    width: 42px;
+    height: 42px;
+  }
+  .drama-page.theater-mode .drama-act-btn .anticon {
+    font-size: 14px;
+  }
+  .drama-page.theater-mode .drama-act-btn .drama-act-label {
+    max-width: 38px;
+    font-size: 8.5px;
+  }
+  .drama-page.theater-mode .drama-act-btn.drama-act-danmaku .drama-act-glyph {
+    font-size: 14px;
+  }
+}
+@container (max-width: 360px) {
+  .drama-page.theater-mode .drama-novel-inplayer {
+    height: 19px;
+    margin-bottom: 5px;
+    padding: 0 7px;
+    font-size: 9.5px;
+  }
+  .drama-page.theater-mode .drama-pick-pill {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+  .drama-page.theater-mode .drama-pick-pill em {
+    display: none;
+  }
+  .drama-page.theater-mode .drama-controls-actions {
+    gap: 4px;
+    margin-bottom: 5px;
+  }
+  .drama-page.theater-mode .drama-act-btn {
+    width: 36px;
+    height: 36px;
+    gap: 1px;
+  }
+  .drama-page.theater-mode .drama-act-btn .anticon {
+    font-size: 12px;
+  }
+  .drama-page.theater-mode .drama-act-btn .drama-act-label {
+    max-width: 33px;
+    font-size: 7.5px;
+  }
+  .drama-page.theater-mode .drama-act-btn.drama-act-danmaku .drama-act-glyph {
+    font-size: 12px;
+  }
+}
+
+/* 窄于 1251px：探索栏改为贴边竖签 + 点击滑出，释放主区宽度 */
+@media (min-width: 761px) and (max-width: 1250px) {
+  .drama-page.theater-mode {
+    --right-peek: 64px;
+    --left-peek: 64px;
+    --explore-gap: 14px;
+    --left-col: clamp(230px, 30%, 300px);
+  }
+
+  .drama-page.theater-mode > .drama-right-card {
+    position: absolute;
+    top: var(--theater-pad-y);
+    right: 0;
+    bottom: var(--theater-pad-y);
+    z-index: 40;
+    display: flex;
+    width: min(340px, 82vw);
+    min-width: 0;
+    max-width: calc(100% - 28px);
+    height: auto;
+    overflow: hidden;
+    border-radius: 18px 0 0 18px;
+    transform: translateX(calc(100% - 64px));
+    box-shadow:
+      -18px 0 46px -20px rgba(0, 0, 0, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    transition: transform 0.3s cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 0.3s ease;
+  }
+  .drama-page.theater-mode > .drama-right-card.is-open {
+    transform: translateX(0);
+    cursor: default;
+    box-shadow:
+      -28px 0 70px rgba(0, 0, 0, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+  .drama-page.theater-mode > .drama-right-card .drama-right-body {
+    padding: 18px 16px 14px 20px;
+  }
+  .drama-page.theater-mode > .drama-right-card:not(.is-open) .drama-right-body {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .drama-page.theater-mode > .drama-right-card:not(.is-open) .drama-right-peek {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    color: rgba(255, 255, 255, 0.78);
+    pointer-events: none;
+  }
+  .drama-page.theater-mode > .drama-right-card:not(.is-open) .drama-right-peek-label {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.22em;
+    line-height: 1;
+    writing-mode: vertical-rl;
+  }
+  .drama-page.theater-mode > .drama-right-card .drama-right-peek .anticon {
+    display: none;
+  }
+  .drama-page.theater-mode > .drama-right-card.is-open .drama-right-peek {
+    display: none;
+  }
+  .drama-page.theater-mode > .drama-right-card:not(.is-open):hover {
+    transform: translateX(calc(100% - 64px - 6px));
+  }
+}
+
+/* 960–1250 横屏：信息栏由三列改紧凑两行，不再挤成窄条 */
+@media (min-width: 761px) and (max-width: 1250px) {
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'head'
+      'intro';
+    align-content: start;
+    align-items: start;
+    gap: 10px 0;
+    width: calc(100% - var(--land-right)) !important;
+    max-width: none !important;
+    height: auto !important;
+    padding: 14px 16px 15px !important;
+    border-radius: 18px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-head {
+    grid-area: head;
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-areas:
+      'cover title'
+      'cover meta';
+    column-gap: 14px;
+    row-gap: 5px;
+    align-items: start;
+    align-content: start;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-cover {
+    grid-area: cover;
+    width: 72px;
+    height: 96px;
+    border-radius: 11px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-title {
+    grid-area: title;
+    font-size: clamp(18px, 2.2vw, 23px);
+    line-height: 1.28;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-meta {
+    grid-area: meta;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-meta-facts .drama-meta-item {
+    height: 20px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-meta-stats {
+    gap: 4px 12px;
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-intro {
+    grid-area: intro;
+    align-self: stretch;
+    max-height: 108px;
+    margin: 0;
+    padding: 10px 2px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    border-left: 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-left-panel .drama-panel-intro p {
+    font-size: 13px;
+    line-height: 1.72;
+  }
+}
+
+/* 761–959 竖屏：左栏收成紧凑信息列，播放器占剩余宽度并居中 */
+@media (min-width: 761px) and (max-width: 959px) {
+  .drama-page.theater-mode.portrait-mode > .drama-body:not(.drama-body-loading) {
+    display: grid !important;
+    grid-template-areas:
+      'head stage'
+      'panel stage' !important;
+    grid-template-columns: clamp(220px, 31%, 272px) minmax(0, 1fr) !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+    column-gap: 12px !important;
+    row-gap: 10px !important;
+    max-width: none;
+    height: 100%;
+    overflow: hidden;
+  }
+  .drama-page.theater-mode.portrait-mode > .drama-body > .drama-main {
+    container-type: size;
+    --main-pad-right: calc(var(--right-peek, 64px) + 14px);
+    padding: 0 var(--main-pad-right) 0 0 !important;
+  }
+  .drama-page.theater-mode.portrait-mode > .drama-body > .drama-left-group > .drama-left {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding: 0 2px;
+  }
+  .drama-page.theater-mode.portrait-mode > .drama-body > .drama-left-group > .drama-left-panel {
+    width: 100%;
+    max-width: none !important;
+    align-self: start;
+    height: auto !important;
+    max-height: 100%;
+    gap: 10px;
+    padding: 14px !important;
+    border-radius: 18px;
+    overflow: hidden;
+  }
+  .drama-page.theater-mode.portrait-mode .drama-left-panel .drama-panel-title {
+    font-size: 20px;
+    line-height: 1.28;
+  }
+  .drama-page.theater-mode.portrait-mode .drama-left-panel .drama-panel-cover {
+    height: clamp(120px, 18vh, 160px);
+    border-radius: 13px;
+  }
+  .drama-page.theater-mode.portrait-mode .drama-left-panel .drama-meta-facts .drama-meta-item {
+    height: 21px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+  .drama-page.theater-mode.portrait-mode .drama-left-panel .drama-meta-stats {
+    gap: 4px 10px;
+    padding: 7px 9px;
+    font-size: 11px;
+  }
+  .drama-page.theater-mode.portrait-mode .drama-left-panel .drama-panel-intro p {
+    font-size: 13px;
+    line-height: 1.78;
+  }
+}
+
+/* ≤760px：让移动端专用播放器完整接管，不再叠加桌面左栏 */
+@media (max-width: 760px) {
+  .drama-page.theater-mode .drama-left-group,
+  .drama-page.theater-mode .drama-left,
+  .drama-page.theater-mode .drama-left-panel {
+    display: none !important;
+  }
+}
+
+/* ============================================================
+   右探索栏默认暖色磨砂玻璃 + 横屏选集面板精修
+   ============================================================ */
+
+/* 把原先“叠在画面/封面上才偶现”的暖色玻璃效果固化成右栏默认背景 */
+.drama-page.theater-mode > .drama-right-card {
+  isolation: isolate;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 250, 0.07) 0%, rgba(255, 255, 250, 0.024) 34%, rgba(255, 255, 250, 0.01) 100%),
+    linear-gradient(180deg, rgba(26, 28, 38, 0.62) 0%, rgba(11, 12, 18, 0.8) 100%);
+  backdrop-filter: blur(28px) saturate(1.28);
+  -webkit-backdrop-filter: blur(28px) saturate(1.28);
+}
+.drama-page.theater-mode > .drama-right-card::before {
+  position: absolute;
+  inset: -12%;
+  z-index: -1;
+  background-image:
+    radial-gradient(85% 65% at 82% 6%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 62%),
+    var(--theater-cover, none);
+  background-position: center, center 28%;
+  background-repeat: no-repeat;
+  background-size: cover, cover;
+  filter: blur(28px) saturate(1.28) brightness(0.68);
+  opacity: 0.8;
+  content: '';
+  pointer-events: none;
+  transform: scale(1.08);
+}
+.drama-page.theater-mode > .drama-right-card > .drama-right-body {
+  position: relative;
+  z-index: 1;
+}
+.drama-page.theater-mode > .drama-right-card > .drama-right-peek {
+  z-index: 1;
+}
+
+/* 打开选集/下载面板时右探索栏整体隐藏（不再露边或保留竖签），关闭面板后恢复 */
+.drama-page.theater-mode:has(.drama-inplayer-eps) > .drama-right-card {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 选集/下载面板通用：下载完成只留一个克制的小圆点，不再给每格描橙边 */
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.downloaded {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.downloaded.active {
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+}
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.active {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.drama-fs-ep-cache {
+  right: 5px;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  background: color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.32));
+  box-shadow: none;
+}
+
+/* 横屏非全屏选集面板：自动列数、去拖拽把手、暖光玻璃底与更克制的格子 */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet {
+    max-height: min(68%, 430px);
+    padding: 16px 16px 10px;
+    border-radius: 20px;
+    background:
+      radial-gradient(120% 160% at 10% -20%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%),
+      linear-gradient(180deg, #1e202a 0%, #12131a 100%);
+    box-shadow:
+      0 18px 44px -20px rgba(0, 0, 0, 0.62),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer.theater-sheet::before {
+    display: none;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer-head {
+    align-items: center;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer-title h3 {
+    font-size: 15px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer-title p {
+    margin-top: 3px;
+    font-size: 11px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-drawer-sub {
+    margin-top: 9px;
+    padding-bottom: 7px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-grid {
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 6px;
+    padding: 4px 4px 8px 0;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-ep {
+    height: 36px;
+    border-color: rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.045);
+    font-size: 12px;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-ep.watched:not(.active) {
+    background: rgba(255, 255, 255, 0.025);
+    color: rgba(255, 255, 255, 0.46);
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-ep.active {
+    border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: #fff;
+  }
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps .drama-fs-foot {
+    padding-top: 8px;
+  }
+}
+
+/* ============================================================
+   2026-12-22 最新反馈修正：
+   指针动效 / 探索栏系列剧分组与横滑热区 / 横屏简介通透 /
+   全屏竖屏 9:16 保比例与两侧栏 / 全屏选集居中 / 全屏控制条居中
+   ============================================================ */
+
+/* ---------- 指针动效：封面视差 + 跟随光斑 ---------- */
+.drama-page.theater-mode::before {
+  transform: translate3d(calc(var(--th-mx, 0) * 1%), calc(var(--th-my, 0) * 1%), 0) scale(1.06);
+  transition: transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+.drama-pointer-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.drama-pointer-glow > i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 620px;
+  height: 620px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.24) 0%, color-mix(in srgb, var(--accent) 18%, transparent) 26%, transparent 68%);
+  opacity: 0;
+  transform: translate3d(-999px, -999px, 0);
+  transition: opacity 0.28s ease;
+  will-change: transform, opacity;
+}
+
+/* ---------- 剧场页热区：保留左上返回热区；右上全屏热区会挡探索卡，由播放器自带全屏钮负责 ---------- */
+body:has(.drama-page.theater-mode) .app-fullscreen-hotzone,
+body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
+  display: none;
+}
+@media (max-width: 760px) {
+  body:has(.drama-page.theater-mode) .app-back-hotzone,
+  body:has(.drama-page.theater-mode) .app-back-hotzone-hint {
+    display: none;
+  }
+}
+
+/* ---------- 探索栏：横滑箭头热区 ---------- */
+.drama-rc-row-wrap {
+  position: relative;
+  min-width: 0;
+}
+.drama-rc-row-wrap > .drama-rc-row,
+.drama-rc-row-wrap > .drama-rc-cast-row {
+  margin: 0;
+  padding-left: 2px;
+  padding-right: 32px;
+  scroll-behavior: smooth;
+}
+.drama-rc-scroll-hot {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 58px;
+  margin-top: -36px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(10, 11, 16, 0.78);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.18s ease, background-color 0.18s ease;
+}
+.drama-rc-scroll-hot.is-left {
+  left: -2px;
+}
+.drama-rc-scroll-hot.is-right {
+  right: -2px;
+}
+.drama-rc-scroll-hot.is-available {
+  opacity: 0.82;
+  pointer-events: auto;
+}
+.drama-rc-scroll-hot.is-available:hover {
+  opacity: 1;
+  background: rgba(28, 30, 40, 0.94);
+}
+.drama-rc-scroll-hot:disabled {
+  visibility: hidden;
+}
+
+/* ---------- 探索栏：系列剧分组（与改编抽屉同源） ---------- */
+.drama-page.theater-mode .drama-rc-scroll > .drama-rc-series-section {
+  order: 3;
+}
+.drama-page.theater-mode .drama-rc-scroll > .drama-rc-other-section {
+  order: 4;
+}
+.drama-rc-series-section {
+  gap: 12px;
+}
+.drama-rc-series {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.drama-rc-series + .drama-rc-series {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.drama-rc-series-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 3px;
+}
+.drama-rc-series-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.drama-rc-series-title > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drama-rc-series-prefix {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: color-mix(in srgb, var(--accent) 55%, #fff);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.drama-rc-series-meta {
+  flex: none;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.drama-rc-season-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  max-width: calc(100% - 12px);
+  padding: 2px 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(8, 9, 14, 0.72);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* ---------- 横屏简介栏：更通透的玻璃质感 ---------- */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group > .drama-left-panel {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 250, 0.085) 0%, rgba(255, 255, 250, 0.03) 36%, rgba(255, 255, 250, 0.012) 100%),
+      linear-gradient(180deg, rgba(28, 30, 42, 0.5) 0%, rgba(10, 11, 17, 0.68) 100%) !important;
+    backdrop-filter: blur(26px) saturate(1.26);
+    -webkit-backdrop-filter: blur(26px) saturate(1.26);
+    box-shadow:
+      0 16px 40px -26px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+}
+
+/* ---------- 全屏竖屏：无论原视频比例，播放器框架始终 9:16 居中，两侧栏占满剩余安全区 ---------- */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.portrait-mode:has(.drama-player.portrait:is(.fullscreen, :fullscreen)) {
+    --fs-video-w: min(100vw, calc(100dvh * 9 / 16));
+    --fs-side-w: max(0px, calc((100vw - var(--fs-video-w)) / 2));
+  }
+  .drama-page.theater-mode .drama-player.portrait:is(.fullscreen, :fullscreen) {
+    left: var(--fs-side-w, 0px);
+    right: var(--fs-side-w, 0px);
+    width: auto !important;
+    max-width: var(--fs-video-w, 100vw) !important;
+  }
+  .drama-page.theater-mode .drama-player.portrait:is(.fullscreen, :fullscreen) .drama-controls {
+    left: 0;
+    right: 0;
+  }
+}
+
+/* ---------- 全屏控制条与侧栏 ---------- */
+@media (min-width: 960px) {
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+    justify-content: center;
+  }
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-novel-inplayer {
+    display: flex;
+    width: fit-content;
+    max-width: min(80%, 520px);
+    margin-right: auto;
+    margin-left: auto;
+  }
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    top: 0;
+    bottom: 0;
+    width: clamp(320px, 26vw, 420px);
+    max-width: clamp(320px, 26vw, 420px);
+    height: 100dvh;
+    padding: 26px 24px 22px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 250, 0.075) 0%, rgba(255, 255, 250, 0.024) 36%, rgba(255, 255, 250, 0.01) 100%),
+      linear-gradient(180deg, rgba(26, 28, 38, 0.68) 0%, rgba(10, 11, 17, 0.82) 100%);
+    backdrop-filter: blur(28px) saturate(1.2);
+    -webkit-backdrop-filter: blur(28px) saturate(1.2);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-right-card {
+    top: 0;
+    bottom: 0;
+    width: clamp(320px, 26vw, 420px);
+    max-width: clamp(320px, 26vw, 420px);
+    height: 100dvh;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 250, 0.075) 0%, rgba(255, 255, 250, 0.024) 36%, rgba(255, 255, 250, 0.01) 100%),
+      linear-gradient(180deg, rgba(26, 28, 38, 0.68) 0%, rgba(10, 11, 17, 0.82) 100%);
+    backdrop-filter: blur(28px) saturate(1.2);
+    -webkit-backdrop-filter: blur(28px) saturate(1.2);
+  }
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) > .drama-right-card .drama-right-body {
+    padding: 26px 22px 22px 24px;
+  }
+}
+
+/* ---------- 全屏选集：居中弹层，侧栏收起，不被任何侧栏遮挡 ---------- */
+.drama-page.theater-mode:has(.drama-inplayer-eps) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+  transform: translateX(-100%) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.drama-page.theater-mode .drama-main:has(> .drama-player:is(.fullscreen, :fullscreen)) > .drama-inplayer-eps {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.drama-page.theater-mode .drama-main:has(> .drama-player:is(.fullscreen, :fullscreen)) > .drama-inplayer-eps .drama-inplayer-scrim {
+  background: rgba(3, 4, 8, 0.44);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.drama-page.theater-mode .drama-main:has(> .drama-player:is(.fullscreen, :fullscreen)) > .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(86dvh, 760px);
+  margin: 0 auto;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 22px;
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* ---------- 播放器右侧切集条（上一集/下一集/切屏模式）：与进度条同隐现 ---------- */
+.drama-page.theater-mode .drama-player .drama-ep-rail {
+  transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
+}
+@media (min-width: 761px) {
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player .drama-ep-rail,
+  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen):has(.drama-controls:not(.show)) .drama-ep-rail {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate(8px, -50%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drama-page.theater-mode .drama-player .drama-ep-rail {
+    transition: none;
+  }
+}
+
+/* ---------- 横屏全屏：播放器功能栏（选集胶囊/简探/五个功能圆钮）随进度条一起隐藏 ---------- */
+@media (min-width: 960px) {
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+    transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
+  }
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-top,
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-actions,
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+    transition: none;
+  }
+}
+
+/* ---------- 播放器页右上角热区：进播放器全屏 / 退出全屏 ---------- */
+.drama-fs-hotzone {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 10020;
+  display: block;
+  width: 112px;
+  height: 112px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  clip-path: polygon(100% 0, 100% 100%, 0 0);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  -webkit-tap-highlight-color: transparent;
+  transition: height 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.drama-fs-hotzone:focus-visible {
+  outline: none;
+}
+
+/* 右侧探索栏完整展开时顶部有「关闭」按钮，热区收成顶部一条，避免挡住关闭按钮 */
+.drama-fs-hotzone.is-side-open {
+  height: 24px;
+}
+
+.drama-fs-hotzone-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(225deg, color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%),
+    color-mix(in srgb, var(--accent) 8%, transparent);
+  opacity: 0;
+  transform: scale(0.9);
+  transform-origin: top right;
+  transition: opacity 180ms ease, transform 180ms ease, filter 180ms ease;
+}
+
+.drama-fs-hotzone:hover .drama-fs-hotzone-shade,
+.drama-fs-hotzone:focus-visible .drama-fs-hotzone-shade {
+  opacity: 1;
+  transform: scale(1);
+  filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--accent) 30%, transparent));
+}
+
+.drama-fs-hotzone-hint {
+  position: fixed;
+  top: 14px;
+  right: 122px;
+  z-index: 10021;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(4px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.drama-fs-hotzone:hover + .drama-fs-hotzone-hint,
+.drama-fs-hotzone:focus-visible + .drama-fs-hotzone-hint {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+@media (hover: none) {
+  .drama-fs-hotzone-hint {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-fs-hotzone,
+  .drama-fs-hotzone-shade,
+  .drama-fs-hotzone-hint {
+    transition: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .drama-fs-hotzone,
+  .drama-fs-hotzone-hint {
+    display: none;
+  }
+}
+
+/* ============================================================
+   竖屏模式默认居中（非全屏、右探索栏未展开）：
+   播放器始终按可用高度保 9:16 并在内容区水平/垂直居中；
+   左简介栏不再挤压播放器，空间不足时整栏向左滑出保留一截 peek。
+   ============================================================ */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) {
+    position: relative;
+    display: block !important;
+    container-type: size;
+    width: 100%;
+    height: 100%;
+    --portrait-player-w: min(calc(100cqh * 9 / 16), 100cqw);
+    --portrait-player-left: calc((100cqw - var(--portrait-player-w)) / 2);
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-main {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0 !important;
+    container-type: size;
+    transition: none;
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    width: var(--left-col);
+    max-width: var(--left-col);
+    height: 100%;
+    min-width: 0;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    /* 100% 是左栏自身宽度；空间不足时整栏向左滑出，右缘始终离播放器 14px */
+    transform: translateX(min(0px, calc(var(--portrait-player-left) - 100% - 14px)));
+    transition:
+      transform var(--th-dur, 0.38s) var(--th-ease, cubic-bezier(0.22, 0.61, 0.36, 1)),
+      opacity 0.24s ease;
+    will-change: transform;
+  }
+}
+
+/* ===== 应用内自建无边框画中画窗口 ===== */
+.drama-pip-page {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.drama-pip-page .drama-pip-stagehost {
+  position: absolute;
+  inset: 0;
+  background: #000;
+}
+
+.drama-pip-page .drama-media-stage {
+  background: #000;
+}
+
+.drama-pip-page .drama-media-stage .drama-video {
+  transition: none;
+}
+
+.drama-pip-page .drama-danmaku-layer {
+  z-index: 2;
+}
+
+.drama-pip-drag {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 4;
+  height: 26px;
+  cursor: grab;
+}
+
+.drama-pip-drag:active {
+  cursor: grabbing;
+}
+
+.drama-pip-tools {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+}
+
+.drama-pip-tools.show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.drama-pip-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.58);
+  color: rgba(255, 255, 255, 0.8);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.12s ease;
+}
+
+.drama-pip-tool-btn:hover {
+  background: rgba(20, 22, 30, 0.86);
+  color: #fff;
+}
+
+.drama-pip-tool-btn.on,
+.drama-pip-tool-btn.active {
+  border-color: color-mix(in srgb, var(--accent, #d97757) 72%, transparent);
+  background: color-mix(in srgb, var(--accent, #d97757) 82%, #000);
+  color: #fff;
+}
+
+.drama-pip-tool-btn:active {
+  transform: scale(0.96);
+}
+
+.drama-pip-close {
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.drama-pip-rate-menu {
+  position: absolute;
+  top: 52px;
+  right: 10px;
+  z-index: 8;
+  display: grid;
+  grid-template-columns: repeat(4, 40px);
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(14, 16, 22, 0.92);
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
+}
+
+.drama-pip-rate-menu button {
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.drama-pip-rate-menu button:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.drama-pip-rate-menu button.active {
+  border-color: color-mix(in srgb, var(--accent, #d97757) 72%, transparent);
+  background: color-mix(in srgb, var(--accent, #d97757) 24%, transparent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.drama-pip-bigplay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  padding: 0 0 0 3px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  background: rgba(10, 12, 18, 0.55);
+  color: #fff;
+  font-size: 24px;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background-color 0.16s ease, transform 0.16s ease;
+}
+
+.drama-pip-bigplay:hover {
+  background: rgba(20, 22, 30, 0.82);
+  transform: translate(-50%, -50%) scale(1.04);
+}
+
+.drama-pip-loading,
+.drama-pip-page-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  background: rgba(4, 6, 10, 0.52);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.drama-pip-page-loading {
+  background: #05070b;
+  pointer-events: auto;
+}
+
+.drama-pip-loading i,
+.drama-pip-page-loading i {
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-top-color: var(--accent, #d97757);
+  border-radius: 50%;
+  animation: drama-pip-spin 0.8s linear infinite;
+}
+
+@keyframes drama-pip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.drama-pip-error {
+  position: absolute;
+  right: 12px;
+  bottom: 52px;
+  left: 12px;
+  z-index: 6;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 120, 100, 0.3);
+  border-radius: 10px;
+  background: rgba(40, 14, 10, 0.78);
+  color: rgba(255, 220, 210, 0.95);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.drama-pip-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 9;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  opacity: 0;
+  background:
+    linear-gradient(135deg, transparent 0 46%, rgba(255, 255, 255, 0.55) 48% 54%, transparent 56% 66%, rgba(255, 255, 255, 0.55) 68% 74%, transparent 76%);
+  transition: opacity 0.18s ease;
+}
+
+.drama-pip-page:hover .drama-pip-resize {
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-pip-tools,
+  .drama-pip-resize {
+    transition: none;
+  }
+}
+
+/* ===== 竖屏居中布局：点左简介栏时整体平移视野，露出完整左栏；点背景回到居中 ===== */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) {
+    --left-view-shift: 0px;
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-main {
+    transform: translateX(var(--left-view-shift));
+    transition: transform var(--th-dur, 0.38s) var(--th-ease, cubic-bezier(0.22, 0.61, 0.36, 1));
+    will-change: transform;
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+    transform: translateX(calc(min(0px, calc(var(--portrait-player-left) - 100% - 14px)) + var(--left-view-shift)));
+  }
+
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-left-view-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    cursor: pointer;
+    background: transparent;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))):not(:has(> .drama-right-card.is-open)) > .drama-body:not(.drama-body-loading) > .drama-main {
+      transition: none;
+    }
+  }
+}

@@ -20,12 +20,18 @@ import {
   type DramaPlayerPrefs,
   type DramaRatio,
 } from '@/services/playbackPrefs';
+import {
+  COMIC_QUALITY_OPTIONS as COMIC_DOWNLOAD_QUALITY_OPTIONS,
+  normalizeComicQuality,
+  readComicDownloadQuality,
+  writeComicDownloadQuality,
+} from '@/services/downloadPrefs';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import InlineLoading from '@/components/InlineLoading';
 import BackgroundSettingsPanel from '@/components/BackgroundSettingsPanel';
 import DeviceRegistrationSettings from '@/components/DeviceRegistrationSettings';
 import { humanizeError } from '@/utils/toast';
-import type { AppPaths, CacheResource, CacheStat } from '@/types';
+import type { AppPaths, CacheResource, CacheStat, ComicQuality } from '@/types';
 
 const KIND_LABEL: Record<string, string> = {
   chapters: '正文缓存',
@@ -41,7 +47,7 @@ const KIND_ORDER = ['chapters', 'images', 'offline', 'audio', 'drama', 'fonts'];
 type SettingsTab = 'general' | 'appearance' | 'storage' | 'device';
 
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string; hint: string }> = [
-  { id: 'general', label: '通用', hint: '侧栏与组件' },
+  { id: 'general', label: '通用', hint: '侧栏、下载与数据目录' },
   { id: 'appearance', label: '外观', hint: '背景与动效' },
   { id: 'storage', label: '存储', hint: '缓存清理' },
   { id: 'device', label: '设备指纹', hint: '身份与画像' },
@@ -90,19 +96,17 @@ export default function Settings() {
   const setVolumePercent = usePlayerVolume((state) => state.setPercent);
   const toggleMute = usePlayerVolume((state) => state.toggleMute);
   const [dramaQuality, setDramaQuality] = useState(() => readDramaQualityPreference());
+  const [comicDownloadQuality, setComicDownloadQuality] = useState<ComicQuality>(() => readComicDownloadQuality());
   const [playerPrefs, setPlayerPrefs] = useState<DramaPlayerPrefs>(() => readDramaPlayerPrefs());
   const themeVars = useMemo(() => readerThemeVars(readerTheme, appDark), [readerTheme, appDark]);
   const antdTheme = useMemo(() => readerAntdTheme(themeVars), [themeVars]);
 
   const [paths, setPaths] = useState<AppPaths | null>(null);
   const [stats, setStats] = useState<CacheStat[]>([]);
-  const [external, setExternal] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [dirInput, setDirInput] = useState('');
-  const [ffmpegInput, setFfmpegInput] = useState('');
   const [dirModal, setDirModal] = useState(false);
-  const [ffmpegModal, setFfmpegModal] = useState(false);
   const [cacheKind, setCacheKind] = useState('');
   const [resources, setResources] = useState<CacheResource[]>([]);
   const [resourceLoading, setResourceLoading] = useState(false);
@@ -116,7 +120,6 @@ export default function Settings() {
       setDirInput(result.root);
     }).catch(() => undefined).finally(() => setLoading(false));
     api.cacheStats().then(setStats).catch(() => undefined);
-    api.getExternal().then(setExternal).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -125,6 +128,7 @@ export default function Settings() {
 
   useEffect(() => {
     setDramaQuality(readDramaQualityPreference());
+    setComicDownloadQuality(readComicDownloadQuality());
     setPlayerPrefs(readDramaPlayerPrefs());
   }, [currentAccountId]);
 
@@ -208,22 +212,6 @@ export default function Settings() {
     }
   }, [dirInput, refresh]);
 
-  const saveFfmpeg = useCallback(async () => {
-    const path = ffmpegInput.trim();
-    if (!path) return;
-    setBusy('ffmpeg');
-    try {
-      await api.setFFmpeg(path);
-      message.success('已保存外部组件路径');
-      setFfmpegModal(false);
-      refresh();
-    } catch (error) {
-      message.error(humanizeError(error, '保存失败'));
-    } finally {
-      setBusy('');
-    }
-  }, [ffmpegInput, refresh]);
-
   const changeTab = (next: SettingsTab) => {
     setTab(next);
     try {
@@ -236,6 +224,12 @@ export default function Settings() {
   const changeDramaQuality = (value: string) => {
     setDramaQuality(value);
     writeDramaQualityPreference(value);
+  };
+
+  const changeComicDownloadQuality = (value: string) => {
+    const next = normalizeComicQuality(value);
+    setComicDownloadQuality(next);
+    writeComicDownloadQuality(next);
   };
 
   const changePlaybackPrefs = (patch: Partial<DramaPlayerPrefs>) => {
@@ -303,6 +297,33 @@ export default function Settings() {
                           每类 {value} 个
                         </button>
                       ))}
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section">
+                  <div className="settings-panel-head">
+                    <div>
+                      <h2 className="settings-section-title">下载与离线</h2>
+                      <p className="settings-hint">
+                        漫画离线下载默认画质按账号记忆；短剧下载沿用「短剧与播放」里的默认清晰度，
+                        也可在短剧选集或下载页里单独切换。批量下载会先拉完一批密文，再按队列解密准备。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="settings-pref-list">
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">漫画下载画质</span>
+                      <select
+                        className="settings-select"
+                        aria-label="漫画下载画质"
+                        value={comicDownloadQuality}
+                        onChange={(event) => changeComicDownloadQuality(event.target.value)}
+                      >
+                        {COMIC_DOWNLOAD_QUALITY_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 </section>
@@ -399,8 +420,8 @@ export default function Settings() {
                 <section className="settings-section">
                   <div className="settings-panel-head">
                     <div>
-                      <h2 className="settings-section-title">数据与外部组件</h2>
-                      <p className="settings-hint">缓存目录和 ffmpeg 路径，只在需要迁移或使用外部组件时调整。</p>
+                      <h2 className="settings-section-title">数据目录</h2>
+                      <p className="settings-hint">只在需要迁移缓存时调整，登录信息不受影响。</p>
                     </div>
                   </div>
                   <div className="settings-kv-list">
@@ -409,15 +430,6 @@ export default function Settings() {
                       <code title={paths?.root}>{paths?.root || '加载中…'}</code>
                       <button className="btn-secondary settings-row-btn" onClick={() => setDirModal(true)} disabled={!!busy}>
                         迁移
-                      </button>
-                    </div>
-                    <div className="settings-kv">
-                      <span>ffmpeg</span>
-                      <code title={external.ffmpeg || '未设置'}>
-                        {external.ffmpeg || '使用系统 PATH'}
-                      </code>
-                      <button className="btn-secondary settings-row-btn" onClick={() => setFfmpegModal(true)} disabled={!!busy}>
-                        设置
                       </button>
                     </div>
                   </div>
@@ -558,25 +570,6 @@ export default function Settings() {
         <input className="settings-dir-input" value={dirInput} onChange={(event) => setDirInput(event.target.value)} />
       </Modal>
 
-      <Modal
-        open={ffmpegModal}
-        className="settings-modal"
-        centered
-        title="设置 ffmpeg"
-        okText="保存"
-        cancelText="取消"
-        onOk={saveFfmpeg}
-        onCancel={() => setFfmpegModal(false)}
-        maskClosable={busy !== 'ffmpeg'}
-        keyboard={busy !== 'ffmpeg'}
-        closable={busy !== 'ffmpeg'}
-        cancelButtonProps={{ disabled: busy === 'ffmpeg' }}
-        confirmLoading={busy === 'ffmpeg'}
-        okButtonProps={{ disabled: !ffmpegInput.trim() }}
-      >
-        <p className="settings-modal-hint">填写 ffmpeg 可执行文件的完整路径。</p>
-        <input className="settings-dir-input" value={ffmpegInput} onChange={(event) => setFfmpegInput(event.target.value)} />
-      </Modal>
     </ConfigProvider>
   );
 }

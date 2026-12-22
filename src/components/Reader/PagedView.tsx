@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import type { Segment } from '@/stores/reader';
 import type { ReaderSettings } from '@/types';
 import SegmentView, { type CommentPara } from './SegmentView';
+import { computePagedLayout, PAGED_GAP as GAP } from './pagedLayout';
 
 /** 分页后要停的位置：某章的某一段，或者最后一页（往回翻进上一章时） */
 export interface PagedTarget {
@@ -22,6 +23,7 @@ export interface PagedHandle {
 interface Props {
   seg: Segment | undefined;
   settings: ReaderSettings;
+  fullScreen: boolean;
   fontStack: string;
   loggedIn: boolean;
   onComment: (p: CommentPara) => void;
@@ -40,14 +42,12 @@ interface Props {
   zoom?: number;
 }
 
-/** 两页之间、栏与栏之间的空隙 */
-const GAP = 64;
 /** 上下留给工具栏和进度的空间 */
 const V_MARGIN = 72;
 
 /** 翻页模式：一章正文排成多栏，一栏是一页，横向平移翻页；窗口够宽时并排显示两页 */
 const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) {
-  const { seg, settings, fontStack, pending } = props;
+  const { seg, settings, fullScreen, fontStack, pending } = props;
   const outerRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -62,16 +62,8 @@ const PagedView = forwardRef<PagedHandle, Props>(function PagedView(props, ref) 
   const propsRef = useRef(props);
   propsRef.current = props;
 
-  // 页宽沿用 Aa 面板的“宽度”（减去原来的左右内边距）；放得下两页就并排。
-  // 判断用「两页至少各 460px」而不是用户设定的整页宽：默认 720 时要求窗口 1470+，
-  // 常见的 1200~1400 窗口就永远单页了。低于 460 排两栏字太窄，才退回单页。
-  const MIN_SPREAD_W = 460;
-  const pageW0 = settings.pageWidth - 64;
-  const avail = size.w - 96;
-  const spread = avail >= MIN_SPREAD_W * 2 + GAP ? 2 : 1;
-  const pageW = Math.max(240, Math.min(pageW0, spread === 2 ? (avail - GAP) / 2 : avail));
-  const viewW = spread * pageW + (spread - 1) * GAP;
-  const step = viewW + GAP;
+  // 非全屏时沿用「两页至少各 460px」阈值；全屏固定双页，放不下就按可用宽度收窄。
+  const { spread, pageW, viewW, step } = computePagedLayout(size.w, settings.pageWidth, fullScreen);
   const zoom = Number.isFinite(props.zoom) && props.zoom ? props.zoom : 1;
   const figureBaseMax = Math.round(Math.min(pageW, 680));
   // 正文高度只随窗口和版式变化；听书条显示/隐藏不重新分页

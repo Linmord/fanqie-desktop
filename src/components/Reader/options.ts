@@ -1,4 +1,4 @@
-import type { ComicMode, ComicViewMode, ReaderFontId, ReaderSettings, ReaderThemeId, ReadingMode } from '@/types';
+import type { ComicMode, ComicQuality, ComicViewMode, ReaderFontId, ReaderSettings, ReaderThemeId, ReadingMode } from '@/types';
 
 export const FONT_SIZE = { min: 14, max: 28 };
 
@@ -85,6 +85,12 @@ export const COMIC_VIEWS: { value: ComicViewMode; label: string; pages: number }
   { value: 'triple', label: '三页', pages: 3 },
 ];
 
+/** App 漫画阅读器同样只有两档：原画（picInfos）与流畅 480p（lowPicInfos）。 */
+export const COMIC_QUALITY_OPTIONS: { value: ComicQuality; label: string }[] = [
+  { value: 'high', label: '原画' },
+  { value: 'low', label: '流畅' },
+];
+
 export const FONTS: { value: ReaderFontId; label: string; css: string }[] = [
   { value: 'serif', label: '宋体', css: 'var(--font-serif)' },
   { value: 'sans', label: '黑体', css: 'var(--font-sans)' },
@@ -137,6 +143,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   autoReadMs: AUTO_READ.fallback,
   comicPreload: COMIC_PRELOAD.fallback,
   comicView: 'natural',
+  comicQuality: 'high',
 };
 
 /** 老存档没有漫画字段，读回来要补默认值，否则滑杆和模式按钮全是空 */
@@ -180,5 +187,6 @@ export function normalizeSettings(raw: Partial<Record<keyof ReaderSettings, unkn
     autoReadMs: clampNum(raw?.autoReadMs, AUTO_READ.min, AUTO_READ.max, d.autoReadMs),
     comicPreload: clampNum(raw?.comicPreload, COMIC_PRELOAD.min, COMIC_PRELOAD.max, d.comicPreload),
     comicView: pick(COMIC_VIEWS, raw?.comicView, d.comicView),
+    comicQuality: raw?.comicQuality === 'low' ? 'low' : d.comicQuality,
   };
 }

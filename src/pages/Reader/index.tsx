@@ -40,6 +40,7 @@ import AutoReadProgressBar from '@/components/Reader/AutoReadProgressBar';
 import { useDragScroll } from '@/components/Reader/useDragScroll';
 import { resolveReaderPointerHit } from '@/components/Reader/pointerHit';
 import { readerSideZoneAt } from '@/components/Reader/pointerGeometry';
+import { nextReaderBackLayer } from '@/components/Reader/backPriority';
 import { useTheme } from '@/stores/theme';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -1023,7 +1024,7 @@ export default function Reader() {
     // 首次打开时路由里可能还没有 chapterId（短剧的「本集原著」走 ?chapter=），
     // 深链锁存的章号要一起参与，否则会先跳第一章再被后面的深链覆盖。
     const wantedChapter = chapterId || deepLinkRef.current?.chapterId || '';
-    prefetchChapter(wantedChapter);
+    prefetchChapter(wantedChapter, useReader.getState().settings.comicQuality);
     // 地址栏里的章就是我们正在读的章：说明这个地址是下面那个 effect 自己写回去的，
     // 别再重新拉一遍目录、把章节流整个重置——跨章连读会断在这儿
     const now = useReader.getState();
@@ -1567,6 +1568,35 @@ export default function Reader() {
     return x < vw / 2 ? 'left' : 'right';
   }, []);
 
+  const closeChromeForAuto = () => {
+    if (!autoRun) return;
+    setChromeVisible(false);
+    setChromeHover(false);
+  };
+
+  const closeReaderOverlay = (): boolean => {
+    const layer = nextReaderBackLayer({
+      comment: commentPara !== null,
+      toc: tocOpen,
+      settings: settingsOpen,
+      cache: cacheOpen,
+      search: searchOpen,
+    });
+    if (!layer) return false;
+    if (layer === 'comment') setCommentPara(null);
+    else if (layer === 'toc') setTocOpen(false);
+    else if (layer === 'settings') setSettingsOpen(false);
+    else if (layer === 'cache') setCacheOpen(false);
+    else setSearchOpen(false);
+    closeChromeForAuto();
+    return true;
+  };
+
+  const handleReaderBack = () => {
+    if (closeReaderOverlay()) return;
+    nav(-1);
+  };
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       markUserBusy();
@@ -1577,21 +1607,18 @@ export default function Reader() {
         else setSearchOpen(true);
         return;
       }
-      // 段评、目录抽屉打开时，按键留给抽屉；带修饰键的组合留给系统；输入框里打字不触发快捷键
-      if (commentPara || tocOpen || e.metaKey || e.ctrlKey || e.altKey) return;
-      if ((e.target as HTMLElement).closest?.('input, textarea')) return;
-      if (e.key === 'Escape') {
-        if (searchOpen) {
-          setSearchOpen(false);
-          closeChromeForAuto();
-        } else if (settingsOpen) {
-          setSettingsOpen(false);
-          closeChromeForAuto();
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (closeReaderOverlay()) {
+          e.preventDefault();
+          return;
         }
-        else if (fullScreen) api.toggleFullScreen();
+        if (fullScreen) api.toggleFullScreen();
         else nav(-1);
         return;
       }
+      // 段评、目录抽屉打开时，按键留给抽屉；带修饰键的组合留给系统；输入框里打字不触发快捷键
+      if (commentPara || tocOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((e.target as HTMLElement).closest?.('input, textarea')) return;
       if (e.key === 'Tab') {
         if (settingsOpen || searchOpen || cacheOpen) return;
         e.preventDefault();
@@ -1766,11 +1793,8 @@ export default function Reader() {
     domOverlay: domOverlayOpen,
   });
   const autoSuspended = pauseReasons.length > 0;
-  const closeChromeForAuto = () => {
-    if (!autoRun) return;
-    setChromeVisible(false);
-    setChromeHover(false);
-  };
+  const readerLayerOpen = commentPara !== null || settingsOpen || tocOpen || cacheOpen || searchOpen;
+  const readerOverlayOpen = readerLayerOpen || audioHold || domOverlayOpen || contextMenuOpen || preview !== null;
 
   // 日漫从右往左翻：左侧留白是下一页，普通模式左侧是上一页
   const mangaSideSwap = isComic && comicMode === 'manga';
@@ -2100,13 +2124,13 @@ export default function Reader() {
         <AutoReadProgressBar handle={autoReadHandle} active={autoRun} pauseReasons={pauseReasons} />
         {createPortal(
           <div
-            className={`reader-hotzones${pointerIdle ? ' pointer-idle' : ''}`}
+            className={`reader-hotzones${pointerIdle ? ' pointer-idle' : ''}${showChrome ? ' chrome-visible' : ''}${readerLayerOpen ? ' layer-open' : ''}${readerOverlayOpen ? ' overlay-open' : ''}`}
             data-reader-hotzones
             aria-label="页边快捷手势"
             style={readerThemeStyle}
           >
             {[
-              ['top-left', '返回', () => nav(-1)],
+              ['top-left', '返回', handleReaderBack],
               ['top-right', '菜单', () => setChromeVisible(true)],
               ['bottom-left', '切换配色', cycleReaderTheme],
             ].map(([id, label, action]) => (
@@ -2148,7 +2172,7 @@ export default function Reader() {
           onMouseLeave={() => setChromeHover(false)}
           style={isMac && !fullScreen ? { paddingLeft: 88 } : undefined}
         >
-          <button className="reader-tool" onClick={() => nav(-1)}>← 返回</button>
+          <button className="reader-tool" onClick={handleReaderBack}>← 返回</button>
           <button className="reader-tool" title="目录（T）" onClick={() => setTocOpen(true)}>
             <UnorderedListOutlined />
           </button>
@@ -2279,6 +2303,7 @@ export default function Reader() {
             ref={pagedRef}
             seg={segments.find((g) => g.chapter.id === currentId)}
             settings={{ ...settings, fontSize: effFontSize }}
+            fullScreen={fullScreen}
             zoom={zoom}
             fontStack={fontStack}
             loggedIn={loggedIn}
@@ -2512,6 +2537,7 @@ export default function Reader() {
             bookId={bookId}
             bookTitle={bookTitle || curChapter?.title || ''}
             cover={shelfBook?.cover || ''}
+            comic={isComic}
             comicLayout={currentComicInfo?.layout}
             chapters={chapters}
             onCachedChange={refreshCached}

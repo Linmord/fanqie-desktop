@@ -333,6 +333,23 @@ body {
   transform: translateX(0);
 }
 
+/* 番茄短剧全屏/选集抽屉打开时，全局热区不参与命中，避免覆盖播放器自己的关闭与选集按钮 */
+body.drama-immersive .app-fullscreen-hotzone,
+body.drama-immersive .app-fullscreen-hotzone-hint,
+body.drama-immersive .app-back-hotzone,
+body.drama-immersive .app-back-hotzone-hint {
+  display: none;
+}
+
+/* 播放器全屏 / 页内全屏：整屏画面盖住全局侧栏，隐藏侧栏及其 fixed 折叠弹层，
+   防止窗口收窄后浮层跃出播放器层叠上下文并挡住页面。 */
+body.drama-fullscreen .sidebar,
+body.drama-fullscreen .sidebar-tabs-body,
+body.drama-fullscreen .sidebar-recent-body {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 @media (hover: none) {
   .app-fullscreen-hotzone-hint,
   .app-back-hotzone-hint {
@@ -1759,8 +1776,22 @@ body {
 .detail-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
   margin-top: auto;
+}
+
+.detail-download-quality {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.detail-download-quality .settings-select {
+  min-width: 132px;
+  height: 34px;
 }
 
 /* 详情页「改编短剧」：一本书可能有多季/多部，横向卡片，标题和集数都露出来 */
@@ -2527,6 +2558,61 @@ body {
   font-size: 11px;
   color: var(--text-secondary);
   margin-top: 4px;
+}
+
+.bookshelf-chapter-progress {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  opacity: 0.92;
+}
+
+.bookshelf-cover-flags {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 44px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.bookshelf-cover-flags .book-badges {
+  position: static;
+  top: auto;
+  left: auto;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 86%, #fff), var(--accent));
+  color: var(--on-accent);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.update-badge::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  opacity: 0.82;
 }
 
 .bookshelf-remove {
@@ -4626,13 +4712,6 @@ body {
   background: #000;
 }
 
-.drama-player video {
-  display: block;
-  width: 100%;
-  max-height: 70vh;
-  background: #000;
-}
-
 .drama-player-mask {
   position: absolute;
   inset: 0;
@@ -6470,6 +6549,14 @@ html[data-app-background] .reader-header {
   position: fixed;
   inset: 0;
   z-index: 10000;
+  pointer-events: none;
+}
+
+/* 工具栏或前台层打开时，角上的快捷手势让位给真实控件；左上角返回仍由页面逻辑优先关浮层。 */
+.reader-hotzones.chrome-visible:not(.layer-open) .reader-hotzone-slot-top-left .reader-hotzone,
+.reader-hotzones.chrome-visible .reader-hotzone-slot-top-right .reader-hotzone,
+.reader-hotzones.overlay-open .reader-hotzone-slot-top-right .reader-hotzone,
+.reader-hotzones.overlay-open .reader-hotzone-slot-bottom-left .reader-hotzone {
   pointer-events: none;
 }
 

@@ -23,6 +23,7 @@ const noopSettings = () => Promise.resolve({
   autoReadMs: 3000,
   comicPreload: 1,
   comicView: 'natural' as const,
+  comicQuality: 'high' as const,
 });
 
 const fallback: NativeAPI = {
@@ -59,6 +60,8 @@ const fallback: NativeAPI = {
   rankBoards: noopArr,
   rankBoard: (id) => Promise.resolve({ id, name: '', desc: '', books: [], total: 0, hasMore: false }),
   dramaPlay: () => Promise.reject(new Error('请在桌面客户端中看短剧')),
+  dramaRecommendations: () => Promise.resolve({ items: [] }),
+  dramaLike: () => Promise.reject(new Error('请在桌面客户端中点赞短剧')),
   dramaCommentFeed: () => Promise.resolve({}),
   dramaReplyFeed: () => Promise.resolve({}),
   dramaTimePoint: () => Promise.resolve({}),
@@ -214,7 +217,13 @@ export const offlineStatus = (bookId: string) => api.offlineStatus?.(bookId) ?? 
 export const offlineDownload = (
   bookId: string,
   title?: string,
-  opts?: { from?: string; to?: string; cover?: string; comicLayout?: 'all' | 'vertical' },
+  opts?: {
+    from?: string;
+    to?: string;
+    cover?: string;
+    comicLayout?: 'all' | 'vertical';
+    comicQuality?: import('@/types').ComicQuality;
+  },
 ) =>
   api.offlineDownload
     ? api.offlineDownload(bookId, title, opts)
@@ -267,6 +276,14 @@ export const dramaResolutions = (
 ): Promise<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }> =>
   api.dramaResolutions?.(videoId) ??
   Promise.resolve({ resolutions: [], defaultResolution: '' });
+export const dramaRecommendations = (
+  seriesId: string,
+): Promise<{ items: import('@/types').DramaRecommendation[] }> =>
+  api.dramaRecommendations?.(seriesId) ??
+  Promise.resolve({ items: [] });
+export const dramaLike = (videoId: string, like: boolean): Promise<void> =>
+  api.dramaLike?.(videoId, like) ??
+  Promise.reject(new Error('当前客户端不支持短剧点赞'));
 export const dramaCommentFeed = ((targetId: string, kind: 'series' | 'ep', count = 100, cursor = '') =>
   api.dramaCommentFeed
     ? api.dramaCommentFeed(targetId, kind, count, cursor)
@@ -374,12 +391,31 @@ export const dramaDownload = (
 ): Promise<import('@/types').DramaDownloadState> =>
   api.dramaDownload?.(videoId, meta) ??
   Promise.reject(new Error('当前客户端不支持应用内短剧下载'));
-export const dramaDownloadStatus = (videoId: string): Promise<import('@/types').DramaDownloadState> =>
-  api.dramaDownloadStatus?.(videoId) ??
+export const dramaDownloadStatus = (videoId: string, quality = ''): Promise<import('@/types').DramaDownloadState> =>
+  api.dramaDownloadStatus?.(videoId, quality) ??
   Promise.resolve({
     videoId,
     state: 'idle' as const,
     stage: '',
+    percent: 0,
+    cached: false,
+    bytes: 0,
+  });
+export const dramaDownloadStatuses = (
+  videoIds: string[],
+  quality = '',
+): Promise<import('@/types').DramaDownloadState[]> => {
+  if (api.dramaDownloadStatuses) {
+    return api.dramaDownloadStatuses(videoIds, quality).then((result) => result.items || []);
+  }
+  return Promise.all(videoIds.map((videoId) => dramaDownloadStatus(videoId, quality)));
+};
+export const dramaDownloadCancel = (videoId: string, quality = ''): Promise<import('@/types').DramaDownloadState> =>
+  api.dramaDownloadCancel?.(videoId, quality) ??
+  Promise.resolve({
+    videoId,
+    state: 'canceled' as const,
+    stage: 'canceled',
     percent: 0,
     cached: false,
     bytes: 0,
@@ -401,9 +437,6 @@ export const clearCache = (kind: string) =>
   api.clearCache ? api.clearCache(kind) : Promise.reject(new Error('当前客户端不支持清理缓存'));
 export const setDataDir = (dir: string) =>
   api.setDataDir ? api.setDataDir(dir) : Promise.reject(new Error('当前客户端不支持迁移数据目录'));
-export const setFFmpeg = (path: string) =>
-  api.setFFmpeg ? api.setFFmpeg(path) : Promise.reject(new Error('当前客户端不支持设置外部组件'));
-export const getExternal = () => api.getExternal?.() ?? Promise.resolve({});
 export const canDeviceRegistration = typeof api.deviceRegistration === 'function';
 export const deviceRegistration = () =>
   api.deviceRegistration?.() ?? Promise.reject(new Error('当前服务端不支持设备注册管理'));

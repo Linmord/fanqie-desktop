@@ -16,7 +16,12 @@ import {
 import { useBookshelf } from '@/stores/bookshelf';
 import { useReader } from '@/stores/reader';
 import { useAudio } from '@/stores/audio';
-import type { Book, Chapter, OfflineItem } from '@/types';
+import { isOfflineJobActive, useOfflineDownloads } from '@/stores/offlineDownloads';
+import {
+  COMIC_QUALITY_OPTIONS, normalizeComicQuality, readComicDownloadQuality, writeComicDownloadQuality,
+} from '@/services/downloadPrefs';
+import { taskSpeedText } from '@/services/downloadMetrics';
+import type { Book, Chapter, ComicQuality, OfflineItem } from '@/types';
 
 // 统一走 humanizeError：不把接口地址和 tcp 细节甩给用户
 const errText = (e: unknown) => humanizeError(e, '操作失败');
@@ -45,6 +50,7 @@ export default function BookDetail() {
   const [offline, setOffline] = useState<OfflineItem | null>(null);
   const [offlineErr, setOfflineErr] = useState('');
   const [starting, setStarting] = useState(false);
+  const [comicQuality, setComicQuality] = useState<ComicQuality>(() => readComicDownloadQuality());
   const [listenErr, setListenErr] = useState('');
   const [chapterHint, setChapterHint] = useState('');
   const [listenStarting, setListenStarting] = useState(false);
@@ -56,9 +62,32 @@ export default function BookDetail() {
   const [seriesExpanded, setSeriesExpanded] = useState(false);
   const [gridColumns, setGridColumns] = useState(8);
   const [expandedSeries, setExpandedSeries] = useState('');
-  // 下载在网关后台跑，这里靠轮询拿进度，页面关掉也不影响下载
-  const timer = useRef<number>(0);
   const autoListenRef = useRef('');
+  const offlineJob = useOfflineDownloads((s) => (id ? s.jobs[id] : undefined));
+  const offlineActive = isOfflineJobActive(offlineJob);
+  const viewOffline: OfflineItem | null = offlineJob
+    ? {
+      bookId: offlineJob.bookId,
+      title: offlineJob.title,
+      total: offlineJob.total,
+      done: offlineJob.done,
+      failed: offlineJob.failed,
+      percent: offlineJob.percent,
+      state: offlineJob.state === 'queued' ? 'downloading' : offlineJob.state,
+      error: offlineJob.error,
+      missing: offlineJob.missing,
+      startedAt: offlineJob.startedAt,
+      updatedAt: offlineJob.updatedAt,
+      comic: offlineJob.comic,
+      comicLayout: offlineJob.comicLayout || undefined,
+      comicQuality: offlineJob.comicQuality,
+      images: offlineJob.images,
+      imagesDone: offlineJob.imagesDone,
+      chapters: offlineJob.chapters,
+      cached: offlineJob.cached,
+      cover: offlineJob.cover,
+    }
+    : offline;
 
   const inShelf = id ? isInShelf(id) : false;
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -179,6 +208,7 @@ export default function BookDetail() {
         .offlineStatus(id)
         .then((it) => alive && setOffline(it))
         .catch(() => alive && setOffline(null));
+      void useOfflineDownloads.getState().sync();
     }
 
     return () => {
@@ -293,25 +323,18 @@ export default function BookDetail() {
     return () => el.removeEventListener('scroll', onScroll);
   }, [id, loading]);
 
-  const poll = useCallback(() => {
+  const refreshOffline = useCallback(() => {
     if (!id || !api.canOffline) return;
-    window.clearInterval(timer.current);
-    timer.current = window.setInterval(() => {
-      api
-        .offlineStatus(id)
-        .then((it) => {
-          setOffline(it);
-          if (!it || it.state !== 'downloading') window.clearInterval(timer.current);
-        })
-        .catch(() => window.clearInterval(timer.current));
-    }, 1200);
+    api.offlineStatus(id).then(setOffline).catch(() => undefined);
   }, [id]);
 
-  useEffect(() => () => window.clearInterval(timer.current), []);
-  // 进页面时如果这本书正在下载，接着显示进度
   useEffect(() => {
-    if (book && offline && offline.state === 'downloading') poll();
-  }, [book, offline, poll]);
+    refreshOffline();
+  }, [refreshOffline, offlineJob?.state]);
+
+  useEffect(() => {
+    if (offlineJob?.comic) setComicQuality(normalizeComicQuality(offlineJob.comicQuality));
+  }, [offlineJob?.comic, offlineJob?.comicQuality]);
 
   // 站内来过就能后退，直接开链接进来的就退到发现页
   const goBack = () => {
@@ -320,35 +343,48 @@ export default function BookDetail() {
     else nav('/');
   };
 
-  const startOffline = useCallback(() => {
+  const startOffline = useCallback(async () => {
     if (!book) return;
     setOfflineErr('');
     setStarting(true);
-    api
-      .offlineDownload(book.id, book.title, { cover: book.cover || '', comicLayout: book.comicLayout })
-      .then((it) => {
-        setOffline(it);
-        poll();
-      })
-      .catch((e) => setOfflineErr(errText(e)))
-      .finally(() => setStarting(false));
-  }, [book, poll]);
+    try {
+      const job = await useOfflineDownloads.getState().start({
+        bookId: book.id,
+        title: book.title,
+        cover: book.cover || '',
+        comic: !!book.comic,
+        comicLayout: book.comicLayout,
+        comicQuality: book.comic ? comicQuality : undefined,
+      });
+      if (!job) {
+        const failed = useOfflineDownloads.getState().jobs[book.id];
+        setOfflineErr(failed?.error || '开始下载失败');
+      }
+    } finally {
+      setStarting(false);
+    }
+  }, [book, comicQuality]);
 
-  const cancelOffline = useCallback(() => {
+  const cancelOffline = useCallback(async () => {
     if (!book) return;
-    api
-      .offlineCancel(book.id)
-      .then(setOffline)
-      .catch((e) => setOfflineErr(errText(e)));
+    setOfflineErr('');
+    await useOfflineDownloads.getState().cancel(book.id);
+    refreshOffline();
+  }, [book, refreshOffline]);
+
+  const removeOffline = useCallback(async () => {
+    if (!book) return;
+    setOfflineErr('');
+    await useOfflineDownloads.getState().remove(book.id);
+    if (!useOfflineDownloads.getState().jobs[book.id]) {
+      setOffline(null);
+    }
   }, [book]);
 
-  const removeOffline = useCallback(() => {
-    if (!book) return;
-    api
-      .offlineRemove(book.id)
-      .then(() => setOffline(null))
-      .catch((e) => setOfflineErr(errText(e)));
-  }, [book]);
+  const changeComicQuality = (value: ComicQuality) => {
+    setComicQuality(value);
+    writeComicDownloadQuality(value);
+  };
 
   const backBar = (
     <button className="detail-back" onClick={goBack}>
@@ -380,11 +416,11 @@ export default function BookDetail() {
       <div ref={contentRef}>
         {backBar}
         <div className="empty-state">
-          {offline ? (
+          {viewOffline ? (
             <>
               <p>离线资料不全</p>
               <p className="empty-sub">
-                本地已存 {offline.cached} / {offline.chapters || offline.total} 章，但这次取不到书名和简介。
+                本地已存 {viewOffline.cached} / {viewOffline.chapters || viewOffline.total} 章，但这次取不到书名和简介。
                 联网后打开一次就能补全，已下载的正文和图片不受影响。
               </p>
             </>
@@ -405,33 +441,36 @@ export default function BookDetail() {
   // 离线按钮的四种形态：没下过 / 下载中 / 下完 / 断了
   const offlineButton = (() => {
     if (!api.canOffline) return null;
-    if (!offline) {
+    if (!viewOffline) {
       return (
         <button className="btn-secondary" onClick={startOffline} disabled={starting || chapters.length === 0}>
           <CloudDownloadOutlined /> {starting ? '准备中…' : '下载离线'}
         </button>
       );
     }
-    if (offline.state === 'downloading') {
+    if (offlineActive || viewOffline.state === 'downloading') {
+      const rate = offlineJob
+        ? taskSpeedText(offlineJob.speedBps, offlineJob.etaSec)
+        : '';
       // 和书架「同步中」、关于里「检查更新」共用同一套转圈，不再单独画进度条
       return (
         <button className="btn-secondary offline-progress" onClick={cancelOffline} title="点击暂停">
           <InlineLoading
             inline
-            text={offline.comic ? '下载图片中…' : '下载中…'}
-            extra={`${offline.done} / ${offline.total}${offline.comic ? ` · 图 ${offline.imagesDone || 0}/${offline.images}` : ' 章'}`}
+            text={viewOffline.comic ? '下载图片中…' : '下载中…'}
+            extra={`${viewOffline.done} / ${viewOffline.total}${viewOffline.comic ? ` · 图 ${viewOffline.imagesDone || 0}/${viewOffline.images}` : ' 章'}${rate ? ` · ${rate}` : ''}`}
           />
         </button>
       );
     }
     // 下完还有漏图的，按钮留着「补下载」，删除另给一个入口，不然就没地方点了
-    const gap = offline.comic && (offline.images || 0) > (offline.imagesDone || 0);
-    if (offline.state === 'done' && gap) {
+    const gap = viewOffline.comic && (viewOffline.images || 0) > (viewOffline.imagesDone || 0);
+    if (viewOffline.state === 'done' && gap) {
       return (
         <span className="offline-done-wrap">
           <button className="btn-secondary offline-done" onClick={startOffline} title="把没下到的图补齐">
             <CloudDownloadOutlined />
-            补下载 {offline.imagesDone || 0} / {offline.images} 图
+            补下载 {viewOffline.imagesDone || 0} / {viewOffline.images} 图
           </button>
           <button className="btn-secondary" onClick={removeOffline} title="删除离线文件">
             <DeleteOutlined />
@@ -443,13 +482,13 @@ export default function BookDetail() {
       <span className="offline-done-wrap">
         <button
           className="btn-secondary offline-done"
-          onClick={offline.state === 'done' ? removeOffline : startOffline}
-          title={offline.state === 'done' ? '删除离线文件' : '继续下载'}
+          onClick={viewOffline.state === 'done' ? removeOffline : startOffline}
+          title={viewOffline.state === 'done' ? '删除离线文件' : '继续下载'}
         >
-          {offline.state === 'done' ? <DeleteOutlined /> : <CloudDownloadOutlined />}
-          {offline.state === 'done'
-            ? `${STATE_TEXT.done} ${offline.done} 章${offline.images ? ` · ${offline.imagesDone || 0} 图` : ''}`
-            : `${STATE_TEXT[offline.state]}，点此继续`}
+          {viewOffline.state === 'done' ? <DeleteOutlined /> : <CloudDownloadOutlined />}
+          {viewOffline.state === 'done'
+            ? `${STATE_TEXT.done} ${viewOffline.done} 章${viewOffline.images ? ` · ${viewOffline.imagesDone || 0} 图` : ''}`
+            : `${STATE_TEXT[viewOffline.state]}，点此继续`}
         </button>
       </span>
     );
@@ -523,6 +562,22 @@ export default function BookDetail() {
               {inShelf ? '移出书架' : '加入书架'}
             </button>
             {!book.audio && offlineButton}
+            {!book.audio && book.comic && (
+              <label className="detail-download-quality">
+                <span>下载画质</span>
+                <select
+                  className="settings-select"
+                  aria-label="漫画下载画质"
+                  value={comicQuality}
+                  disabled={offlineActive || starting}
+                  onChange={(event) => changeComicQuality(event.target.value as ComicQuality)}
+                >
+                  {COMIC_QUALITY_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
           {book.audio && (listenErr || audioError) && (
             <p className="offline-hint error">听书失败：{listenErr || audioError}</p>
@@ -530,18 +585,24 @@ export default function BookDetail() {
           {book.audio && chapterHint && (
             <p className="offline-hint">{chapterHint}</p>
           )}
-          {offline?.state === 'done' && offline.failed > 0 && (
+          {viewOffline?.state === 'done' && viewOffline.failed > 0 && (
             <p className="offline-hint">
-              {offline.failed} 章没取到正文（多半是会员章节），其余已保存在本地
+              {viewOffline.failed} 章没取到正文（多半是会员章节），其余已保存在本地
             </p>
           )}
-          {offline?.state === 'done' && offline.comic && (offline.images || 0) > (offline.imagesDone || 0) && (
+          {viewOffline?.state === 'done' && viewOffline.comic && (viewOffline.images || 0) > (viewOffline.imagesDone || 0) && (
             <p className="offline-hint">
-              还有 {(offline.images || 0) - (offline.imagesDone || 0)} 张图没下到本地，点上面「补下载」补齐
+              还有 {(viewOffline.images || 0) - (viewOffline.imagesDone || 0)} 张图没下到本地，点上面「补下载」补齐
             </p>
           )}
-          {offline?.state === 'error' && offline.error && (
-            <p className="offline-hint error">{offline.error}</p>
+          {viewOffline?.state === 'error' && viewOffline.error && (
+            <p className="offline-hint error">{viewOffline.error}</p>
+          )}
+          {offlineActive && offlineJob && (
+            <p className="offline-hint">
+              {taskSpeedText(offlineJob.speedBps, offlineJob.etaSec) || '正在估算速度与剩余时间…'}
+              {offlineJob.comic ? ` · ${offlineJob.comicQuality === 'low' ? '流畅 480p' : '原画'}` : ''}
+            </p>
           )}
           {offlineErr && <p className="offline-hint error">{offlineErr}</p>}
         </div>

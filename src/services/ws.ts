@@ -243,8 +243,12 @@ export const ws: NativeAPI = {
   search: (query, page) => call<SearchResult>('search', { query, page }),
   bookDetail: (bookId) => call<Book | null>('bookDetail', { bookId }),
   chapters: (bookId) => call<Chapter[]>('chapters', { bookId }),
-  chapterContent: (itemId, force) =>
-    call<ChapterContent>('chapterContent', { itemId, ...(force ? { force: true } : {}) }),
+  chapterContent: (itemId, force, comicQuality) =>
+    call<ChapterContent>('chapterContent', {
+      itemId,
+      ...(force ? { force: true } : {}),
+      ...(comicQuality ? { comicQuality } : {}),
+    }),
 
   commentStats: (itemId) => call<Record<string, number>>('commentStats', { itemId }),
   commentList: (itemId, bookId, paraIndex, cursor = '', sort = 1) =>
@@ -297,12 +301,19 @@ export const ws: NativeAPI = {
       'dramaResolutions',
       { videoId },
     ),
+  dramaRecommendations: (seriesId) =>
+    call<{ items: import('@/types').DramaRecommendation[] }>('dramaRecommendations', { seriesId }),
+  dramaLike: (videoId, like) => call<void>('dramaLike', { videoId, like }),
   dramaCached: (videoIds, quality = '') =>
     call<{ items: import('@/types').DramaCachedFile[] }>('dramaCached', { videoIds, quality }),
   dramaDownload: (videoId, meta) =>
     call<import('@/types').DramaDownloadState>('dramaDownload', { videoId, ...(meta || {}) }),
-  dramaDownloadStatus: (videoId) =>
-    call<import('@/types').DramaDownloadState>('dramaDownloadStatus', { videoId }),
+  dramaDownloadStatus: (videoId, quality = '') =>
+    call<import('@/types').DramaDownloadState>('dramaDownloadStatus', { videoId, quality }),
+  dramaDownloadStatuses: (videoIds, quality = '') =>
+    call<{ items: import('@/types').DramaDownloadState[] }>('dramaDownloadStatuses', { videoIds, quality }),
+  dramaDownloadCancel: (videoId, quality = '') =>
+    call<import('@/types').DramaDownloadState>('dramaDownloadCancel', { videoId, quality }),
   dramaDanmaku: (videoId, seriesId, startOffsetTime = 0, durationSeconds = 0, cursor = '') =>
     call<{ items: unknown[]; cursor?: string; hasMore?: boolean }>('dramaDanmaku', {
       videoId,
@@ -377,7 +388,7 @@ export const ws: NativeAPI = {
   offlineCancel: (bookId) => call<OfflineItem>('offlineCancel', { bookId }),
   offlineRemove: (bookId) => call<void>('offlineRemove', { bookId }),
 
-  // 设置页：数据目录 / 外部组件 / 缓存统计与清理
+  // 设置页：数据目录 / 缓存统计与清理
   appPaths: () => call<AppPaths>('appPaths'),
   cacheStats: () => call<CacheStat[]>('cacheStats'),
   cacheResources: (kind) => call<CacheResource[]>('cacheResources', { kind }),
@@ -385,8 +396,6 @@ export const ws: NativeAPI = {
     call<{ removed: number; bytes: number }>('clearCacheEntries', { kind, keys }),
   clearCache: (kind) => call<{ removed: number; bytes: number }>('clearCache', { kind }),
   setDataDir: (dir) => call<{ moved: number; root: string }>('setDataDir', { dir }),
-  setFFmpeg: (path) => call<{ ok: boolean }>('setFFmpeg', { path }),
-  getExternal: () => call<Record<string, string>>('getExternal'),
   deviceRegistration: () => call<DeviceRegistration>('deviceRegistration'),
   renewDevice: () => call<DeviceRegistration>('renewDevice'),
   updateDeviceProfile: (profile) => call<DeviceInfo>('updateDeviceProfile', { profile }),

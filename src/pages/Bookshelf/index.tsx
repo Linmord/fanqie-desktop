@@ -18,13 +18,14 @@ import {
   importCloudDramaProgress, mergeLocalDramaHistory, readLocalDramaHistory, type LocalDramaRecord,
 } from '@/services/dramaLocal';
 import { readHistoryCache, writeHistoryCache } from '@/services/historyCache';
+import { shelfChapterProgress, shelfHasUpdate, shelfUpdatedBookIds } from '@/services/bookshelfProgress';
 import InlineLoading from '@/components/InlineLoading';
 import ProgressBar from '@/components/ProgressBar';
 import BookBadges from '@/components/BookBadges';
 import { humanizeError } from '@/utils/toast';
 import { imageSrc } from '@/utils/image';
 import type { Book, BookshelfItem, OfflineItem } from '@/types';
-import GroupBar, { UNGROUPED, useNamePrompt } from './GroupBar';
+import GroupBar, { UNGROUPED, UPDATED, useNamePrompt } from './GroupBar';
 import KindBar from './KindBar';
 import { bookKind, countKinds, offlineKind, parseKind } from './kinds';
 
@@ -57,6 +58,20 @@ function historyProgressText(item: BookshelfItem): string {
   if (kind === 'audio') return `听到：${item.lastReadChapterTitle}`;
   if (kind === 'comic' || kind === 'drama') return `看到：${item.lastReadChapterTitle}`;
   return `读到：${item.lastReadChapterTitle}`;
+}
+
+function chapterProgressText(item: BookshelfItem): string {
+  return shelfChapterProgress(item, bookKind(item.book)) || '';
+}
+
+function updateBadge(item: BookshelfItem) {
+  if (!shelfHasUpdate(item)) return null;
+  const progress = chapterProgressText(item);
+  return (
+    <span className="update-badge" title={progress ? `${progress} · 有新章节` : '有新章节'}>
+      更新
+    </span>
+  );
 }
 
 function sizeText(bytes?: number): string {
@@ -226,9 +241,17 @@ export default function Bookshelf() {
   useEffect(() => {
     useShelfGroups.getState().load().catch(() => undefined);
   }, []);
+  const updatedIds = useMemo(
+    () => shelfUpdatedBookIds(items),
+    [items],
+  );
   // 选中的分组也放在 URL 里；分组被删了就回到「全部」
   const groupParam = params.get('group') ?? '';
-  const group = groupParam === UNGROUPED || shelfGroups.groups.some((g) => g.id === groupParam) ? groupParam : '';
+  const group = groupParam === UNGROUPED
+    || (groupParam === UPDATED && updatedIds.size > 0)
+    || shelfGroups.groups.some((g) => g.id === groupParam)
+    ? groupParam
+    : '';
   const kind = parseKind(params.get('type'));
   // 选项卡 / 分组 / 分类都写在 URL 里，互相切换时只保留一个筛选条件
   const applyParams = (nextTab: Tab, nextGroup: string, nextKind: string) => {
@@ -243,9 +266,11 @@ export default function Bookshelf() {
   const setKind = (next: string) => applyParams(tab, '', next);
   const shown = kind
     ? items.filter((i) => bookKind(i.book) === kind)
-    : group
-      ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group)
-      : items;
+    : group === UPDATED
+      ? items.filter((i) => updatedIds.has(i.book.id))
+      : group
+        ? items.filter((i) => (shelfGroups.books[i.book.id] || UNGROUPED) === group)
+        : items;
   const histAll = useMemo(
     () => mergeLocalDramaHistory(
       mergeLocalAudioHistory(
@@ -972,6 +997,8 @@ export default function Bookshelf() {
         <div className="book-author">
           {it.drama
             ? `短剧 · 已缓存 ${it.cached ?? it.done} 集`
+            : it.cachedOnly
+              ? `已缓存 ${it.cached ?? it.done} 章`
             : it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
           {!it.drama && it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
         </div>
@@ -1245,6 +1272,7 @@ export default function Bookshelf() {
           items={items}
           active={group}
           onSelect={setGroup}
+          updateCount={updatedIds.size}
           kind={kind}
           kindCounts={shelfKindCounts}
           onKind={setKind}
@@ -1318,7 +1346,10 @@ export default function Bookshelf() {
                   </button>
                 )}
                 {offlineBadge(item.book.id)}
-                {bookBadges(item.book)}
+                <div className="bookshelf-cover-flags">
+                  {bookBadges(item.book)}
+                  {updateBadge(item)}
+                </div>
                 <img
                   className="book-cover"
                   src={imageSrc(item.book.cover) || undefined}
@@ -1332,6 +1363,11 @@ export default function Bookshelf() {
                 {item.lastReadChapterTitle && (
                   <div className="bookshelf-progress">
                     读到：{item.lastReadChapterTitle}
+                  </div>
+                )}
+                {chapterProgressText(item) && (
+                  <div className="bookshelf-progress bookshelf-chapter-progress">
+                    {chapterProgressText(item)}
                   </div>
                 )}
                 {!item.lastReadChapterTitle && item.progress > 0 && (

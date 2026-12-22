@@ -13,6 +13,7 @@ import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerThem
 import EmojiPicker, { loadEmojiMap } from '@/components/EmojiPicker';
 import { readDramaWatchSeconds } from '@/services/dramaLocal';
 import { badgeTextColor, novelCommentBadges } from './commentBadges';
+import { imageSrc } from '@/utils/image';
 
 /** 短剧一次拉满 100 条，到底给「加载更多」按钮，不做无限滚动 */
 const DRAMA_PAGE_SIZE = 100;
@@ -37,6 +38,8 @@ interface Props {
   seriesId?: string;
   /** 短剧面板的开关（段评模式由 para 决定） */
   open?: boolean;
+  /** 评论总数变化（首屏加载、发评论、删评论）时回传，供外层按钮显示数量 */
+  onTotalChange?: (kind: 'ep' | 'series', total: number) => void;
 }
 
 /** 回复对象：root 是一级评论，target 是实际被回复的那条（可能就是 root） */
@@ -110,12 +113,6 @@ function CommentText({ text }: { text: string }) {
 const IMAGE_BOX = 200;
 const STICKER_BOX = 120;
 
-/** 评论头像/配图常是 .heic（Chromium 不解码），交给网关 /heic-img 转成 JPEG */
-function heicSrc(url: string): string {
-  if (!url) return '';
-  return /\.heic(\?|$)/i.test(url) ? `/heic-img?url=${encodeURIComponent(url)}` : url;
-}
-
 /** 评论配图：按原比例缩到 200px 以内，点击看原图 */
 function CommentImages({ images }: { images: ParaComment['images'] }) {
   if (!images?.length) return null;
@@ -129,8 +126,8 @@ function CommentImages({ images }: { images: ParaComment['images'] }) {
             <Image
               key={im.url}
               className={`cmt-image${im.sticker ? ' sticker' : ''}`}
-              src={heicSrc(im.thumb)}
-              preview={{ src: heicSrc(im.url) }}
+              src={imageSrc(im.thumb)}
+              preview={{ src: imageSrc(im.url) }}
               width={scale ? Math.round(im.width * scale) : (im.sticker ? STICKER_BOX : undefined)}
               height={scale ? Math.round(im.height * scale) : (im.sticker ? STICKER_BOX : undefined)}
               referrerPolicy="no-referrer"
@@ -268,7 +265,7 @@ function CommentItem({ c, root, children }: { c: ParaComment; root: ParaComment;
   return (
     <div className="cmt-item">
       {c.avatar && !avatarFailed ? (
-          <img className="cmt-avatar" src={heicSrc(c.avatar)} referrerPolicy="no-referrer" alt="" onError={() => setAvatarFailed(true)} />
+          <img className="cmt-avatar" src={imageSrc(c.avatar)} referrerPolicy="no-referrer" alt="" onError={() => setAvatarFailed(true)} />
       ) : (
         <span className="cmt-avatar cmt-avatar-empty"><UserOutlined /></span>
       )}
@@ -623,7 +620,7 @@ function Composer({
 }
 
 export default function CommentDrawer({
-  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
+  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open, onTotalChange,
 }: Props) {
   const { ready, init } = useAccount();
   const readerTheme = useReader((s) => s.settings.theme);
@@ -744,7 +741,9 @@ export default function CommentDrawer({
         setComments(append);
         setCursor(page.cursor);
         setHasMore(page.hasMore && page.comments.length > 0);
-        setTotal(page.total || (reset ? page.comments.length : beforeCount + page.comments.length));
+        const nextTotal = page.total || (reset ? page.comments.length : beforeCount + page.comments.length);
+        setTotal(nextTotal);
+        if (isDrama) onTotalChange?.(kind, nextTotal);
         if (isDrama && kind === 'series' && page.watchThreshold != null) {
           setWatchThreshold(page.watchThreshold);
         }
@@ -782,6 +781,7 @@ export default function CommentDrawer({
     }
     setComments((prev) => [c, ...prev]);
     setTotal((n) => n + 1);
+    if (isDrama) onTotalChange?.(kind, (total || comments.length) + 1);
     if (para) onPosted(para.index);
   };
 
@@ -811,7 +811,9 @@ export default function CommentDrawer({
           delete next[c.id];
           return next;
         });
-        setTotal((n) => Math.max(0, n - 1));
+        const nextTotal = Math.max(0, (total || comments.length) - 1);
+        setTotal(nextTotal);
+        if (isDrama) onTotalChange?.(kind, nextTotal);
       }
       toastOk('评论已删除');
     } catch (err) {

@@ -1,0 +1,1027 @@
+/* ============================================================
+   竖屏剧场 · 移动端（≤760px）：参考番茄短剧 App 的全屏播放器
+   · 整屏只有视频与浮层，侧栏、左栏、右栏全部收起
+   · 画面始终是 9:16 竖屏画布；窄而高的窗口居中，两侧透出虚化环境
+   · 顶部「‹ 第N集  ⋮」；右侧互动栏（收藏/评论/下载/切剧）
+   · 左下剧目信息：剧名 ›、简介摘要 + 展开、原著条
+   · 底部播放控制行 → 选集胶囊 + 方形全屏钮
+   · 暂停时中央半透明播放三角
+   ============================================================ */
+
+@media (max-width: 760px) {
+  /* 最窄宽度也保留应用左侧栏（220px），剧场画布占其右侧 content 区 */
+
+  .drama-page.theater-mode .drama-right-card,
+  .drama-page.theater-mode .drama-right-scrim {
+    display: none;
+  }
+
+  .content:has(> .drama-page.theater-mode) {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .drama-page.theater-mode {
+    --explore-peek: 0px;
+    --m-surface: rgba(17, 18, 24, 0.78);
+    --m-surface-strong: rgba(25, 27, 35, 0.88);
+    --m-hairline: rgba(255, 255, 255, 0.085);
+    --m-shadow: 0 12px 32px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    height: 100dvh;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border-radius: 0;
+    background: #05060a;
+  }
+
+  .drama-page.theater-mode > .drama-body:not(.drama-body-loading) {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    gap: 0;
+  }
+
+  .drama-page.theater-mode .drama-left,
+  .drama-page.theater-mode .drama-eps,
+  .drama-page.theater-mode .drama-left-panel {
+    display: none;
+  }
+
+  /* 选集入口由底部 dock 承担，画布内控制条不再重复显示选集胶囊 */
+  .drama-page.theater-mode .drama-controls-top {
+    display: none;
+  }
+
+  /* 手机画布铺满整窗：播放器仍是居中的 9:16，浮层贴到窗口边缘（移出画面） */
+  .drama-page.theater-mode .drama-main {
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  /* 画面下半屏压暗，托住白字浮层：放在播放器内部、控制条之下，避免盖暗播放按钮 */
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen)::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    height: 58%;
+    background: linear-gradient(
+      to top,
+      rgba(3, 4, 7, 0.94) 0%,
+      rgba(3, 4, 7, 0.82) 16%,
+      rgba(3, 4, 7, 0.54) 40%,
+      rgba(3, 4, 7, 0.2) 70%,
+      transparent 100%
+    );
+    content: '';
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) {
+    flex: 1 1 auto;
+    align-self: center;
+    width: min(100%, calc(100dvh * 9 / 16));
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    aspect-ratio: auto;
+    border-radius: 0;
+    background:
+      radial-gradient(78% 46% at 50% 42%, #161922 0%, #07080c 64%, #030407 100%);
+    box-shadow: none;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    padding: 22px 10px 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls-progress {
+    margin: 0 2px 8px;
+    background: rgba(255, 255, 255, 0.2);
+  }
+
+  /* ---------- 顶部：‹ 第N集 ⋮ ---------- */
+  .drama-mobile-top {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 6px 28px 4px;
+    background: linear-gradient(180deg, rgba(3, 4, 7, 0.62) 0%, rgba(3, 4, 7, 0.26) 56%, transparent 100%);
+    pointer-events: none;
+  }
+
+  .drama-mobile-top > * {
+    pointer-events: auto;
+  }
+
+  .drama-mobile-back { display: none !important; } .drama-mobile-more-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #fff;
+    font-size: 25px;
+    line-height: 1;
+    filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.45));
+    cursor: pointer;
+    transition: background-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .drama-mobile-more-btn {
+    margin-left: auto;
+    font-size: 22px;
+  }
+
+  .drama-mobile-back:active,
+  .drama-mobile-more-btn:active {
+    background: rgba(255, 255, 255, 0.12);
+    transform: scale(0.96);
+  }
+
+  .drama-mobile-back > svg,
+  .drama-mobile-more-btn > svg {
+    width: 1em;
+    height: 1em;
+  }
+
+  .drama-mobile-ep {
+    overflow: hidden;
+    color: #fff;
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.01em;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ---------- 暂停时中央播放三角 ---------- */
+  .drama-mobile-bigplay {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(255, 255, 255, 0.58);
+    font-size: clamp(58px, 17vw, 76px);
+    filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.45));
+    pointer-events: none;
+  }
+
+  .drama-mobile-bigplay > svg {
+    width: 1em;
+    height: 1em;
+  }
+
+  /* ---------- 右侧互动栏 ---------- */
+  .drama-mobile-rail {
+    position: absolute;
+    right: 6px;
+    bottom: calc(262px + env(safe-area-inset-bottom, 0px));
+    z-index: 7;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .drama-mobile-act {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-width: 52px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.96);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+  }
+
+  .drama-mobile-act > svg {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.45));
+    transition: transform 0.16s ease, color 0.16s ease, filter 0.16s ease;
+  }
+
+  .drama-mobile-act > .anticon {
+    flex: none;
+    font-size: 30px;
+    line-height: 1;
+    filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.45));
+  }
+
+  .drama-mobile-act:active > svg,
+  .drama-mobile-act:active > .anticon {
+    transform: scale(0.9);
+  }
+
+  .drama-mobile-act:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .drama-mobile-act.fav-on > svg {
+    color: #ffd36b;
+    filter: drop-shadow(0 2px 10px rgba(255, 198, 80, 0.42));
+  }
+
+  /* ---------- 左下：剧名 / 简介摘要 / 原著条 ---------- */
+  .drama-mobile-info {
+    position: absolute;
+    right: 12px;
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+    left: 14px;
+    z-index: 7;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .drama-mobile-info > * {
+    max-width: 100%;
+    pointer-events: auto;
+  }
+
+  .drama-mobile-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #fff;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.01em;
+    text-align: left;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+  }
+
+  .drama-mobile-name > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-name > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: rgba(255, 255, 255, 0.72);
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.4));
+  }
+
+  .drama-mobile-intro {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.8);
+    font-size: 13px;
+    line-height: 1.5;
+    letter-spacing: 0.01em;
+    text-align: left;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+  }
+
+  .drama-mobile-intro > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-intro > em {
+    flex: none;
+    color: rgba(255, 255, 255, 0.95);
+    font-style: normal;
+    font-weight: 600;
+  }
+
+  .drama-mobile-source {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 46px;
+    margin-top: 2px;
+    padding: 0 12px 0 10px;
+    border: 1px solid var(--m-hairline);
+    border-radius: 14px;
+    background: var(--m-surface);
+    box-shadow: var(--m-shadow);
+    color: rgba(255, 255, 255, 0.96);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-align: left;
+    cursor: pointer;
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
+    transition: background-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .drama-mobile-source:active {
+    background: var(--m-surface-strong);
+    transform: scale(0.995);
+  }
+
+  .drama-mobile-source-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: #f5f3ee;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+    color: #191a20;
+    font-size: 16px;
+  }
+
+  .drama-mobile-source-icon > svg {
+    width: 1em;
+    height: 1em;
+  }
+
+  .drama-mobile-source-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-source-chapter {
+    flex: none;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-source > svg {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    color: rgba(255, 255, 255, 0.55);
+  }
+
+  /* ---------- 底部：选集胶囊 + 全屏方钮 ---------- */
+  .drama-mobile-dock {
+    position: absolute;
+    right: 12px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .drama-mobile-dock > * {
+    pointer-events: auto;
+  }
+
+  .drama-mobile-pick,
+  .drama-mobile-fs {
+    border: 1px solid var(--m-hairline);
+    background: var(--m-surface);
+    box-shadow: var(--m-shadow);
+    color: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
+    transition: background-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .drama-mobile-pick {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    height: 46px;
+    min-width: 0;
+    padding: 0 12px 0 16px;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .drama-mobile-pick-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-pick > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: rgba(255, 255, 255, 0.78);
+  }
+
+  .drama-mobile-fs {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    padding: 0;
+    border-radius: 14px;
+    font-size: 19px;
+    cursor: pointer;
+  }
+
+  .drama-mobile-fs > svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .drama-mobile-pick:active,
+  .drama-mobile-fs:active {
+    background: var(--m-surface-strong);
+    transform: scale(0.985);
+  }
+
+  /* ---------- 底部面板（更多操作 / 剧目信息） ---------- */
+  .drama-mobile-sheet {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: block;
+  }
+
+  .drama-mobile-sheet-scrim {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    border: 0;
+    background: rgba(2, 3, 6, 0.6);
+    cursor: default;
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+    animation: drama-mobile-fade-in 0.2s ease both;
+  }
+
+  @keyframes drama-mobile-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .drama-mobile-sheet-panel {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1;
+    max-height: 76%;
+    padding: 26px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 24px 24px 0 0;
+    background: linear-gradient(180deg, #1c1d26 0%, #121319 100%);
+    box-shadow: 0 -24px 64px rgba(0, 0, 0, 0.62);
+    color: #fff;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+    animation: drama-mobile-sheet-in 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+
+  .drama-mobile-sheet-panel::before {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    content: '';
+    transform: translateX(-50%);
+  }
+
+  @keyframes drama-mobile-sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(36px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .drama-mobile-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding: 2px 2px 0;
+  }
+
+  .drama-mobile-sheet-head h3 {
+    margin: 0;
+    overflow: hidden;
+    color: #fff;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drama-mobile-sheet-close {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 15px;
+    cursor: pointer;
+    transition: background-color 0.16s ease;
+  }
+
+  .drama-mobile-sheet-close:active {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .drama-mobile-sheet-close > svg {
+    width: 1em;
+    height: 1em;
+  }
+
+  .drama-mobile-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+  }
+
+  .drama-mobile-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 84px;
+    padding: 10px 4px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.88);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .drama-mobile-tile:active {
+    background: rgba(255, 255, 255, 0.1);
+    transform: scale(0.97);
+  }
+
+  .drama-mobile-tile:disabled {
+    opacity: 0.55;
+  }
+
+  .drama-mobile-tile > svg,
+  .drama-mobile-tile > .anticon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 38px;
+    height: 38px;
+    padding: 11px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.07);
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 16px;
+  }
+
+  .drama-mobile-tile.fav-on > svg {
+    background: rgba(255, 211, 107, 0.14);
+    color: #ffd36b;
+  }
+
+  .drama-mobile-info-panel .drama-mobile-sheet-head {
+    margin-bottom: 8px;
+  }
+
+  .drama-mobile-info-meta {
+    margin: 0 2px 16px;
+    color: rgba(255, 255, 255, 0.46);
+    font-size: 12px;
+    line-height: 1.6;
+    letter-spacing: 0.01em;
+  }
+
+  .drama-mobile-info-body {
+    padding: 14px 14px 16px;
+    border: 1px solid rgba(255, 255, 255, 0.065);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .drama-mobile-info-body h4 {
+    margin: 0 0 8px;
+    color: rgba(255, 255, 255, 0.46);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+  }
+
+  .drama-mobile-info-body p {
+    margin: 0;
+    color: rgba(255, 255, 255, 0.74);
+    font-size: 13.5px;
+    line-height: 1.9;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+    white-space: pre-wrap;
+  }
+
+  /* 选集抽屉挂在画布层、覆盖整窗（全屏），从底部上滑 */
+  .drama-page .drama-fs-drawer.theater-sheet {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    padding: 34px 18px calc(16px + env(safe-area-inset-bottom, 0px));
+    border: 0;
+    border-radius: 0;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid {
+    gap: 6px;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep {
+    height: 38px;
+    font-size: 12px;
+  }
+
+  /* 选集抽屉展开时收起画布上的浮层，避免压在抽屉上面 */
+  .drama-page.theater-mode .drama-main:has(.drama-player.episodes-open) .drama-mobile-top,
+  .drama-page.theater-mode .drama-main:has(.drama-player.episodes-open) .drama-mobile-rail,
+  .drama-page.theater-mode .drama-main:has(.drama-player.episodes-open) .drama-mobile-info,
+  .drama-page.theater-mode .drama-main:has(.drama-player.episodes-open) .drama-mobile-dock,
+  .drama-page.theater-mode .drama-main:has(.drama-player.episodes-open) .drama-mobile-bigplay {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* ---------- 自动隐藏浮层：鼠标移出画面 / 停手后淡出，只剩视频 ---------- */
+  .drama-mobile-top,
+  .drama-mobile-rail,
+  .drama-mobile-info,
+  .drama-mobile-dock {
+    transition: opacity 0.22s ease, transform 0.22s ease, visibility 0s linear 0s;
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-top,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-rail,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-info,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-dock {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+
+  .drama-main.chrome-hidden .drama-mobile-top > *,
+  .drama-main.chrome-hidden .drama-mobile-rail > *,
+  .drama-main.chrome-hidden .drama-mobile-info > *,
+  .drama-main.chrome-hidden .drama-mobile-dock > * {
+    pointer-events: none;
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-top {
+    transform: translateY(-8px);
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-rail {
+    transform: translateX(8px);
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-info,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-mobile-dock {
+    transform: translateY(8px);
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-controls {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(6px);
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player.portrait:not(.fullscreen):not(:fullscreen)::after {
+    opacity: 0;
+  }
+
+  .drama-page.theater-mode .drama-main.chrome-hidden,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-media-stage,
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-media-stage .drama-video {
+    cursor: none;
+  }
+
+  .drama-mobile-back:focus-visible,
+  .drama-mobile-more-btn:focus-visible,
+  .drama-mobile-act:focus-visible,
+  .drama-mobile-name:focus-visible,
+  .drama-mobile-intro:focus-visible,
+  .drama-mobile-source:focus-visible,
+  .drama-mobile-pick:focus-visible,
+  .drama-mobile-fs:focus-visible,
+  .drama-mobile-tile:focus-visible,
+  .drama-mobile-sheet-close:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.72);
+    outline-offset: 2px;
+  }
+
+  .drama-page.theater-mode > .drama-body.drama-body-loading {
+    height: 100%;
+  }
+
+  .drama-page.theater-mode > .empty-state {
+    margin-top: 34vh;
+  }
+}
+
+/* 窄窗下的横屏模式：画面改为整个页面宽度，其余浮层仍沿用手机剧场样式 */
+@media (max-width: 760px) {
+  .drama-page.theater-mode.landscape-mode .drama-main {
+    width: 100%;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) {
+    flex: none;
+    width: 100%;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    aspect-ratio: 16 / 9;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+@media (max-width: 760px) and (max-height: 680px) {
+  .drama-mobile-rail {
+    bottom: calc(244px + env(safe-area-inset-bottom, 0px));
+    gap: 12px;
+  }
+
+  .drama-mobile-act {
+    font-size: 12px;
+  }
+
+  .drama-mobile-act > svg {
+    width: 28px;
+    height: 28px;
+  }
+
+  .drama-mobile-act > .anticon {
+    font-size: 27px;
+  }
+
+  .drama-mobile-name {
+    font-size: 19px;
+  }
+
+  .drama-mobile-info {
+    bottom: calc(134px + env(safe-area-inset-bottom, 0px));
+    gap: 6px;
+  }
+
+  .drama-mobile-source {
+    height: 42px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .drama-mobile-sheet-panel,
+  .drama-mobile-sheet-scrim {
+    animation: none;
+  }
+
+  .drama-mobile-act > svg {
+    transition: none;
+  }
+}
+
+
+/* === 爱月最新需求覆盖：返回键移除、控件靠边、弹幕层不被挡、原著置顶已由JSX重排 === */
+@media (max-width: 760px) {
+  .drama-mobile-back {
+    display: none !important;
+  }
+
+  .drama-mobile-top {
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 4px 18px 8px !important;
+    left: 0 !important;
+    right: 0 !important;
+  }
+
+  .drama-mobile-ep {
+    margin-left: 2px;
+    font-size: 20px;
+  }
+
+  .drama-mobile-more-btn {
+    margin-left: auto;
+    margin-right: 2px;
+  }
+
+  /* 右侧互动栏靠右边缘 */
+  .drama-mobile-rail {
+    right: 2px !important;
+    bottom: calc(268px + env(safe-area-inset-bottom, 0px)) !important;
+    gap: 18px !important;
+  }
+
+  /* 左下信息区贴播放器左缘（不随整窗铺开，文字不溢出画面）；抬高，给下方原著条留位 */
+  .drama-mobile-info {
+    right: max(8px, calc((100% - min(100%, calc(100dvh * 9 / 16))) / 2 + 8px)) !important;
+    left: max(8px, calc((100% - min(100%, calc(100dvh * 9 / 16))) / 2 + 8px)) !important;
+    bottom: calc(170px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  /* 原著条单独贴在选集上方（脱离简介块）、透明度 90% */
+  .drama-mobile-source {
+    position: absolute;
+    right: 0;
+    bottom: -64px;
+    left: 0;
+    width: auto;
+    margin-top: 0;
+    opacity: 0.6;
+  }
+
+  .drama-mobile-name {
+    order: 0;
+  }
+
+  /* 标题上方的弹幕开关圆钮：点开弹幕输入框 */
+  .drama-mobile-danmaku {
+    order: -1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    margin-bottom: 2px;
+    padding: 0;
+    border: 1px solid var(--m-hairline);
+    border-radius: 50%;
+    background: var(--m-surface);
+    box-shadow: var(--m-shadow);
+    color: rgba(255, 255, 255, 0.96);
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1;
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  }
+
+  .drama-mobile-danmaku:active {
+    transform: scale(0.94);
+  }
+
+  .drama-mobile-danmaku.on {
+    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+    background: color-mix(in srgb, var(--accent) 78%, transparent);
+    color: #fff;
+  }
+
+  /* 简介排版收窄 */
+  .drama-mobile-intro {
+    order: 1;
+    width: auto;
+    max-width: 76%;
+  }
+
+  /* 底部主操作栏：选集贴窗口左缘、全屏贴窗口右缘（移出画面） */
+  .drama-mobile-dock {
+    right: 4px !important;
+    left: 4px !important;
+    bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+    gap: 6px !important;
+    padding: 0 2px;
+  }
+
+  .drama-mobile-pick {
+    flex: none;
+    min-width: 0;
+    margin-right: 2px;
+  }
+
+  .drama-mobile-fs {
+    width: 42px !important;
+    height: 42px !important;
+    margin-left: auto;
+  }
+
+  /* 弹幕发送层不被原著条挡住：当输入框出现时，隐藏信息区并提升输入层 */
+  .drama-page.theater-mode .drama-main:has(.drama-comment-row) .drama-mobile-info {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(10px);
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-comment-row {
+    position: relative;
+    z-index: 12 !important;
+    margin-bottom: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 9;
+  }
+}

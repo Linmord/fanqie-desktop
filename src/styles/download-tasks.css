@@ -2,7 +2,36 @@
 .sidebar-downloads-list {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-download-group {
+  display: flex;
+  flex-direction: column;
   gap: 2px;
+}
+
+.sidebar-download-group + .sidebar-download-group {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-download-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 3px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.sidebar-download-group-title em {
+  color: var(--text-secondary);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
 }
 
 .sidebar-download-row {
@@ -26,6 +55,39 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.sidebar-download-kind {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-style: normal;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.sidebar-download-kind.kind-audio {
+  background: color-mix(in srgb, #4f8a6b 16%, transparent);
+  color: #4f8a6b;
+}
+
+.sidebar-download-kind.kind-offline {
+  background: color-mix(in srgb, #7b6cc2 16%, transparent);
+  color: #7b6cc2;
+}
+
+.sidebar-download-rate {
+  display: block;
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-download-side {

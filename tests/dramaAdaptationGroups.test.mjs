@@ -7,7 +7,7 @@ import {
   splitDramaAdaptationLayout,
 } from '../src/services/dramaAdaptationGroups.ts';
 
-function item(seriesId, title, order) {
+function item(seriesId, title, order, relatedAlbumId = '') {
   return {
     seriesId,
     title,
@@ -15,6 +15,7 @@ function item(seriesId, title, order) {
     cover: '',
     episodeCount: 10,
     contentType: 0,
+    relatedAlbumId,
     playable: true,
     isMain: false,
   };
@@ -72,4 +73,34 @@ test('系列剧可按当前季找到下一季，最后一季没有下一季', ()
   assert.equal(nextDramaSeason(layout, 's2')?.seriesId, 's3');
   assert.equal(nextDramaSeason(layout, 's3'), undefined);
   assert.equal(nextDramaSeason(layout, 'other'), undefined);
+});
+
+test('同名第二季靠 related_album_id 区分，错误版本归其他改编，缺省第一季补进系列', () => {
+  const layout = splitDramaAdaptationLayout([
+    item('s1', '大明：我真不是万寿帝君', 0, 'album-main'),
+    item('s2-wrong', '大明我真不是万寿帝君第二季', 1, 'album-other'),
+    item('s2', '大明：我真不是万寿帝君第二季', 2, 'album-main'),
+    item('s3', '大明：我真不是万寿帝君第三季', 3, 'album-main'),
+    item('s4', '大明：我真不是万寿帝君第四季', 4, 'album-main'),
+    item('s5', '大明：我真不是万寿帝君第五季', 5, 'album-main'),
+  ]);
+  assert.equal(layout.series.length, 1);
+  assert.deepEqual(
+    layout.series[0].items.map((entry) => entry.seriesId),
+    ['s1', 's2', 's3', 's4', 's5'],
+  );
+  assert.deepEqual(layout.other.map((entry) => entry.seriesId), ['s2-wrong']);
+  assert.equal(nextDramaSeason(layout, 's1')?.seriesId, 's2');
+  assert.equal(nextDramaSeason(layout, 's2')?.seriesId, 's3');
+  assert.equal(nextDramaSeason(layout, 's5'), undefined);
+  assert.equal(nextDramaSeason(layout, 's2-wrong'), undefined);
+});
+
+test('同 album 的两季系列没有显式第一季时也能把无季号条目当第一季', () => {
+  const layout = splitDramaAdaptationLayout([
+    item('a1', '序列：吃神者', 0, 'album-a'),
+    item('a2', '序列：吃神者第二季', 1, 'album-a'),
+  ]);
+  assert.deepEqual(layout.series[0].items.map((entry) => entry.seriesId), ['a1', 'a2']);
+  assert.equal(nextDramaSeason(layout, 'a1')?.seriesId, 'a2');
 });
