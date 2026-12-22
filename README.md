@@ -117,11 +117,11 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| **播放与选集** | 分集列表、上一集/下一集、自动续播下一季、画中画、全屏、0.5–5 倍速、画面比例（完整 / 裁切 / 拉伸）、音量记忆与键盘控制。 |
+| **播放与选集** | 剧场式三栏响应式布局，竖屏保高 / 横屏保宽；分集列表、上一集/下一集、自动续播下一季、无边框画中画、页内与系统全屏、0.5–3 倍速、音量记忆与键盘控制。 |
 | **清晰度** | 设置中的「默认清晰度」只是默认偏好；播放器内可随时切换 360p–1080p 多档清晰度并保留当前进度，显式选档不会静默降级。 |
 | **片源与缓存** | 官网公开明文片源经网关 Range 代理加速；其余集数走新版 App 签名取流与本地解密转码。各清晰度独立缓存，兼容旧缓存与自动选择最高已缓存档。 |
 | **评论与弹幕** | 剧评、集评、回复、楼中楼、点赞、作者/置顶/楼主徽标、SVIP 贴纸与粉丝称号；弹幕、表情选择与表情弹幕渲染。 |
-| **下载与管理** | 单集/批量下载、真实下载与转码进度、准备遮罩、下载任务列表与缓存资源按书清理；角落显示当前任务状态。 |
+| **下载与管理** | 统一下载中心与全局任务条，覆盖短剧/听书/漫画的排队、真实进度、速度与 ETA、暂停、继续、取消和重试；支持单集/批量下载与缓存按书清理。 |
 
 ### 书架、历史与离线
 
@@ -143,34 +143,34 @@
 
 ## 下载与运行
 
-最新版：**[v1.7.0](https://github.com/Linmord/fanqie-desktop/releases/tag/v1.7.0)** · [全部 Releases](https://github.com/Linmord/fanqie-desktop/releases)
+最新版：**[v2.0.0](https://github.com/Linmord/fanqie-desktop/releases/tag/v2.0.0)** · [全部 Releases](https://github.com/Linmord/fanqie-desktop/releases)
 
-v1.7.0 提供以下单文件产物：
+v2.0.0 提供以下单文件产物：
 
 | 平台 | 桌面版（双击打开窗口） | 服务端版（浏览器访问） |
 | --- | --- | --- |
-| Windows x64 | `fanqie-desktop-1.7.0-windows-amd64.exe` | `fanqie-server-1.7.0-windows-amd64.exe` |
-| Windows arm64 | — | `fanqie-server-1.7.0-windows-arm64.exe` |
-| macOS Apple Silicon | `fanqie-desktop-1.7.0-darwin-arm64` | `fanqie-server-1.7.0-darwin-arm64` |
-| macOS Intel | `fanqie-desktop-1.7.0-darwin-amd64` | `fanqie-server-1.7.0-darwin-amd64` |
-| Linux x64 | `fanqie-desktop-1.7.0-linux-amd64` | `fanqie-server-1.7.0-linux-amd64` |
-| Linux arm64 | — | `fanqie-server-1.7.0-linux-arm64` |
+| Windows x64 | `fanqie-desktop-2.0.0-windows-amd64.exe` | `fanqie-server-2.0.0-windows-amd64.exe` |
+| Windows arm64 | — | `fanqie-server-2.0.0-windows-arm64.exe` |
+| macOS Apple Silicon | `fanqie-desktop-2.0.0-darwin-arm64` | `fanqie-server-2.0.0-darwin-arm64` |
+| macOS Intel | `fanqie-desktop-2.0.0-darwin-amd64` | `fanqie-server-2.0.0-darwin-amd64` |
+| Linux x64 | `fanqie-desktop-2.0.0-linux-amd64` | `fanqie-server-2.0.0-linux-amd64` |
+| Linux arm64 | — | `fanqie-server-2.0.0-linux-arm64` |
 
 **桌面版**：双击即可启动，内嵌前端、Go 网关与系统 WebView，无需 Node 或浏览器。
 
 **服务端版**：适合浏览器访问或放在 NAS / 服务器上；启动后加 `-open` 会自动打开默认浏览器，也支持 `-addr`、`-data-dir`、`-token`、`-open=false`：
 
 ```bash
-./fanqie-server-1.7.0-linux-amd64 -open
+./fanqie-server-2.0.0-linux-amd64 -open
 # 指定端口与绿色数据目录
-./fanqie-server-1.7.0-linux-amd64 -addr 127.0.0.1:8787 -data-dir ./data -open=false
+./fanqie-server-2.0.0-linux-amd64 -addr 127.0.0.1:8787 -data-dir ./data -open=false
 ```
 
 macOS / Linux 下载后先加执行权限：
 
 ```bash
-chmod +x ./fanqie-desktop-1.7.0-darwin-arm64
-./fanqie-desktop-1.7.0-darwin-arm64
+chmod +x ./fanqie-desktop-2.0.0-darwin-arm64
+./fanqie-desktop-2.0.0-darwin-arm64
 ```
 
 > [!NOTE]
