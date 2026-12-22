@@ -11,6 +11,16 @@
   overflow: hidden;
 }
 
+/* 播放器全屏/页内全屏：内容区铺满整个视口，避免隐藏的应用侧栏仍占据左侧背景 */
+body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+}
+
 .drama-page.theater-mode {
   --theater-pad-y: 18px;
   --theater-pad-x: clamp(18px, 2.4vw, 38px);
@@ -3071,7 +3081,10 @@
     justify-content: center !important;
   }
 
-  /* 全屏播放：封面模糊常驻；两侧栏作为附随层，只在控制栏/按钮状态允许时出现 */
+}
+
+/* 全屏播放（≥761px）：封面模糊常驻；两侧栏作为附随层，只在控制栏/按钮状态允许时出现 */
+@media (min-width: 761px) {
   .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) {
     width: 100vw !important;
     height: 100dvh !important;
@@ -4893,16 +4906,16 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
   }
 }
 
-/* ---------- 横屏全屏：播放器功能栏（选集胶囊/简探/五个功能圆钮）随进度条一起隐藏 ---------- */
-@media (min-width: 960px) {
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+/* ---------- 全屏（横屏与竖屏）：播放器功能栏（选集胶囊/简探/五个功能圆钮）随进度条一起隐藏 ---------- */
+@media (min-width: 761px) {
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
     transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
   }
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-top,
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-actions,
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-top,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls:not(.show) .drama-controls-actions,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-main.chrome-hidden .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
@@ -4910,8 +4923,8 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
-  .drama-page.theater-mode.landscape-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top,
+  .drama-page.theater-mode:has(.drama-player:is(.fullscreen, :fullscreen)) .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
     transition: none;
   }
 }
