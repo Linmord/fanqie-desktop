@@ -60,14 +60,16 @@
 <p align="center"><sub><strong>书籍目录页</strong> · 简介、开始阅读与完整章节目录</sub></p>
 
 <p align="center">
-  <img src="./docs/screenshots/drama.png" alt="短剧播放页：选集、清晰度、弹幕与本地播放" width="100%" />
+  <img src="./docs/screenshots/drama-portrait.jpg" alt="短剧播放页竖屏模式：选集、简介与互动操作" width="31%" />
+  &nbsp;
+  <img src="./docs/screenshots/drama-landscape.jpg" alt="短剧播放页横屏模式：剧场三栏、清晰度与播放控制" width="64%" />
 </p>
-<p align="center"><sub><strong>短剧</strong> · 在线播放、清晰度切换、选集与弹幕</sub></p>
+<p align="center"><sub><strong>短剧</strong> · 竖屏沉浸与横屏剧场，在线播放、清晰度切换、选集与弹幕</sub></p>
 
 <p align="center">
   <img src="./docs/screenshots/audio-book.png" alt="听书：正文高亮与播放控制" width="100%" />
 </p>
-<p align="center"><sub><strong>听书</strong> · 正文跟随、倍速与播放控制</sub></p>
+<p align="center"><sub><strong>听书</strong> · 正文跟随、倍速与播放控制 · 正文字体使用 <a href="https://github.com/lxgw/LxgwWenkai">霞鹜文楷（LXGW WenKai）</a></sub></p>
 
 <p align="center">
   <img src="./docs/screenshots/audio-man.png" alt="真人主播：口播稿与字幕" width="100%" />
