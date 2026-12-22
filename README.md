@@ -145,34 +145,34 @@
 
 ## 下载与运行
 
-最新版：**[v2.0.0](https://github.com/Linmord/fanqie-desktop/releases/tag/v2.0.0)** · [全部 Releases](https://github.com/Linmord/fanqie-desktop/releases)
+最新版：**[v2.0.1](https://github.com/Linmord/fanqie-desktop/releases/tag/v2.0.1)** · [全部 Releases](https://github.com/Linmord/fanqie-desktop/releases)
 
-v2.0.0 提供以下单文件产物：
+v2.0.1 提供以下单文件产物：
 
 | 平台 | 桌面版（双击打开窗口） | 服务端版（浏览器访问） |
 | --- | --- | --- |
-| Windows x64 | `fanqie-desktop-2.0.0-windows-amd64.exe` | `fanqie-server-2.0.0-windows-amd64.exe` |
-| Windows arm64 | — | `fanqie-server-2.0.0-windows-arm64.exe` |
-| macOS Apple Silicon | `fanqie-desktop-2.0.0-darwin-arm64` | `fanqie-server-2.0.0-darwin-arm64` |
-| macOS Intel | `fanqie-desktop-2.0.0-darwin-amd64` | `fanqie-server-2.0.0-darwin-amd64` |
-| Linux x64 | `fanqie-desktop-2.0.0-linux-amd64` | `fanqie-server-2.0.0-linux-amd64` |
-| Linux arm64 | — | `fanqie-server-2.0.0-linux-arm64` |
+| Windows x64 | `fanqie-desktop-2.0.1-windows-amd64.exe` | `fanqie-server-2.0.1-windows-amd64.exe` |
+| Windows arm64 | — | `fanqie-server-2.0.1-windows-arm64.exe` |
+| macOS Apple Silicon | `fanqie-desktop-2.0.1-darwin-arm64` | `fanqie-server-2.0.1-darwin-arm64` |
+| macOS Intel | `fanqie-desktop-2.0.1-darwin-amd64` | `fanqie-server-2.0.1-darwin-amd64` |
+| Linux x64 | `fanqie-desktop-2.0.1-linux-amd64` | `fanqie-server-2.0.1-linux-amd64` |
+| Linux arm64 | — | `fanqie-server-2.0.1-linux-arm64` |
 
 **桌面版**：双击即可启动，内嵌前端、Go 网关与系统 WebView，无需 Node 或浏览器。
 
 **服务端版**：适合浏览器访问或放在 NAS / 服务器上；启动后加 `-open` 会自动打开默认浏览器，也支持 `-addr`、`-data-dir`、`-token`、`-open=false`：
 
 ```bash
-./fanqie-server-2.0.0-linux-amd64 -open
+./fanqie-server-2.0.1-linux-amd64 -open
 # 指定端口与绿色数据目录
-./fanqie-server-2.0.0-linux-amd64 -addr 127.0.0.1:8787 -data-dir ./data -open=false
+./fanqie-server-2.0.1-linux-amd64 -addr 127.0.0.1:8787 -data-dir ./data -open=false
 ```
 
 macOS / Linux 下载后先加执行权限：
 
 ```bash
-chmod +x ./fanqie-desktop-2.0.0-darwin-arm64
-./fanqie-desktop-2.0.0-darwin-arm64
+chmod +x ./fanqie-desktop-2.0.1-darwin-arm64
+./fanqie-desktop-2.0.1-darwin-arm64
 ```
 
 > [!NOTE]
