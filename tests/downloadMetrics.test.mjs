@@ -80,3 +80,38 @@ test('听书 ETA 按单集平均耗时 × 剩余集数估算，不会压成当�
   assert.equal(estimateUnitEta(pace, 1, 1), 0);
   assert.equal(estimateUnitEta(pace, 0, 0), 0);
 });
+
+test('长时间没有字节或进度推进时清掉衰减噪声，不再给出天文 ETA', () => {
+  const total = 100 * 1024 * 1024;
+  let sample = nextTransferSample(undefined, {
+    at: 1_000,
+    bytes: 0,
+    totalBytes: total,
+    progress: 10,
+  });
+  sample = nextTransferSample(sample, {
+    at: 2_000,
+    bytes: 20 * 1024 * 1024,
+    totalBytes: total,
+    progress: 20,
+  });
+  assert.ok(sample.speedBps > 0);
+  assert.ok(sample.etaSec > 0 && sample.etaSec < 20);
+  for (let i = 1; i <= 12; i += 1) {
+    sample = nextTransferSample(sample, {
+      at: 2_000 + i * 500,
+      bytes: 20 * 1024 * 1024,
+      totalBytes: total,
+      progress: 20,
+    });
+  }
+  assert.equal(sample.speedBps, 0);
+  assert.equal(sample.etaSec, 0);
+});
+
+test('低速按 B/s 显示，长剩余时间按天显示', () => {
+  assert.equal(formatDownloadSpeed(10), '10 B/s');
+  assert.equal(formatDownloadSpeed(1536), '2 KB/s');
+  assert.equal(formatEta(2 * 86_400 + 3 * 3600), '2 天 3 小时');
+  assert.equal(formatEtaShort(2 * 86_400 + 3 * 3600), '2天3时');
+});

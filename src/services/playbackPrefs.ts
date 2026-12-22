@@ -1,6 +1,6 @@
 import { patchAccountState, readAccountState } from './accountState';
 
-export const DRAMA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
+export const DRAMA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 export const DRAMA_RATIOS = ['contain', 'cover', 'fill'] as const;
 export type DramaRatio = (typeof DRAMA_RATIOS)[number];
 export const DRAMA_RATIO_LABEL: Record<DramaRatio, string> = {
@@ -16,6 +16,7 @@ export interface DramaPlayerPrefs {
   lastAudible: number;
   ratio: DramaRatio;
   danmakuOn: boolean;
+  autoNext: boolean;
 }
 
 export const DRAMA_QUALITY_OPTIONS = [
@@ -38,7 +39,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
   const record = asRecord(raw);
-  const rate = typeof record?.rate === 'number' && DRAMA_RATES.includes(record.rate) ? record.rate : 1;
+  const rawRate = typeof record?.rate === 'number' && Number.isFinite(record.rate) ? record.rate : 1;
+  const rate = Math.min(3, Math.max(0.5, rawRate));
   const rawVolume = typeof record?.volume === 'number' && Number.isFinite(record.volume)
     ? Math.min(1, Math.max(0, record.volume))
     : 1;
@@ -56,6 +58,7 @@ export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
     lastAudible: rawLastAudible > 0 ? rawLastAudible : rawVolume > 0 ? rawVolume : 1,
     ratio,
     danmakuOn: record?.danmakuOn !== false,
+    autoNext: record?.autoNext !== false,
   };
 }
 

@@ -12,6 +12,8 @@ export interface DramaAdaptation {
   videoPlatform: number;
   videoCategory: string;
   dramaType: string;
+  /** 上游 series 的 related_album_id：同系列的季共用同一 album，同名独立版靠它区分 */
+  relatedAlbumId?: string;
   playable: boolean;
   /** 服务端 match_video_id 指向的主改编剧 */
   isMain: boolean;
@@ -52,6 +54,7 @@ export function parseDramaProbe(raw: unknown): DramaProbeInfo {
     dramaType: textOf(data.dramaType) || textOf(data.drama_type),
     playable: data.playable === true,
     relatedNovelBookId: textOf(data.relatedNovelBookId) || textOf(data.related_novel_book_id),
+    relatedAlbumId: textOf(data.relatedAlbumId) || textOf(data.related_album_id),
   };
 }
 
@@ -76,6 +79,7 @@ function probe(seriesId: string): Promise<DramaProbeInfo> {
         dramaType: '',
         playable: false,
         relatedNovelBookId: '',
+        relatedAlbumId: '',
       };
     });
   probeCache.set(seriesId, job);
@@ -168,6 +172,7 @@ export function loadDramaAdaptations(
           videoPlatform: info.videoPlatform,
           videoCategory: info.videoCategory,
           dramaType: info.dramaType,
+          relatedAlbumId: info.relatedAlbumId || '',
           playable: valid || current,
           isMain: seriesId === map.seriesIds[0] || seriesId === map.matchVideoId,
           order,

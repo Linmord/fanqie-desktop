@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  dramaNeedsH264ForCodec,
+  dramaPlaybackFormatLabel,
+  dramaStreamUrl,
   isDirectPlayableDramaCodec,
+  isDramaHEVCCodec,
+  isDramaVVCCodec,
+  latchDramaStreamQuality,
   pickDramaPlaybackQuality,
   pickDramaQuality,
   resolutionHeight,
+  resolveDramaDownloadQuality,
 } from '../src/services/dramaQuality.ts';
 
 const list = [
@@ -40,7 +47,19 @@ test('标签高度解析兼容 4K / 大写 P', () => {
   assert.equal(resolutionHeight('原始'), 0);
 });
 
-test('播放选到 VVC 档时改选同集可直接硬解的档位', () => {
+test('分辨率格式标注区分 VVC 固定转 MP4 与 HEVC 原生支持', () => {
+  assert.equal(dramaPlaybackFormatLabel('bytevc2', false), 'VVC→MP4');
+  assert.equal(dramaPlaybackFormatLabel('vvc1', true), 'VVC→MP4');
+  assert.equal(dramaPlaybackFormatLabel('bytevc1', false), 'HEVC→MP4');
+  assert.equal(dramaPlaybackFormatLabel('hvc1', true), 'HEVC');
+  assert.equal(dramaPlaybackFormatLabel('h264', false), 'H.264');
+  assert.equal(dramaPlaybackFormatLabel('', false), '');
+  assert.equal(isDramaVVCCodec('BYTEVC2'), true);
+  assert.equal(isDramaVVCCodec('bytevc1'), false);
+  assert.equal(isDramaHEVCCodec('bytevc1'), true);
+});
+
+test('VVC 档不再被前端偷换成别的档位', () => {
   const mixed = [
     { label: '360p', width: 642, height: 360, bitrate: 190000, codec: 'bytevc2', default: false, url: '' },
     { label: '480p', width: 854, height: 480, bitrate: 280000, codec: 'bytevc2', default: false, url: '' },
@@ -48,11 +67,63 @@ test('播放选到 VVC 档时改选同集可直接硬解的档位', () => {
     { label: '1080p', width: 1922, height: 1080, bitrate: 1000000, codec: 'bytevc1', default: false, url: '' },
   ];
   assert.equal(pickDramaQuality(mixed, '720p'), '720p');
-  assert.equal(pickDramaPlaybackQuality(mixed, '720p'), '1080p');
+  assert.equal(pickDramaPlaybackQuality(mixed, '720p'), '720p');
+  assert.equal(pickDramaPlaybackQuality(mixed, '360p'), '360p');
   assert.equal(pickDramaPlaybackQuality(mixed, ''), '1080p');
   assert.equal(pickDramaPlaybackQuality(list, '720p'), '720p');
   const allVvc = mixed.map((item) => ({ ...item, codec: 'bytevc2' }));
   assert.equal(pickDramaPlaybackQuality(allVvc, '720p'), '720p');
   assert.equal(isDirectPlayableDramaCodec('bytevc1'), true);
   assert.equal(isDirectPlayableDramaCodec('bytevc2'), false);
+});
+
+test('下载清晰度保留手动选择，自动档才选最高可播放档', () => {
+  const mixed = [
+    { label: '360p', width: 642, height: 360, bitrate: 190000, codec: 'bytevc2', default: false, url: '' },
+    { label: '720p', width: 1282, height: 720, bitrate: 400000, codec: 'bytevc2', default: true, url: '' },
+    { label: '1080p', width: 1922, height: 1080, bitrate: 1000000, codec: 'bytevc1', default: false, url: '' },
+  ];
+  assert.equal(resolveDramaDownloadQuality(mixed, '720p'), '720p');
+  assert.equal(resolveDramaDownloadQuality(mixed, '360P'), '360P');
+  assert.equal(resolveDramaDownloadQuality(mixed, ''), '1080p');
+});
+
+test('补齐清晰度元数据不会改写已经起播的流档位', () => {
+  const mixed = [
+    { label: '360p', width: 642, height: 360, bitrate: 190000, codec: 'bytevc2', default: false, url: '' },
+    { label: '720p', width: 1282, height: 720, bitrate: 400000, codec: 'bytevc2', default: true, url: '' },
+    { label: '1080p', width: 1922, height: 1080, bitrate: 1000000, codec: 'bytevc1', default: false, url: '' },
+  ];
+  const initial = latchDramaStreamQuality({ videoId: '', quality: '' }, 'vid-1', [], '360p');
+  assert.deepEqual(initial, { videoId: 'vid-1', quality: '360p' });
+  const withMeta = latchDramaStreamQuality(initial, 'vid-1', mixed, '360p');
+  assert.deepEqual(withMeta, initial);
+  const nextEpisode = latchDramaStreamQuality(initial, 'vid-2', mixed, '360p');
+  assert.deepEqual(nextEpisode, { videoId: 'vid-2', quality: '360p' });
+  const autoNext = latchDramaStreamQuality({ videoId: 'vid-1', quality: '' }, 'vid-2', mixed, '');
+  assert.deepEqual(autoNext, { videoId: 'vid-2', quality: '1080p' });
+});
+
+test('分辨率元数据补齐前后同一集的流地址保持不变', () => {
+  const locked = latchDramaStreamQuality({ videoId: '', quality: '' }, 'vid-1', [], '720p');
+  const before = dramaStreamUrl('vid-1', locked.quality, true);
+  assert.equal(before, '/drama-stream/vid-1?q=720p');
+  const after = dramaStreamUrl(
+    'vid-1',
+    latchDramaStreamQuality(locked, 'vid-1', list, '720p').quality,
+    true,
+  );
+  assert.equal(after, before);
+  assert.equal(dramaStreamUrl('vid-1', '720p', false), '/drama-stream/vid-1');
+  assert.equal(dramaStreamUrl('vid-1', '', true), '/drama-stream/vid-1');
+  assert.equal(dramaStreamUrl('', '720p', true), '');
+});
+
+test('离线下载按片源编码决定是否立即转 H.264', () => {
+  assert.equal(dramaNeedsH264ForCodec('bytevc2', true), true);
+  assert.equal(dramaNeedsH264ForCodec('vvc1', false), true);
+  assert.equal(dramaNeedsH264ForCodec('bytevc1', false), true);
+  assert.equal(dramaNeedsH264ForCodec('hevc', true), false);
+  assert.equal(dramaNeedsH264ForCodec('h264', false), false);
+  assert.equal(dramaNeedsH264ForCodec('', false), false);
 });

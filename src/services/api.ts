@@ -60,6 +60,8 @@ const fallback: NativeAPI = {
   rankBoards: noopArr,
   rankBoard: (id) => Promise.resolve({ id, name: '', desc: '', books: [], total: 0, hasMore: false }),
   dramaPlay: () => Promise.reject(new Error('请在桌面客户端中看短剧')),
+  dramaRecommendations: () => Promise.resolve({ items: [] }),
+  dramaLike: () => Promise.reject(new Error('请在桌面客户端中点赞短剧')),
   dramaCommentFeed: () => Promise.resolve({}),
   dramaReplyFeed: () => Promise.resolve({}),
   dramaTimePoint: () => Promise.resolve({}),
@@ -274,6 +276,14 @@ export const dramaResolutions = (
 ): Promise<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }> =>
   api.dramaResolutions?.(videoId) ??
   Promise.resolve({ resolutions: [], defaultResolution: '' });
+export const dramaRecommendations = (
+  seriesId: string,
+): Promise<{ items: import('@/types').DramaRecommendation[] }> =>
+  api.dramaRecommendations?.(seriesId) ??
+  Promise.resolve({ items: [] });
+export const dramaLike = (videoId: string, like: boolean): Promise<void> =>
+  api.dramaLike?.(videoId, like) ??
+  Promise.reject(new Error('当前客户端不支持短剧点赞'));
 export const dramaCommentFeed = ((targetId: string, kind: 'series' | 'ep', count = 100, cursor = '') =>
   api.dramaCommentFeed
     ? api.dramaCommentFeed(targetId, kind, count, cursor)

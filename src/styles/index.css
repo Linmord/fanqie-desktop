@@ -333,6 +333,23 @@ body {
   transform: translateX(0);
 }
 
+/* 番茄短剧全屏/选集抽屉打开时，全局热区不参与命中，避免覆盖播放器自己的关闭与选集按钮 */
+body.drama-immersive .app-fullscreen-hotzone,
+body.drama-immersive .app-fullscreen-hotzone-hint,
+body.drama-immersive .app-back-hotzone,
+body.drama-immersive .app-back-hotzone-hint {
+  display: none;
+}
+
+/* 播放器全屏 / 页内全屏：整屏画面盖住全局侧栏，隐藏侧栏及其 fixed 折叠弹层，
+   防止窗口收窄后浮层跃出播放器层叠上下文并挡住页面。 */
+body.drama-fullscreen .sidebar,
+body.drama-fullscreen .sidebar-tabs-body,
+body.drama-fullscreen .sidebar-recent-body {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 @media (hover: none) {
   .app-fullscreen-hotzone-hint,
   .app-back-hotzone-hint {
@@ -4692,13 +4709,6 @@ body {
   margin: 6px 0 14px;
   border-radius: 12px;
   overflow: hidden;
-  background: #000;
-}
-
-.drama-player video {
-  display: block;
-  width: 100%;
-  max-height: 70vh;
   background: #000;
 }
 

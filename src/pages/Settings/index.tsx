@@ -307,7 +307,7 @@ export default function Settings() {
                       <h2 className="settings-section-title">下载与离线</h2>
                       <p className="settings-hint">
                         漫画离线下载默认画质按账号记忆；短剧下载沿用「短剧与播放」里的默认清晰度，
-                        也可在短剧选集或下载页里单独切换。批量下载会先拉完一批密文，再按队列慢慢转码。
+                        也可在短剧选集或下载页里单独切换。批量下载会先拉完一批密文，再按队列解密准备。
                       </p>
                     </div>
                   </div>

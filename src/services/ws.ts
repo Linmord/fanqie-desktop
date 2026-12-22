@@ -301,6 +301,9 @@ export const ws: NativeAPI = {
       'dramaResolutions',
       { videoId },
     ),
+  dramaRecommendations: (seriesId) =>
+    call<{ items: import('@/types').DramaRecommendation[] }>('dramaRecommendations', { seriesId }),
+  dramaLike: (videoId, like) => call<void>('dramaLike', { videoId, like }),
   dramaCached: (videoIds, quality = '') =>
     call<{ items: import('@/types').DramaCachedFile[] }>('dramaCached', { videoIds, quality }),
   dramaDownload: (videoId, meta) =>

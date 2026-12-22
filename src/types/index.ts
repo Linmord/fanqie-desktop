@@ -93,6 +93,10 @@ export interface DramaEpisode {
   /** 要解锁才能看（付费集） */
   needUnlock: boolean;
   cover: string;
+  /** 本集点赞数 */
+  diggedCount?: number;
+  /** 当前账号是否已点赞本集 */
+  liked?: boolean;
 }
 
 /** 短剧详情 + 播放地址 */
@@ -101,7 +105,9 @@ export interface DramaPlay {
   title: string;
   intro: string;
   cover: string;
-  status: '连载中' | '已完结';
+  status: '连载中' | '已完结' | '离线缓存';
+  /** 后端离线回放重建的数据（无网络时只含已缓存分集） */
+  offline?: boolean;
   /** 总集数 */
   episodeCount: number;
   playCount: number;
@@ -129,6 +135,30 @@ export interface DramaPlay {
   defaultResolution?: string;
   /** 真人剧 / 漫剧等 */
   dramaType?: string;
+  /** 真人剧演职人员（AI 剧为空） */
+  celebrities?: DramaCelebrity[];
+}
+
+export interface DramaCelebrity {
+  /** 演员姓名 */
+  name: string;
+  /** 饰演角色 */
+  role: string;
+  /** 演员照片 */
+  avatar: string;
+  id?: string;
+}
+
+export interface DramaRecommendation {
+  seriesId: string;
+  title: string;
+  cover: string;
+  episodeCount: number;
+  recText?: string;
+  score?: number;
+  playCount?: number;
+  vertical?: boolean;
+  contentType?: number;
 }
 
 export interface DramaResolution {
@@ -180,6 +210,7 @@ export interface DramaCachedFile {
 export interface DramaDownloadState {
   videoId: string;
   quality?: string;
+  actualQuality?: string;
   state: 'idle' | 'queued' | 'downloading' | 'waiting_transcode' | 'transcoding' | 'done' | 'canceled' | 'error';
   stage: string;
   percent: number;
@@ -588,6 +619,8 @@ export interface OfflineItem {
   /** 漫画图总数 / 已下到本地的张数 */
   images?: number;
   imagesDone?: number;
+  /** 只有阅读时落盘的本地缓存，没有显式离线下载任务 */
+  cachedOnly?: boolean;
   /** 整本书的章节数（download 的 total 是本次范围内的章数） */
   chapters?: number;
   /** 本地已有正文的章数，用来显示「已缓存 12 / 540 章」 */

@@ -997,6 +997,8 @@ export default function Bookshelf() {
         <div className="book-author">
           {it.drama
             ? `短剧 · 已缓存 ${it.cached ?? it.done} 集`
+            : it.cachedOnly
+              ? `已缓存 ${it.cached ?? it.done} 章`
             : it.state === 'done' ? '已下载' : it.state === 'downloading' ? '下载中' : it.state === 'error' ? '出错' : '已取消'}
           {!it.drama && it.failed > 0 && it.state !== 'downloading' ? ` · ${it.failed} 章未取到` : ''}
         </div>

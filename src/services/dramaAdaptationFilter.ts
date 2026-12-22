@@ -10,6 +10,7 @@ export interface DramaProbeInfo {
   dramaType: string;
   playable: boolean;
   relatedNovelBookId: string;
+  relatedAlbumId: string;
 }
 
 const KNOWN_CONTENT_TYPES = new Set([0, 1, 1002, 1004, 1007]);

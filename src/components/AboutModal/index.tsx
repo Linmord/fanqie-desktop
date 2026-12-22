@@ -42,6 +42,11 @@ const references = [
     url: 'https://github.com/MoYiC6/fanqie-desktop',
     note: 'Tauri 上游项目',
   },
+  {
+    name: 'FFmpeg + x264 (WASM)',
+    url: 'https://ffmpeg.org/',
+    note: '短剧 VVC / HEVC 转 H.264（LGPL / GPL）',
+  },
 ];
 
 interface Props {

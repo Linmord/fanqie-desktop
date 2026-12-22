@@ -31,9 +31,6 @@ import { THEMES } from '@/components/Reader/options';
 import type { ReaderThemeId } from '@/types';
 import AboutModal from '@/components/AboutModal';
 import DownloadTasks from '@/components/DownloadTasks';
-import { useDramaDownloads } from '@/stores/dramaDownloads';
-import { useAudioDownloads } from '@/stores/audioDownloads';
-import { useOfflineDownloads } from '@/stores/offlineDownloads';
 import { readLocalAudioHistory } from '@/services/audioLocal';
 import { readLocalDramaHistory } from '@/services/dramaLocal';
 import {
@@ -101,10 +98,6 @@ export default function Layout() {
   const refreshHistory = useRecentHistory((s) => s.refresh);
   const tabs = useSidebarTabs((s) => s.tabs);
   const closeSidebarTab = useSidebarTabs((s) => s.closeTab);
-  const dramaAttention = useDramaDownloads((s) => s.attention);
-  const audioAttention = useAudioDownloads((s) => s.attention);
-  const offlineAttention = useOfflineDownloads((s) => s.attention);
-  const downloadAttention = Math.max(dramaAttention, audioAttention, offlineAttention);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
@@ -134,12 +127,34 @@ export default function Layout() {
     if (recentOpen) void refreshHistory();
   }, [recentOpen, refreshHistory, user, currentAccountId]);
 
+  // 宽屏时「打开的标签」是内联列表；跨到窄屏折叠档会变成 fixed 浮层，
+  // 收窄瞬间自动收起，避免浮层突然盖住页面。
   useEffect(() => {
-    if (!downloadAttention) return;
-    setDownloadsOpen(true);
-    setTabsOpen(false);
-    setRecentOpen(false);
-  }, [downloadAttention]);
+    const mq = window.matchMedia('(max-width: 820px)');
+    const onChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) return;
+      setTabsOpen(false);
+      setRecentOpen(false);
+      setDownloadsOpen(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // 窄屏折叠侧栏的弹层：点侧栏以外任意区域收起，不挡住播放器/页面。
+  useEffect(() => {
+    if (!tabsOpen && !recentOpen && !downloadsOpen) return undefined;
+    if (!window.matchMedia('(max-width: 820px)').matches) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('.sidebar')) return;
+      setTabsOpen(false);
+      setRecentOpen(false);
+      setDownloadsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [tabsOpen, recentOpen, downloadsOpen]);
 
   const openRecent = (entry: RecentEntry) => {
     nav(recentHref(entry));

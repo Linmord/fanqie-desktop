@@ -20,6 +20,8 @@ import './styles/index.css';
 import './styles/settings.css';
 import './styles/badges.css';
 import './styles/drama.css';
+import './styles/drama-theater.css';
+import './styles/drama-theater-mobile.css';
 import './styles/about.css';
 import './styles/downloads.css';
 import './styles/message-toast.css';

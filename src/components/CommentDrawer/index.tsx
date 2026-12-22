@@ -38,6 +38,8 @@ interface Props {
   seriesId?: string;
   /** 短剧面板的开关（段评模式由 para 决定） */
   open?: boolean;
+  /** 评论总数变化（首屏加载、发评论、删评论）时回传，供外层按钮显示数量 */
+  onTotalChange?: (kind: 'ep' | 'series', total: number) => void;
 }
 
 /** 回复对象：root 是一级评论，target 是实际被回复的那条（可能就是 root） */
@@ -618,7 +620,7 @@ function Composer({
 }
 
 export default function CommentDrawer({
-  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open,
+  bookId, bookAuthor = '', itemId, para, onClose, onPosted, mode = 'para', seriesId = '', open, onTotalChange,
 }: Props) {
   const { ready, init } = useAccount();
   const readerTheme = useReader((s) => s.settings.theme);
@@ -739,7 +741,9 @@ export default function CommentDrawer({
         setComments(append);
         setCursor(page.cursor);
         setHasMore(page.hasMore && page.comments.length > 0);
-        setTotal(page.total || (reset ? page.comments.length : beforeCount + page.comments.length));
+        const nextTotal = page.total || (reset ? page.comments.length : beforeCount + page.comments.length);
+        setTotal(nextTotal);
+        if (isDrama) onTotalChange?.(kind, nextTotal);
         if (isDrama && kind === 'series' && page.watchThreshold != null) {
           setWatchThreshold(page.watchThreshold);
         }
@@ -777,6 +781,7 @@ export default function CommentDrawer({
     }
     setComments((prev) => [c, ...prev]);
     setTotal((n) => n + 1);
+    if (isDrama) onTotalChange?.(kind, (total || comments.length) + 1);
     if (para) onPosted(para.index);
   };
 
@@ -806,7 +811,9 @@ export default function CommentDrawer({
           delete next[c.id];
           return next;
         });
-        setTotal((n) => Math.max(0, n - 1));
+        const nextTotal = Math.max(0, (total || comments.length) - 1);
+        setTotal(nextTotal);
+        if (isDrama) onTotalChange?.(kind, nextTotal);
       }
       toastOk('评论已删除');
     } catch (err) {

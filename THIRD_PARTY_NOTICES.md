@@ -22,3 +22,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The short-drama transcoder bundles FFmpeg (https://ffmpeg.org) and x264
+(https://www.videolan.org/developers/x264.html) compiled to WebAssembly.
+FFmpeg is licensed under LGPL-2.1-or-later; x264 is licensed under
+GPL-2.0-or-later, so the combined `public/wasm/bvc2/bvc2-core.wasm` module is
+distributed under GPL-2.0-or-later. Build instructions are in `wasm/bvc2/`.

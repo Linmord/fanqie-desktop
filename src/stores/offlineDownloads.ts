@@ -336,7 +336,7 @@ export const useOfflineDownloads = create<OfflineDownloadsState>((set, get) => (
       const local = get().jobs;
       const next: Record<string, OfflineDownloadJob> = { ...local };
       for (const item of list) {
-        if (item.drama || !item.bookId) continue;
+        if (item.drama || item.cachedOnly || !item.bookId) continue;
         const prev = local[item.bookId];
         if (prev && isOfflineJobActive(prev) && prev.state === 'queued' && prev.updatedAt > (item.updatedAt || 0) + 1000) {
           continue;
@@ -344,7 +344,9 @@ export const useOfflineDownloads = create<OfflineDownloadsState>((set, get) => (
         next[item.bookId] = applyTransfer(jobFromItem(item, prev));
       }
       // 服务端已经删掉、本地也非活动的任务一并清掉
-      const serverIds = new Set(list.filter((item) => !item.drama).map((item) => item.bookId));
+      const serverIds = new Set(
+        list.filter((item) => !item.drama && !item.cachedOnly).map((item) => item.bookId),
+      );
       for (const [bookId, job] of Object.entries(next)) {
         if (!serverIds.has(bookId) && !isOfflineJobActive(job) && job.state !== 'queued') {
           delete next[bookId];

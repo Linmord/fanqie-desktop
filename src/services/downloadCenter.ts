@@ -104,13 +104,17 @@ export function rowDetail(row: DownloadRow): string {
     const job = row.job;
     if (job.state === 'queued') return '等待开始';
     if (job.state === 'downloading') {
-      const stage = job.stage === 'transcoding'
-        ? '转码中'
-        : job.stage === 'waiting_transcode'
-          ? '等待转码'
-          : job.stage === 'downloading'
-            ? '下载中'
-            : '处理中';
+      const stage = job.stage === 'h264'
+        ? '转码 H.264'
+        : job.stage === 'transcoding'
+          ? '准备中'
+          : job.stage === 'waiting_transcode'
+            ? '等待准备'
+            : job.stage === 'downloading'
+              ? '下载中'
+              : job.stage === 'checking'
+                ? '检查缓存'
+                : '处理中';
       return `${stage} · 第 ${job.index} 集 ${Math.round(job.percent || 0)}%${job.quality ? ` · ${job.quality}` : ''}`;
     }
     if (job.state === 'paused') return job.message || `已暂停 · 完成 ${job.done + job.skipped}/${job.total} 集`;

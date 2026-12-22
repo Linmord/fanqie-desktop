@@ -1,7 +1,20 @@
 import { create } from 'zustand';
 import * as api from '@/services/api';
 import { patchAppState } from '@/services/appState';
-import { dramaOverallPercent, nextTransferSample, type TransferSample } from '@/services/downloadMetrics';
+import {
+  createUnitPace,
+  dramaOverallPercent,
+  estimateUnitEta,
+  nextTransferSample,
+  recordUnitDuration,
+  type TransferSample,
+  type UnitPace,
+} from '@/services/downloadMetrics';
+import {
+  ensureDramaOfflineH264,
+  needsDramaH264Transcode,
+  probeDramaPlaybackCodec,
+} from '@/services/dramaTranscode';
 import type { DramaDownloadState } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -231,15 +244,38 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
       const completed = new Set<string>();
       const failed = new Set<string>();
       const failureReasons = new Map<string, string>();
+      const skippedIds = new Set<string>();
+      const rawDone = new Set<string>();
+      const transcodeQueued = new Set<string>();
+      const conversionProgress = new Map<string, number>();
       let skipped = 0;
-      let skippedIds = new Set<string>();
+      let transcodedCount = 0;
+      let activeTranscodeId = '';
+      let lastTranscodePatchAt = 0;
+      let transcodePace: UnitPace = createUnitPace();
+      let activeTranscodeStartedAt = 0;
+      let statusMap = new Map<string, DramaDownloadState>();
+
+      interface TranscodeTask {
+        episode: DramaDownloadEpisode;
+        quality: string;
+      }
+      const transcodeQueue: TranscodeTask[] = [];
+      let transcodeDrain: Promise<void> | null = null;
 
       const buildUpdate = (
         statuses: Map<string, DramaDownloadState>,
       ): Partial<DramaDownloadJob> => {
-        let currentIndex = 0;
-        let currentPercent = 0;
-        let currentStage = '';
+        let firstIndex = 0;
+        let downloadIndex = 0;
+        let downloadPercent = 0;
+        let downloadStage = '';
+        let transcodeIndex = 0;
+        let transcodePercent = 0;
+        let hasDownload = false;
+        let hasTranscode = false;
+        let convertingUnits = 0;
+        let pendingDownloadUnits = 0;
         let percentSum = 0;
         let speedSum = 0;
         let bytesSum = 0;
@@ -247,42 +283,190 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
         for (const episode of episodes) {
           const id = episode.videoId;
           if (completed.has(id) || skippedIds.has(id) || failed.has(id)) continue;
+          if (!firstIndex) firstIndex = episode.index;
           const status = statuses.get(id);
-          if (!currentIndex) currentIndex = episode.index;
+          const converting = rawDone.has(id) || transcodeQueued.has(id) || status?.state === 'done';
+          if (converting) {
+            hasTranscode = true;
+            convertingUnits += 1;
+            const pct = clampPercent(conversionProgress.get(id) ?? 0);
+            percentSum += 50 + 50 * (pct / 100);
+            if (activeTranscodeId === id) {
+              transcodeIndex = episode.index;
+              transcodePercent = pct;
+            } else if (!transcodeIndex) {
+              transcodeIndex = episode.index;
+              transcodePercent = pct;
+            }
+            if (status) {
+              bytesSum += Math.max(0, status.bytes || 0);
+              totalBytesSum += Math.max(0, status.totalBytes || 0);
+            }
+            continue;
+          }
+          pendingDownloadUnits += 1;
           if (!status) continue;
-          currentPercent = Math.max(currentPercent, clampPercent(status.percent || 0));
-          if (!currentStage && status.stage) currentStage = status.stage;
-          percentSum += clampPercent(status.percent || 0);
+          hasDownload = true;
+          if (!downloadIndex) downloadIndex = episode.index;
+          const pct = clampPercent(status.percent || 0);
+          downloadPercent = Math.max(downloadPercent, pct);
+          if (!downloadStage && status.stage) downloadStage = status.stage;
+          percentSum += pct * 0.5;
           speedSum += Math.max(0, status.speedBps || 0);
           bytesSum += Math.max(0, status.bytes || 0);
           totalBytesSum += Math.max(0, status.totalBytes || 0);
         }
         const terminal = completed.size + skipped + failed.size;
         const overall = dramaOverallPercent(terminal, percentSum, episodes.length);
+        const useTranscode = hasTranscode && (!!activeTranscodeId || !hasDownload);
+        const activeFraction = activeTranscodeId && hasTranscode
+          ? clampPercent(conversionProgress.get(activeTranscodeId) ?? 0) / 100
+          : 0;
+        const transcodeEta = transcodePace.completedUnits > 0
+          ? estimateUnitEta(transcodePace, convertingUnits + pendingDownloadUnits, activeFraction)
+          : 0;
         const sample = nextTransferSample(samples.get(seriesId), {
           progress: overall,
-          speedBps: speedSum,
+          speedBps: useTranscode ? 0 : speedSum,
+          bytes: useTranscode ? 0 : bytesSum,
+          totalBytes: useTranscode ? 0 : totalBytesSum,
         });
         samples.set(seriesId, sample);
+        const stage = useTranscode
+          ? 'h264'
+          : hasDownload
+            ? (downloadStage || 'downloading')
+            : hasTranscode
+              ? 'h264'
+              : (downloadStage || 'downloading');
+        const index = useTranscode
+          ? (transcodeIndex || firstIndex || episodes[0].index)
+          : (downloadIndex || transcodeIndex || firstIndex || episodes[0].index);
+        const percent = useTranscode
+          ? transcodePercent
+          : hasDownload
+            ? downloadPercent
+            : transcodePercent;
         return {
           downloadedIds: [...completed],
           failedIds: [...failed],
           done: completed.size,
           failed: failed.size,
           skipped,
-          index: currentIndex || episodes[0].index,
-          percent: currentPercent,
-          stage: currentStage,
+          index,
+          percent,
+          stage,
           overall,
           bytes: bytesSum,
           totalBytes: totalBytesSum,
-          speedBps: sample.speedBps,
-          etaSec: sample.etaSec,
+          speedBps: useTranscode ? 0 : sample.speedBps,
+          etaSec: useTranscode ? transcodeEta : sample.etaSec,
         };
       };
 
+      const patchTranscodeProgress = (
+        episode: DramaDownloadEpisode,
+        percent: number,
+        persist: boolean,
+      ) => {
+        const now = Date.now();
+        if (!persist && now - lastTranscodePatchAt < 220 && percent < 100) return;
+        lastTranscodePatchAt = now;
+        patch(seriesId, {
+          ...buildUpdate(statusMap),
+          state: 'downloading',
+          stage: 'h264',
+          index: episode.index,
+          percent: clampPercent(percent),
+        }, persist);
+      };
+
+      const drainTranscodeQueue = async (): Promise<void> => {
+        while (transcodeQueue.length && !controller.signal.aborted) {
+          const task = transcodeQueue.shift() as TranscodeTask;
+          const id = task.episode.videoId;
+          transcodeQueued.delete(id);
+          if (completed.has(id) || failed.has(id) || skippedIds.has(id)) {
+            rawDone.delete(id);
+            continue;
+          }
+          activeTranscodeId = id;
+          activeTranscodeStartedAt = Date.now();
+          conversionProgress.set(id, 0);
+          patchTranscodeProgress(task.episode, 0, true);
+          try {
+            const result = await ensureDramaOfflineH264(id, task.quality, {
+              signal: controller.signal,
+              onProgress: (percent) => {
+                if (controller.signal.aborted) return;
+                const value = clampPercent(Math.round(percent));
+                conversionProgress.set(id, value);
+                patchTranscodeProgress(task.episode, value, false);
+              },
+            });
+            if (controller.signal.aborted) return;
+            completed.add(id);
+            failed.delete(id);
+            failureReasons.delete(id);
+            if (result.transcoded) {
+              transcodedCount += 1;
+              transcodePace = recordUnitDuration(
+                transcodePace,
+                (Date.now() - activeTranscodeStartedAt) / 1000,
+              );
+            }
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            failed.add(id);
+            failureReasons.set(
+              id,
+              `转码 H.264 失败：${error instanceof Error ? error.message : '未知错误'}`,
+            );
+            console.warn(`短剧 ${id} 离线转码失败`, error);
+          } finally {
+            rawDone.delete(id);
+            conversionProgress.delete(id);
+            transcodeQueued.delete(id);
+            if (activeTranscodeId === id) activeTranscodeId = '';
+            if (!controller.signal.aborted) {
+              patch(seriesId, { ...buildUpdate(statusMap), state: 'downloading' });
+            }
+          }
+        }
+      };
+
+      const enqueueTranscode = (episode: DramaDownloadEpisode, episodeQuality: string) => {
+        if (controller.signal.aborted) return;
+        const id = episode.videoId;
+        if (
+          completed.has(id)
+          || failed.has(id)
+          || skippedIds.has(id)
+          || transcodeQueued.has(id)
+        ) return;
+        transcodeQueued.add(id);
+        rawDone.add(id);
+        conversionProgress.set(id, conversionProgress.get(id) ?? 0);
+        transcodeQueue.push({ episode, quality: episodeQuality });
+        if (!transcodeDrain) {
+          const drain = drainTranscodeQueue()
+            .catch((error) => {
+              if (!controller.signal.aborted) {
+                console.warn('短剧离线转码队列异常', error);
+              }
+            })
+            .finally(() => {
+              if (transcodeDrain === drain) transcodeDrain = null;
+            });
+          transcodeDrain = drain;
+        }
+      };
+
       try {
-        skippedIds = new Set();
+        skippedIds.clear();
+        rawDone.clear();
+        transcodeQueued.clear();
+        conversionProgress.clear();
         skipped = 0;
         patch(seriesId, {
           state: 'downloading',
@@ -291,6 +475,7 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
           skipped: 0,
           overall: 0,
         });
+        const cachedIds = new Set<string>();
         const cachedChunkSize = 120;
         for (let offset = 0; offset < episodeIds.length; offset += cachedChunkSize) {
           if (controller.signal.aborted) return;
@@ -302,14 +487,13 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
             if (controller.signal.aborted) return;
             const items = Array.isArray(checked?.items) ? checked.items : [];
             for (const item of items) {
-              if (item?.cached && item.videoId) skippedIds.add(item.videoId);
+              if (item?.cached && item.videoId) cachedIds.add(item.videoId);
             }
-            skipped = skippedIds.size;
-            if (skipped) {
+            if (cachedIds.size) {
               patch(seriesId, {
-                skipped,
-                overall: dramaOverallPercent(skipped, 0, episodes.length),
-                message: `已发现 ${skipped} 集本地缓存`,
+                skipped: cachedIds.size,
+                overall: dramaOverallPercent(cachedIds.size, 0, episodes.length),
+                message: `已发现 ${cachedIds.size} 集本地缓存`,
               });
             }
           } catch (error) {
@@ -318,27 +502,62 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
             break;
           }
         }
-        const pending = episodes.filter((episode) => !skippedIds.has(episode.videoId));
+
+        const cachedEpisodes = episodes.filter((episode) => cachedIds.has(episode.videoId));
+        const pending = episodes.filter((episode) => !cachedIds.has(episode.videoId));
+        if (cachedEpisodes.length) {
+          patch(seriesId, {
+            state: 'downloading',
+            stage: 'checking',
+            message: `正在核对 ${cachedEpisodes.length} 集离线片源编码…`,
+          });
+          const probeChunk = 8;
+          for (let offset = 0; offset < cachedEpisodes.length; offset += probeChunk) {
+            if (controller.signal.aborted) return;
+            const chunk = cachedEpisodes.slice(offset, offset + probeChunk);
+            const results = await Promise.all(chunk.map(async (episode) => {
+              try {
+                const codec = await probeDramaPlaybackCodec(episode.videoId, quality, controller.signal);
+                return { episode, needs: needsDramaH264Transcode(codec) };
+              } catch (error) {
+                if (!controller.signal.aborted) {
+                  console.warn(`检查短剧 ${episode.videoId} 离线片源编码失败，按已就绪处理`, error);
+                }
+                return { episode, needs: false };
+              }
+            }));
+            if (controller.signal.aborted) return;
+            for (const { episode, needs } of results) {
+              if (needs) enqueueTranscode(episode, quality);
+              else skippedIds.add(episode.videoId);
+            }
+            skipped = skippedIds.size;
+            patch(seriesId, {
+              ...buildUpdate(statusMap),
+              state: 'downloading',
+              stage: 'checking',
+              skipped,
+              message: `已发现 ${cachedIds.size} 集本地缓存`,
+            });
+          }
+        }
+        skipped = skippedIds.size;
+        statusMap = new Map();
+        const afterCheck = buildUpdate(statusMap);
         patch(seriesId, {
+          ...afterCheck,
           state: 'downloading',
-          stage: 'downloading',
-          message: '',
+          message: cachedIds.size ? `已发现 ${cachedIds.size} 集本地缓存` : '',
           skipped,
-          downloadedIds: [],
-          failedIds: [],
-          done: 0,
-          failed: 0,
-          index: pending[0]?.index ?? episodes[0].index,
-          overall: dramaOverallPercent(skipped, 0, episodes.length),
         });
-        if (!pending.length) {
+        if (skipped >= episodes.length) {
           const message = `已下载：${skipped} 集都在本地`;
           patch(seriesId, { state: 'done', stage: 'done', overall: 100, percent: 100, message, endedAt: Date.now() });
           toastOk(message);
           return;
         }
 
-        // 先把整批交给后端队列：后端会并行拉密文、再串行转码，不必前端一集一集等。
+        // 先把整批交给后端队列：后端会并行拉密文、再串行解密准备，不必前端一集一集等。
         let cursor = 0;
         const enqueueWorkers = Array.from({ length: Math.min(8, pending.length) }, async () => {
           while (!controller.signal.aborted) {
@@ -365,40 +584,54 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
         await Promise.all(enqueueWorkers);
         if (controller.signal.aborted) return;
 
-        let statusMap = new Map<string, DramaDownloadState>();
         while (!controller.signal.aborted) {
-          const remaining = pending.filter((episode) => (
-            !completed.has(episode.videoId) && !failed.has(episode.videoId)
+          const outstanding = episodes.filter((episode) => (
+            !completed.has(episode.videoId)
+            && !skippedIds.has(episode.videoId)
+            && !failed.has(episode.videoId)
           ));
-          if (!remaining.length) break;
-          let statuses: DramaDownloadState[] = [];
-          try {
-            statuses = await api.dramaDownloadStatuses(
-              remaining.map((episode) => episode.videoId),
-              quality,
-            );
-          } catch {
-            statuses = [];
-          }
-          if (controller.signal.aborted) break;
-          statusMap = new Map(statuses.map((status) => [status.videoId, status]));
-          for (const episode of remaining) {
-            const status = statusMap.get(episode.videoId);
-            if (!status) continue;
-            if (status.state === 'done') {
-              completed.add(episode.videoId);
-              failed.delete(episode.videoId);
-              failureReasons.delete(episode.videoId);
-            } else if (status.state === 'error' || status.state === 'canceled') {
-              failed.add(episode.videoId);
-              failureReasons.set(episode.videoId, status.error || (status.state === 'canceled' ? '下载已取消' : '下载失败'));
+          if (!outstanding.length) break;
+          const needStatus = outstanding.filter((episode) => !rawDone.has(episode.videoId));
+          if (needStatus.length) {
+            let statuses: DramaDownloadState[] = [];
+            try {
+              statuses = await api.dramaDownloadStatuses(
+                needStatus.map((episode) => episode.videoId),
+                quality,
+              );
+            } catch {
+              statuses = [];
+            }
+            if (controller.signal.aborted) break;
+            if (statuses.length) {
+              statusMap = new Map(statusMap);
+              for (const status of statuses) {
+                if (status?.videoId) statusMap.set(status.videoId, status);
+              }
+              for (const episode of needStatus) {
+                const status = statusMap.get(episode.videoId);
+                if (!status) continue;
+                if (status.state === 'done') {
+                  failed.delete(episode.videoId);
+                  failureReasons.delete(episode.videoId);
+                  enqueueTranscode(episode, status.actualQuality || quality);
+                } else if (status.state === 'error' || status.state === 'canceled') {
+                  failed.add(episode.videoId);
+                  failureReasons.set(
+                    episode.videoId,
+                    status.error || (status.state === 'canceled' ? '下载已取消' : '下载失败'),
+                  );
+                }
+              }
             }
           }
           const next = buildUpdate(statusMap);
           patch(seriesId, { ...next, state: 'downloading' });
-          if (!(await wait(controller.signal, 500))) break;
+          if (!(await wait(controller.signal, needStatus.length ? 500 : 250))) break;
         }
 
+        if (controller.signal.aborted) return;
+        if (transcodeDrain) await transcodeDrain;
         if (controller.signal.aborted) return;
         const finalUpdate = buildUpdate(statusMap);
         const pendingIdsToCancel = pending
@@ -429,7 +662,10 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
           });
           toastError(message);
         } else {
-          const message = `下载完成：新增 ${completed.size} 集${skipped ? `，跳过已下载 ${skipped} 集` : ''}`;
+          const converted = transcodedCount > 0 && transcodedCount === completed.size
+            ? `${completed.size} 集已转码为 H.264`
+            : `${completed.size} 集离线就绪${transcodedCount > 0 ? `（其中转码 H.264 ${transcodedCount} 集）` : ''}`;
+          const message = `下载完成：${converted}${skipped ? `，跳过已就绪 ${skipped} 集` : ''}`;
           patch(seriesId, {
             ...finalUpdate,
             state: 'done',
@@ -458,35 +694,37 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
           toastError(message);
         }
       } finally {
-        if (controller.signal.aborted) {
-          const job = get().jobs[seriesId];
-          if (job) {
-            cancelServerTasks(job);
-            if (pausedIntents.has(seriesId)) {
-              patch(seriesId, {
-                state: 'paused',
-                stage: 'paused',
-                message: `已暂停，本次完成 ${job.done} 集`,
-                speedBps: 0,
-                etaSec: 0,
-                endedAt: Date.now(),
-              });
-            } else {
-              const message = `已停止后续下载，本次完成 ${job.done} 集`;
-              patch(seriesId, {
-                state: 'canceled',
-                stage: 'canceled',
-                message,
-                speedBps: 0,
-                etaSec: 0,
-                endedAt: Date.now(),
-              });
-              toastOk(message);
+        if (controllers.get(seriesId) === controller) {
+          if (controller.signal.aborted) {
+            const job = get().jobs[seriesId];
+            if (job) {
+              cancelServerTasks(job);
+              if (pausedIntents.has(seriesId)) {
+                patch(seriesId, {
+                  state: 'paused',
+                  stage: 'paused',
+                  message: `已暂停，本次完成 ${job.done} 集`,
+                  speedBps: 0,
+                  etaSec: 0,
+                  endedAt: Date.now(),
+                });
+              } else {
+                const message = `已停止后续下载，本次完成 ${job.done} 集`;
+                patch(seriesId, {
+                  state: 'canceled',
+                  stage: 'canceled',
+                  message,
+                  speedBps: 0,
+                  etaSec: 0,
+                  endedAt: Date.now(),
+                });
+                toastOk(message);
+              }
             }
           }
+          samples.delete(seriesId);
+          controllers.delete(seriesId);
         }
-        samples.delete(seriesId);
-        if (controllers.get(seriesId) === controller) controllers.delete(seriesId);
       }
     },
 

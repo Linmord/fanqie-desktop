@@ -6,6 +6,8 @@ export interface TransferSample {
   speedBps: number;
   etaSec: number;
   progressRate: number;
+  /** 最近一次有字节 / 进度 / 服务端速度变化的时间，用来识别等待或转码等静默阶段 */
+  activeAt: number;
 }
 
 export interface TransferInput {
@@ -56,11 +58,15 @@ const clampProgress = (value: number) => {
   return Math.min(100, Math.max(0, value));
 };
 
+const MIN_SPEED_BPS = 64;
+const MIN_PROGRESS_RATE = 1e-4;
+const STALL_RESET_MS = 3000;
+
 /**
  * 给下载任务算一个稳定的速度与剩余时间。
  *
  * 字节增长优先用来算 MB/s；字节总数未知（正文/漫画按章节进度）时退回
- * 「百分比推进速率」来算 ETA。下载阶段切到转码时 progress 仍单调增长，
+ * 「百分比推进速率」来算 ETA。下载阶段切到解密准备时 progress 仍单调增长，
  * 所以不会出现进度倒退导致 ETA 乱跳。
  */
 export function nextTransferSample(prev: TransferSample | undefined, input: TransferInput): TransferSample {
@@ -79,12 +85,17 @@ export function nextTransferSample(prev: TransferSample | undefined, input: Tran
       : initialSpeed > 0 && totalBytes > bytes
         ? (totalBytes - bytes) / initialSpeed
         : 0;
-    return { at, bytes, totalBytes, progress, speedBps: initialSpeed, etaSec, progressRate: 0 };
+    return { at, bytes, totalBytes, progress, speedBps: initialSpeed, etaSec, progressRate: 0, activeAt: at };
   }
 
   const dt = (at - prev.at) / 1000;
   let speedBps = prev.speedBps;
   let progressRate = prev.progressRate;
+  let activeAt = prev.activeAt ?? prev.at;
+
+  if (bytes > prev.bytes || progress > prev.progress || serverSpeed > 0) {
+    activeAt = at;
+  }
 
   if (dt >= 0.15) {
     if (serverSpeed > 0) {
@@ -114,8 +125,15 @@ export function nextTransferSample(prev: TransferSample | undefined, input: Tran
     }
   }
 
-  if (!Number.isFinite(speedBps) || speedBps < 0) speedBps = 0;
-  if (!Number.isFinite(progressRate) || progressRate < 0) progressRate = 0;
+  if (!Number.isFinite(speedBps) || speedBps < MIN_SPEED_BPS) speedBps = 0;
+  if (!Number.isFinite(progressRate) || progressRate < MIN_PROGRESS_RATE) progressRate = 0;
+
+  // 等后端准备 / 转码时既没有新字节也没有进度推进，衰减出的极小速率会把
+  // ETA 撑成几万小时；静默超过阈值就按“暂不可估”归零，恢复推进后再重算。
+  if (at - activeAt >= STALL_RESET_MS) {
+    speedBps = 0;
+    progressRate = 0;
+  }
 
   let etaSec = 0;
   if (progress < 100) {
@@ -123,19 +141,18 @@ export function nextTransferSample(prev: TransferSample | undefined, input: Tran
       etaSec = (totalBytes - bytes) / speedBps;
     } else if (progressRate > 0) {
       etaSec = (100 - progress) / progressRate;
-    } else {
-      etaSec = prev.etaSec;
     }
     if (!Number.isFinite(etaSec) || etaSec < 0) etaSec = 0;
   }
 
-  return { at, bytes, totalBytes, progress, speedBps, etaSec, progressRate };
+  return { at, bytes, totalBytes, progress, speedBps, etaSec, progressRate, activeAt };
 }
 
 export function formatDownloadSpeed(bps: number | undefined): string {
   if (!bps || !Number.isFinite(bps) || bps <= 0) return '';
   if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+  if (bps >= 1024) return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+  return `${Math.max(1, Math.round(bps))} B/s`;
 }
 
 export function formatEta(seconds: number | undefined): string {
@@ -148,6 +165,11 @@ export function formatEta(seconds: number | undefined): string {
   if (minutes < 60) return sec ? `${minutes} 分 ${sec} 秒` : `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours ? `${days} 天 ${remHours} 小时` : `${days} 天`;
+  }
   return mins ? `${hours} 小时 ${mins} 分` : `${hours} 小时`;
 }
 
@@ -159,6 +181,11 @@ export function formatEtaShort(seconds: number | undefined): string {
   const sec = total % 60;
   if (minutes < 60) return `${minutes}:${String(sec).padStart(2, '0')}`;
   const hours = Math.floor(minutes / 60);
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours ? `${days}天${remHours}时` : `${days}天`;
+  }
   return `${hours}:${String(minutes % 60).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 

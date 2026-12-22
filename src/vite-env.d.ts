@@ -49,6 +49,12 @@ interface NativeAPI {
     resolutions: import('./types').DramaResolution[];
     defaultResolution?: string;
   }>;
+  /** 短剧详情页「猜你喜欢」 */
+  dramaRecommendations?(seriesId: string): Promise<{
+    items: import('./types').DramaRecommendation[];
+  }>;
+  /** 短剧当前分集点赞/取消点赞 */
+  dramaLike?(videoId: string, like: boolean): Promise<void>;
   /** 按文件系统实际结果核对哪些集已下载 */
   dramaCached?(videoIds: string[], quality?: string): Promise<{ items: import('./types').DramaCachedFile[] }>;
   /** 在应用数据目录后台下载一集，立即返回任务状态 */

@@ -33,21 +33,16 @@ import { useOfflineDownloads } from '@/stores/offlineDownloads';
 import { imageSrc } from '@/utils/image';
 import '@/styles/downloads.css';
 
-type DownloadFilter = 'all' | 'active' | 'attention' | 'done';
+type DownloadFilter = 'active' | 'done';
 
 const FILTERS: { id: DownloadFilter; label: string }[] = [
-  { id: 'all', label: '全部' },
   { id: 'active', label: '下载中' },
-  { id: 'attention', label: '待恢复' },
   { id: 'done', label: '已完成' },
 ];
 
 function filterRow(row: DownloadRow, filter: DownloadFilter): boolean {
-  if (filter === 'all') return true;
   const active = isRowActive(row);
-  const paused = isPausedRow(row);
-  if (filter === 'active') return active || paused;
-  if (filter === 'attention') return rowNeedsRetry(row) && !active && !paused;
+  if (filter === 'active') return active || isPausedRow(row) || rowNeedsRetry(row);
   return row.state === 'done' && !rowNeedsRetry(row);
 }
 
@@ -68,7 +63,7 @@ export default function Downloads() {
   const dramaJobs = useDramaDownloads((state) => state.jobs);
   const audioJobs = useAudioDownloads((state) => state.jobs);
   const offlineJobs = useOfflineDownloads((state) => state.jobs);
-  const [filter, setFilter] = useState<DownloadFilter>('all');
+  const [filter, setFilter] = useState<DownloadFilter>('active');
 
   useEffect(() => {
     void useOfflineDownloads.getState().sync();
@@ -79,10 +74,6 @@ export default function Downloads() {
     [dramaJobs, audioJobs, offlineJobs],
   );
   const activeRows = rows.filter((row) => isRowActive(row));
-  const pausedRows = rows.filter((row) => isPausedRow(row) && !isRowActive(row));
-  const attentionRows = rows.filter(
-    (row) => rowNeedsRetry(row) && !isRowActive(row) && !isPausedRow(row),
-  );
   const doneRows = rows.filter((row) => row.state === 'done' && !rowNeedsRetry(row));
   const totalSpeed = activeRows.reduce((sum, row) => sum + rowSpeedBps(row), 0);
   const maxEta = activeRows.reduce((max, row) => Math.max(max, rowEtaSec(row)), 0);
@@ -279,20 +270,14 @@ export default function Downloads() {
       <div className="downloads-toolbar">
         <div className="downloads-tabs" role="tablist" aria-label="下载状态筛选">
           {FILTERS.map((item) => {
-            const count = item.id === 'all'
-              ? rows.length
-              : item.id === 'active'
-                ? activeRows.length + pausedRows.length
-                : item.id === 'attention'
-                  ? attentionRows.length
-                  : doneRows.length;
+            const count = item.id === 'active' ? rows.length - doneRows.length : doneRows.length;
             return (
               <button
                 key={item.id}
                 type="button"
                 role="tab"
                 aria-selected={filter === item.id}
-                className={`${filter === item.id ? 'active' : ''}${item.id === 'attention' && count > 0 ? ' has-attention' : ''}`}
+                className={filter === item.id ? 'active' : ''}
                 onClick={() => setFilter(item.id)}
               >
                 {item.label}
@@ -312,7 +297,9 @@ export default function Downloads() {
           <p>
             {rows.length === 0
               ? '短剧选集下载、听书缓存和正文/漫画离线下载都会汇总到这里。'
-              : '切回“全部”可以查看其他状态的任务。'}
+              : filter === 'done'
+                ? '暂无已完成的任务，下载中的任务在“下载中”里查看。'
+                : '所有任务都已完成，可在“已完成”里查看。'}
           </p>
           {rows.length === 0 && (
             <div className="downloads-empty-actions">

@@ -8,6 +8,7 @@
 
 .drama-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -34,6 +35,7 @@
 .drama-head-right {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -190,6 +192,7 @@
   max-height: 70vh;
   aspect-ratio: 16 / 9;
   overflow: hidden;
+  container-type: inline-size;
   border-radius: 12px;
   background: #000;
   box-shadow:
@@ -198,56 +201,66 @@
   touch-action: manipulation;
 }
 
-.drama-player video {
-  display: block;
+.drama-media-stage {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 0;
+  overflow: hidden;
+  background: #000;
+  transform: translate(-50%, -50%);
+  transform-origin: center center;
+}
+
+.drama-media-stage .drama-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  max-height: none;
-  background: #000;
   object-fit: contain;
+  background: transparent;
+  opacity: 1;
+  transform: translateY(0);
+  transition: transform 0.34s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.drama-media-stage .drama-video-enter-up {
+  transform: translateY(100%);
+}
+
+.drama-media-stage .drama-video-enter-down {
+  transform: translateY(-100%);
+}
+
+.drama-media-stage .drama-video-leave-up {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+.drama-media-stage .drama-video-leave-down {
+  transform: translateY(100%);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-media-stage .drama-video {
+    transition: none;
+  }
+}
+
+.drama-media-stage canvas {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  background: #000;
 }
 
 .drama-player.portrait {
   align-self: center;
-  width: auto;
-  height: min(calc(100dvh - 150px), 78vh);
-  min-height: 320px;
-  max-width: 100%;
-  max-height: none;
   aspect-ratio: 9 / 16;
-}
-
-.drama-player.portrait video {
-  width: 100%;
-  height: 100%;
-  max-height: none;
-}
-
-/* 竖屏时播放器只有三百来像素宽，一排十一颗按钮放不下，
-   之前直接溢出，竖屏/全屏两个按钮被挤出可视区，点了竖屏就切不回来。
-   这里让控制条换行，并让出时间文本占的位置。 */
-.drama-player.portrait .drama-controls {
-  padding: 22px 8px 8px;
-}
-
-.drama-player.portrait .drama-controls-bar {
-  flex-wrap: wrap;
-  gap: 4px 2px;
-}
-
-.drama-player.portrait .drama-ctrl {
-  min-width: 30px;
-  height: 30px;
-  padding: 0 5px;
-}
-
-.drama-player.portrait .drama-ctrl-text {
-  min-width: 38px;
-}
-
-.drama-player.portrait .drama-ctrl-time,
-.drama-player.portrait .drama-ctrl-spacer {
-  display: none;
 }
 
 .drama-player:fullscreen,
@@ -269,13 +282,6 @@
   box-shadow: none;
 }
 
-.drama-player:fullscreen video,
-.drama-player.fullscreen video {
-  width: 100%;
-  height: 100%;
-  max-height: none;
-}
-
 .drama-player-mask {
   position: absolute;
   inset: 0;
@@ -284,61 +290,46 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: color-mix(in srgb, #000 12%, transparent);
-  color: var(--text-primary);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
   pointer-events: none;
 }
 
 .drama-prep {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 11px;
-  min-width: 190px;
-  max-width: min(340px, 86%);
-  padding: 15px 19px 16px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--bg-secondary) 90%, transparent);
-  box-shadow:
-    0 18px 46px rgba(0, 0, 0, 0.32),
-    inset 0 1px 0 color-mix(in srgb, var(--bg-primary) 58%, transparent);
-  color: var(--text-primary);
+  gap: 8px;
+  min-width: 0;
+  max-width: min(300px, 86%);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: rgba(255, 255, 255, 0.86);
   font-variant-numeric: tabular-nums;
   text-align: center;
-  backdrop-filter: blur(18px) saturate(1.15);
-  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  animation: drama-loading-fade 0.2s ease both;
 }
 
 .drama-prep::before {
-  position: absolute;
-  top: -24px;
-  left: 50%;
-  width: 128px;
-  height: 52px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  content: '';
-  filter: blur(22px);
-  pointer-events: none;
-  transform: translateX(-50%);
+  display: none;
 }
 
 .drama-prep-loading.inline-loading {
-  position: relative;
-  gap: 8px;
-  color: var(--text-primary);
-  font-size: 13px;
+  gap: 7px;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.55;
+  line-height: 1.45;
   letter-spacing: 0.01em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
 }
 
 .drama-prep-loading.inline-loading .ant-spin-dot {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .drama-prep-loading .loading-text {
@@ -348,17 +339,73 @@
 
 .drama-prep-bar.progress-track {
   position: relative;
-  width: min(196px, 60vw);
-  height: 4px;
+  width: min(128px, 45vw);
+  height: 2px;
   overflow: hidden;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.32);
 }
 
 .drama-prep-bar .progress-fill {
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent);
+  box-shadow: none;
+}
+
+@keyframes drama-loading-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.drama-episode-intro {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  z-index: 3;
+  width: 100%;
+  pointer-events: none;
+  text-align: center;
+  animation-name: drama-episode-intro-in;
+  animation-duration: var(--drama-intro-duration, 2.2s);
+  animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.drama-episode-intro span {
+  display: inline-block;
+  color: #fff;
+  font-size: clamp(28px, 5vw, 46px);
+  font-size: 6.4cqw;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.25;
+  text-shadow:
+    0 2px 18px rgba(0, 0, 0, 0.62),
+    0 1px 3px rgba(0, 0, 0, 0.48);
+}
+
+@keyframes drama-episode-intro-in {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translate(-50%, calc(-50% + 16px)) scale(0.96);
+  }
+  18% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate(-50%, -50%) scale(1);
+  }
+  72% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    filter: blur(1px);
+    transform: translate(-50%, calc(-50% - 10px)) scale(1.04);
+  }
 }
 
 .drama-danmaku-layer {
@@ -550,6 +597,13 @@
     opacity 0.16s ease;
 }
 
+.drama-ctrl > svg {
+  display: block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+
 .drama-ctrl:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.17);
 }
@@ -601,7 +655,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 184px;
+  min-width: 240px;
 }
 
 .drama-res-pop button {
@@ -633,6 +687,58 @@
   color: var(--text-secondary);
   font-size: 11px;
   font-style: normal;
+}
+
+.drama-res-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.drama-res-format {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.drama-res-pop button.active .drama-res-format {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.drama-res-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.drama-res-cache {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.drama-res-pop button.active .drama-res-cache {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .drama-res-pop p {
@@ -1048,9 +1154,6 @@
     max-height: 46vh;
   }
 
-  .drama-player.portrait {
-    height: min(72dvh, 640px);
-  }
 }
 
 @media (max-width: 600px) {
@@ -1127,10 +1230,6 @@
     min-height: 34px;
     padding: 7px 0;
     font-size: 12px;
-  }
-
-  .drama-player.portrait {
-    height: min(66dvh, 560px);
   }
 
   /* 竖屏是 9:16 的小窗；进全屏后按显示器来，别被上面这条高度锁死 */
@@ -1689,4 +1788,501 @@
 }
 .drama-switch-other-cover .drama-switch-current .drama-switch-dot {
   background: var(--on-accent);
+}
+
+/* ---------- 全屏/竖屏切集条与选集面板 ---------- */
+.drama-ep-rail {
+  position: absolute;
+  top: 50%;
+  right: clamp(12px, 2.2vw, 28px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  transform: translateY(-50%);
+}
+
+.drama-ep-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  background: rgba(32, 32, 36, 0.82);
+  color: #fff;
+  font-size: 17px;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  transition:
+    background-color 0.16s ease,
+    transform 0.16s ease,
+    opacity 0.16s ease;
+}
+
+.drama-ep-rail-btn:hover:not(:disabled) {
+  background: rgba(62, 62, 68, 0.94);
+  transform: scale(1.04);
+}
+
+.drama-ep-rail-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drama-ep-rail-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.drama-ep-rail-btn.drama-ep-rail-select {
+  margin-top: 8px;
+  background: rgba(22, 22, 25, 0.86);
+}
+
+.drama-ep-rail-count {
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  white-space: nowrap;
+}
+
+.drama-fs-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.drama-player.episodes-open .drama-controls {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.drama-fs-drawer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: clamp(18px, 3.4vmin, 34px) clamp(16px, 4vw, 40px) clamp(12px, 2.4vmin, 20px);
+  overflow: hidden;
+  border-left: 0;
+  background: #17171a;
+  color: #fff;
+  box-shadow: none;
+  animation: drama-fs-drawer-in 0.22s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+@keyframes drama-fs-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.drama-fs-drawer-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  max-width: 980px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.drama-fs-drawer-title {
+  min-width: 0;
+}
+
+.drama-fs-drawer-title h3 {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.drama-fs-drawer-title p {
+  margin: 6px 0 0;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 12px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-fs-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.82);
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.drama-fs-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.drama-fs-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drama-fs-drawer-sub {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 980px;
+  margin: 20px auto 0;
+  padding-bottom: 10px;
+}
+
+.drama-fs-drawer-sub h4 {
+  margin: 0;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.drama-fs-drawer-sub span {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-fs-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  align-content: start;
+  gap: 8px;
+  width: 100%;
+  max-width: 980px;
+  min-height: 0;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 2px 4px 12px 0;
+  overflow-y: auto;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  scrollbar-width: thin;
+}
+
+.drama-fs-ep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: #232326;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.14s ease;
+}
+
+.drama-fs-ep:hover:not(:disabled) {
+  background: #303034;
+  color: #fff;
+}
+
+.drama-fs-ep:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.drama-fs-ep.watched:not(.active) {
+  background: #262629;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.drama-fs-ep.active {
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font-weight: 700;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.drama-fs-ep.locked {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.drama-fs-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 980px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.drama-fs-autoplay,
+.drama-fs-shortcut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.drama-fs-autoplay:hover,
+.drama-fs-shortcut-btn:hover {
+  color: #fff;
+}
+
+.drama-fs-autoplay:focus-visible,
+.drama-fs-shortcut-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drama-fs-switch {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  transition: background-color 0.18s ease;
+}
+
+.drama-fs-switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s ease;
+}
+
+.drama-fs-switch.on {
+  background: var(--accent);
+}
+
+.drama-fs-switch.on i {
+  transform: translateX(14px);
+}
+
+.drama-fs-shortcut-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.drama-fs-shortcut-pop {
+  position: absolute;
+  right: max(clamp(16px, 4vw, 40px), calc((100% - 980px) / 2 + 16px));
+  bottom: calc(clamp(12px, 2.4vmin, 20px) + 48px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: #242428;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11px;
+  line-height: 1.4;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.drama-fs-shortcut-pop span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.drama-fs-shortcut-pop kbd {
+  min-width: 20px;
+  padding: 1px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-family: inherit;
+  font-size: 10px;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-fs-drawer {
+    animation: none;
+  }
+
+  .drama-ep-rail-btn,
+  .drama-fs-ep,
+  .drama-fs-switch,
+  .drama-fs-switch i {
+    transition: none;
+  }
+}
+
+/* 竖屏播放器只有三百来像素宽，同时全屏投到竖屏显示器时也走这里：
+   12 颗按钮排成 6 列两行，避免被挤出可视区；右侧切集条缩成小圆钮。 */
+@container (max-width: 520px) {
+  .drama-controls {
+    padding: 26px 8px 7px;
+  }
+
+  .drama-controls-bar {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: center;
+    gap: 4px;
+  }
+
+  .drama-controls-bar .drama-ctrl,
+  .drama-controls-bar .audio-volume-trigger {
+    width: 100%;
+    min-width: 0;
+    height: 31px;
+    padding: 0 2px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .drama-controls-bar .drama-ctrl-text {
+    min-width: 0;
+    padding: 0 1px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .drama-controls-bar .drama-ctrl-time,
+  .drama-controls-bar .drama-ctrl-spacer {
+    display: none;
+  }
+
+  .drama-controls-bar .drama-volume-control {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+    flex: 1;
+  }
+
+  .drama-ep-rail {
+    top: 54%;
+    right: 8px;
+    gap: 6px;
+  }
+
+  .drama-ep-rail-btn {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+
+  .drama-ep-rail-btn.drama-ep-rail-select {
+    margin-top: 5px;
+  }
+
+  .drama-ep-rail-count {
+    font-size: 10px;
+  }
+
+  .drama-fs-drawer {
+    width: 100%;
+    padding: 18px 14px 12px;
+    border-left: 0;
+  }
+
+  .drama-fs-drawer-title h3 {
+    font-size: 16px;
+  }
+
+  .drama-fs-drawer-sub {
+    margin-top: 14px;
+  }
+
+  .drama-fs-drawer-sub h4 {
+    font-size: 15px;
+  }
+
+  .drama-fs-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .drama-fs-ep {
+    height: 36px;
+    font-size: 12px;
+  }
+}
+
+@container (max-width: 320px) {
+  .drama-fs-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
