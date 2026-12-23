@@ -9,12 +9,17 @@ import {
   applyAccelDelta,
   decayVelocity,
   estimateVelocity,
+  isMomentumCancelKey,
   isTrackpadGesture,
+  MOMENTUM_CANCEL_EVENT_TYPES,
   momentumEntryVelocity,
   momentumStep,
   pruneSamples,
+  shouldCancelMomentumOnEvent,
+  shouldReleaseWheelAtEdge,
   wheelDelta,
   wheelExtraSteps,
+  wheelFrameDelta,
   wheelVelocityStep,
 } from '../src/components/Reader/velocity.ts';
 
@@ -238,20 +243,88 @@ test('触控板判别：连续小增量放行、鼠标滚轮大增量与快速�
   assert.equal(vel, 0);
 });
 
-// 滚轮增量断言：整页大步不截断、慢速原样
-test('滚轮追踪：慢速 0 步、快速有限步、整页增量不截断', () => {
+// 滚轮增量断言：整页大步按 max(1屏, |d|×3) 封顶、慢速原样
+test('滚轮追踪：慢速 0 步、快速有限步、整页增量不超保险丝', () => {
   assert.equal(wheelExtraSteps(100), 0); // 慢速滚轮不加步
   assert.equal(wheelExtraSteps(ACCEL.SLOW_PX_S), 0); // 门槛处不加步
   assert.ok(wheelExtraSteps(ACCEL.FULL_PX_S) <= ACCEL.MAX_WHEEL_STEPS);
   assert.ok(wheelExtraSteps(ACCEL.FULL_PX_S) >= 1); // 快速滚轮至少多走一步（备查步数路）
   const page = wheelDelta(800, ACCEL.FULL_PX_S);
-  assert.ok(page >= 800, '整页增量至少原样'); // 整页大步不截断
-  assert.ok(page <= 800 * ACCEL.MAX_MULT + 1e-9);
+  assert.ok(page >= 800, '整页增量至少原样'); // 整页大步不缩水
+  assert.ok(page <= 800 * ACCEL.WHEEL_EVENT_MAX_GROWTH + 1e-9); // 但不超过原始 3 倍
   const tiny = wheelDelta(30, 100);
   assert.equal(tiny, 30); // 慢速小增量原样
   assert.equal(wheelDelta(-30, 100), -30); // 反向慢速对称
   const pageUp = wheelDelta(-800, ACCEL.FULL_PX_S);
-  assert.ok(pageUp <= -800 && pageUp >= -800 * ACCEL.MAX_MULT - 1e-9); // 反向整页同样放大不越上限
+  assert.ok(pageUp <= -800 && pageUp >= -800 * ACCEL.WHEEL_EVENT_MAX_GROWTH - 1e-9); // 反向整页同样按保险丝上限
   assert.equal(wheelDelta(Number.NaN, 5000), 0); // 非有限增量不滚
+});
+
+// 惯性取消点：wheel/touchstart 一律取消，keydown 仅翻页/首尾/方向键
+test('惯性取消点：wheel/touchstart 与 PageUp/PageDown/Home/End/方向键', () => {
+  assert.deepEqual([...MOMENTUM_CANCEL_EVENT_TYPES], ['wheel', 'keydown', 'touchstart']); // 三类监听挂同一元素
+  for (const type of ['wheel', 'touchstart']) {
+    assert.equal(shouldCancelMomentumOnEvent(type), true, `${type} 应取消惯性`);
+    assert.equal(shouldCancelMomentumOnEvent(type, 'a'), true); // 非键盘事件不看 key
+  }
+  for (const key of ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+    assert.equal(isMomentumCancelKey(key), true, `${key} 应取消惯性`);
+    assert.equal(shouldCancelMomentumOnEvent('keydown', key), true);
+  }
+  for (const key of ['a', 'A', 'Enter', 'Escape', ' ', 'Shift', 'Tab']) {
+    assert.equal(isMomentumCancelKey(key), false, `${key} 不应取消惯性`);
+    assert.equal(shouldCancelMomentumOnEvent('keydown', key), false); // 非滚动键不打断
+  }
+  assert.equal(shouldCancelMomentumOnEvent('pointerdown', 'ArrowDown'), false); // 只有三类事件取消
+  assert.equal(shouldCancelMomentumOnEvent('scroll'), false);
+});
+
+// 到界放行：到顶向上/到底向下不拦截，界内或反向继续接管
+test('到界放行：顶部向上/底部向下放行，界内与反向仍接管', () => {
+  const H = 3000;
+  const C = 800;
+  const MAX = H - C; // 2200
+  assert.equal(shouldReleaseWheelAtEdge(0, H, C, -100), true); // 已在顶继续向上 → 放行原生滚动链
+  assert.equal(shouldReleaseWheelAtEdge(0.5, H, C, -100), true); // 高分屏小数 scrollTop 容差内仍放行
+  assert.equal(shouldReleaseWheelAtEdge(0, H, C, 100), false); // 在顶向下滚 → 继续接管加速
+  assert.equal(shouldReleaseWheelAtEdge(MAX, H, C, 100), true); // 已在底继续向下 → 放行
+  assert.equal(shouldReleaseWheelAtEdge(MAX - 0.5, H, C, 100), true);
+  assert.equal(shouldReleaseWheelAtEdge(MAX, H, C, -100), false); // 在底向上滚 → 继续接管
+  assert.equal(shouldReleaseWheelAtEdge(1000, H, C, 100), false); // 界内不误放行
+  assert.equal(shouldReleaseWheelAtEdge(1000, H, C, -100), false);
+  // 内容不足一屏（不可滚）：上下都朝界外 → 都放行，交给父级/页面
+  assert.equal(shouldReleaseWheelAtEdge(0, 500, 800, 100), true);
+  assert.equal(shouldReleaseWheelAtEdge(0, 500, 800, -100), true);
+  // 零增量不误判
+  assert.equal(shouldReleaseWheelAtEdge(0, H, C, 0), false);
+  assert.equal(shouldReleaseWheelAtEdge(0, H, C, Number.NaN), false);
+});
+
+// 滚轮单事件/单帧上限：min(加速后增量, max(1 屏, |d|×3))，整页事件不再被放大到十几屏
+test('滚轮上限：单事件与 rAF 合并帧都封顶，整页 deltaMode=2 最多放大 3 倍', () => {
+  const screen = 800;
+  // 普通一格 100px：12× 原始 1200，视口 800 时被一屏保险丝钳到 800
+  assert.equal(wheelDelta(100, ACCEL.FULL_PX_S, screen), 800);
+  // 慢速/视口足够大时 12× 曲线手感不变（100×12=1200 不被提前截断）
+  assert.equal(wheelDelta(100, ACCEL.FULL_PX_S, 1200), 1200);
+  assert.equal(wheelDelta(100, 0, screen), 100); // 慢速严格 1×
+  // 整页事件（deltaMode=2 归一后 raw=clientHeight=800）：cap=max(800, 800×3)=2400，不是 12×9600
+  const page = wheelDelta(screen, ACCEL.FULL_PX_S, screen);
+  assert.equal(page, 2400);
+  assert.ok(page <= screen * 3, '整页事件最多 3 屏');
+  assert.ok(page < screen * ACCEL.MAX_MULT, '不再被 12× 放大到十几屏');
+  assert.equal(wheelDelta(-800, ACCEL.FULL_PX_S, screen), -2400); // 反向对称
+  // 行模式 3 行 = 48px 慢速原样，不因保险丝缩水
+  assert.equal(wheelDelta(48, 0, screen), 48);
+  assert.equal(wheelDelta(Number.NaN, ACCEL.FULL_PX_S, screen), 0);
+  assert.equal(wheelDelta(0, ACCEL.FULL_PX_S, screen), 0);
+
+  // rAF 合并一帧多个事件：再钳一次，防同帧叠飞
+  assert.equal(wheelFrameDelta(5000, 100, screen), 800); // 小事件叠加 → 最多一屏/帧
+  assert.equal(wheelFrameDelta(-5000, 100, screen), -800);
+  assert.equal(wheelFrameDelta(5000, 800, screen), 2400); // 整页事件叠加 → 最多 3 倍
+  assert.equal(wheelFrameDelta(-5000, 800, screen), -2400);
+  assert.equal(wheelFrameDelta(300, 100, screen), 300); // 正常小帧不截断
+  assert.equal(wheelFrameDelta(0, 800, screen), 0);
 });
 // 覆盖：慢速精确、快速封顶、累积到上限、触控板放行、衰减停机、惯性距离、整页不截断；DOM 接线靠 typecheck + 真机手测

@@ -15,6 +15,9 @@ import { useEffect, useRef, type RefObject } from 'react';
  * 纯函数集中于此便于单测（tests/velocity.test.mjs），DOM 接线只做引用与节流。
  * 小说滚动（.reader-body）与漫画上下条（.comic-strip）共用同一档曲线，不碰翻页/左右模式。
  * 加速仍经原生 scrollTop 写入，onScroll/懒加载/进度记录路径不变。
+ * Item 51：惯性进行中同元素 wheel/滚动键/touchstart 立即取消；容器到顶/到底且继续往外滚时
+ * 不 preventDefault，放行原生滚动链；滚轮增量加绝对上限 max(1 屏, |d| × 3)，
+ * 单事件与 rAF 合并后的单帧都过保险丝（deltaMode===2 整页事件最多放大 3 倍）。
  */
 export const ACCEL = {
   /** 慢速区上限 px/s：低于此速度严格 1×；依据：慢拨单格间隔通常 >180ms，已被 WHEEL_IDLE_RESET_MS 重置为 1×，100 只用来吃掉手抖级速度与极慢拨 */
@@ -63,6 +66,12 @@ export const ACCEL = {
   TRACKPAD_WINDOW_MS: 200,
   /** 步数路（wheelExtraSteps，仅保留纯函数与测试）最大步数 */
   MAX_WHEEL_STEPS: 3,
+  /** 滚轮单事件/单帧增量相对原始增量的最大放大倍数：整页事件最多 3 倍，不再被 12× 倍率放大到十几屏 */
+  WHEEL_EVENT_MAX_GROWTH: 3,
+  /** 滚轮增量保险丝的最小兜底屏高 px：clientHeight 缺失或为 0 时的默认一屏 */
+  WHEEL_FALLBACK_VIEWPORT_PX: 900,
+  /** 到界/到顶判定容差 px：高分屏 scrollTop 可能为小数 */
+  WHEEL_EDGE_TOLERANCE_PX: 1,
 };
 
 export function clamp(v: number, lo: number, hi: number) { // 通用钳值到 [lo, hi]
@@ -178,15 +187,71 @@ export function wheelExtraSteps(speedPxS: number, cfg = ACCEL) { // 步数路 0.
 }
 
 /**
- * 滚轮一拍的实际增量：原生增量乘速度倍率（applyAccelDelta）。
+ * 滚轮一拍的实际增量：原生增量乘速度倍率（applyAccelDelta），并加绝对保险丝：
+ * cap = max(1 屏, |d| × 3)，结果 = min(加速后单事件增量, cap)（按方向钳 ±cap）。
+ * 普通一格 100px 在 12× 下最多走一屏；deltaMode===2 的整页事件最多放大 3 倍，
+ * 不再出现一次事件十几屏的失控。
  * wheelExtraSteps 不参与接线，避免双重放大。
  */
-export function wheelDelta(deltaPx: number, speedPxS: number, cfg = ACCEL) { // 滚轮单路增量 = 原生 × 倍率（封顶）
+export function wheelDelta(deltaPx: number, speedPxS: number, viewportPx = ACCEL.WHEEL_FALLBACK_VIEWPORT_PX, cfg = ACCEL) { // 滚轮单事件增量 = min(原生 × 倍率, max(1 屏, |d| × 3))
   const d = safeNum(deltaPx);
   if (d === 0) return 0;
-  // cap 按 delta 本身放：大步长滚轮（整页翻）不截断，小增量加强
-  const cap = Math.max(120, Math.abs(d) * cfg.MAX_MULT); // 整页大步按倍率上限放行，不截断
+  const screen = Math.max(1, safeNum(viewportPx, cfg.WHEEL_FALLBACK_VIEWPORT_PX));
+  const cap = Math.max(screen, Math.abs(d) * cfg.WHEEL_EVENT_MAX_GROWTH); // 至少一屏；整页事件最多放大 3 倍
   return applyAccelDelta(d, speedPxS, cap, cfg);
+}
+
+/**
+ * 滚轮单帧保险丝：rAF 合并一帧内多个事件后再钳一次，避免同帧多事件叠加飞好几屏。
+ * cap = max(1 屏, 本帧最大单事件原始增量 × 3)，结果钳到 ±cap。
+ */
+export function wheelFrameDelta(frameDeltaPx: number, maxRawEventPx: number, viewportPx = ACCEL.WHEEL_FALLBACK_VIEWPORT_PX, cfg = ACCEL) { // 滚轮单帧合并增量再钳一次
+  const d = safeNum(frameDeltaPx);
+  if (d === 0) return 0;
+  const screen = Math.max(1, safeNum(viewportPx, cfg.WHEEL_FALLBACK_VIEWPORT_PX));
+  const cap = Math.max(screen, Math.abs(safeNum(maxRawEventPx)) * cfg.WHEEL_EVENT_MAX_GROWTH);
+  return clamp(d, -cap, cap);
+}
+
+/**
+ * 滚动容器已到顶/到底且滚轮继续朝界外滚时返回 true：调用方不 preventDefault，
+ * 让原生滚动链继续传给父级/页面。只看一次 scrollTop / scrollHeight / clientHeight 比较。
+ */
+export function shouldReleaseWheelAtEdge(scrollTop: number, scrollHeight: number, clientHeight: number, deltaPx: number, cfg = ACCEL) { // 到界放行判定
+  const d = safeNum(deltaPx);
+  if (d === 0) return false;
+  const top = safeNum(scrollTop);
+  const max = Math.max(0, safeNum(scrollHeight) - safeNum(clientHeight));
+  const tol = cfg.WHEEL_EDGE_TOLERANCE_PX;
+  if (d < 0) return top <= tol; // 向上滚且已在顶
+  return top >= max - tol; // 向下滚且已在底
+}
+
+/** 会打断惯性的按键：翻页、首尾、方向键 */
+const MOMENTUM_CANCEL_KEYS: ReadonlySet<string> = new Set([
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+]);
+
+/** 该按键是否应取消拖动遗留惯性（非滚动键不打断） */
+export function isMomentumCancelKey(key: string) { // 方向/翻页/首尾键取消惯性
+  return MOMENTUM_CANCEL_KEYS.has(key);
+}
+
+/** 会取消拖动遗留惯性的 DOM 事件类型（useDragScroll 挂到同一滚动元素上） */
+export const MOMENTUM_CANCEL_EVENT_TYPES = ['wheel', 'keydown', 'touchstart'] as const;
+
+/** 该事件是否应取消惯性：wheel/touchstart 一律取消；keydown 只认翻页/首尾/方向键 */
+export function shouldCancelMomentumOnEvent(type: string, key = '') { // 惯性互斥取消判定
+  if (type === 'wheel' || type === 'touchstart') return true;
+  if (type === 'keydown') return isMomentumCancelKey(key);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +313,8 @@ interface WheelAccelState { vel: number; lastAt: number; ticks: WheelTick[] }
  * 触控板连续小增量（间隔 ≤28ms 且增量 ≤60px）放行原生平滑滚动，不参与加速累积。
  * - 只接管非 Ctrl/Meta 的滚轮（Ctrl 是缩放，交给 useReaderZoom）；
  * - deltaMode 为 1（行）时先 *16 折 px；deltaMode 为 2（页）为一整页，乘 clientHeight；
+ * - 到顶/到底且继续朝界外滚：不 preventDefault，放行原生滚动链（父级/页面可继续滚）；
+ * - 单事件增量封顶 max(1 屏, |d|×3)，rAF 合并帧再封顶一次；整页事件不再被放大到十几屏；
  * - 状态放在 useRef：epoch 变化重新绑定时保留估速状态，连续滚动不会每帧从 1× 重算。
  */
 export function useAccelWheel(
@@ -269,6 +336,7 @@ export function useAccelWheel(
 
     let raf = 0;
     let pendingDelta = 0;
+    let pendingRawMax = 0;
 
     const doScroll = (deltaPx: number) => { // 按纯函数增量钳到容器范围写 scrollTop
       if (opts?.scrollByPx) { opts.scrollByPx(el, deltaPx); return; }
@@ -277,11 +345,15 @@ export function useAccelWheel(
       el.scrollTop = next;
     };
 
-    const flush = () => { // rAF 合并：一帧只滚一次合并增量
+    const flush = () => { // rAF 合并：一帧只滚一次合并增量（再过单帧保险丝）
       raf = 0;
-      if (pendingDelta === 0) return;
-      const d = pendingDelta;
+      if (pendingDelta === 0) {
+        pendingRawMax = 0;
+        return;
+      }
+      const d = wheelFrameDelta(pendingDelta, pendingRawMax, el.clientHeight, ACCEL);
       pendingDelta = 0;
+      pendingRawMax = 0;
       doScroll(d);
     };
 
@@ -308,14 +380,23 @@ export function useAccelWheel(
         return;
       }
 
+      // 已到顶/到底且继续朝界外滚：放行原生滚动链（父级/页面可继续滚），不 preventDefault
+      if (shouldReleaseWheelAtEdge(el.scrollTop, el.scrollHeight, el.clientHeight, raw, ACCEL)) {
+        state.vel = 0; // 清掉估值状态，回头反向滚从 1× 重新起步
+        state.lastAt = 0;
+        state.ticks = [];
+        return;
+      }
+
       state.ticks = [...history, current].slice(-12);
       state.vel = wheelVelocityStep(state.vel, gap, raw, ACCEL);
       state.lastAt = now;
 
       // 离散滚轮：接管并 preventDefault，避免原生再滚一遍造成双重滚动
       e.preventDefault();
-      const boosted = wheelDelta(raw, state.vel, ACCEL);
+      const boosted = wheelDelta(raw, state.vel, el.clientHeight, ACCEL);
       pendingDelta += boosted; // 一帧内多次事件合并，flush 只滚一次
+      pendingRawMax = Math.max(pendingRawMax, Math.abs(raw)); // 记录本帧最大原始事件，供单帧保险丝用
       if (!raf) raf = window.requestAnimationFrame(flush);
     };
 
