@@ -2265,8 +2265,9 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   visibility: hidden;
 }
 
-/* 选集/下载打开时探索卡隐藏，别挡在面板上面 */
-.drama-page.theater-mode:has(.drama-inplayer-eps) .drama-right-card {
+/* 选集/下载打开时探索卡隐藏，别挡在面板上面。
+   竖屏非全屏例外：面板是画布内的覆盖层，侧栏保持原位不动（任务 41-1.3） */
+.drama-page.theater-mode:has(.drama-inplayer-eps):is(:not(.portrait-mode), :has(.drama-player:is(.fullscreen, :fullscreen))) .drama-right-card {
   visibility: hidden;
 }
 
@@ -3568,9 +3569,18 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
     right: var(--land-right);
   }
 
+  .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main {
+    /* 9:16 画布宽度：与播放器同一套计算（--portrait-player-w 在定位布局里已算好，
+       没命中的分支用同一公式兜底），下表盘层左右边缘对齐画布 */
+    --portrait-canvas-w: var(--portrait-player-w, min(calc(100cqh * 9 / 16), 100cqw));
+  }
+
   .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps {
-    left: var(--main-pad-left, 0px);
-    right: var(--main-pad-right, max(0px, calc(var(--right-peek) - var(--theater-pad-x) + var(--explore-gap))));
+    /* 铺满整个主区（拖动区/点名关闭的热区不缩水），
+       列向 cross 轴居中，让下面的 sheet 自己按画布宽度缩 */
+    left: 0;
+    right: 0;
+    z-index: 16;
   }
 
   .drama-page.theater-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
@@ -3591,7 +3601,10 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   }
 
   .drama-page.theater-mode.portrait-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
-    width: min(calc(100cqh * 9 / 16 - 12px), calc(100cqw - 12px));
+    /* 左右边缘贴齐 9:16 画布（每侧留 6px）：不再按主区宽度算，避免偏左腾出背景 */
+    width: min(calc(var(--portrait-canvas-w) - 12px), calc(100% - 12px));
+    margin-left: auto;
+    margin-right: auto;
     max-height: min(64%, 500px);
     margin-bottom: 10px;
     padding: 18px 12px 10px;
@@ -4525,8 +4538,9 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   z-index: 1;
 }
 
-/* 打开选集/下载面板时右探索栏整体隐藏（不再露边或保留竖签），关闭面板后恢复 */
-.drama-page.theater-mode:has(.drama-inplayer-eps) > .drama-right-card {
+/* 打开选集/下载面板时右探索栏整体隐藏（不再露边或保留竖签），关闭面板后恢复。
+   竖屏非全屏例外：仍原位展示，面板以更高层叠盖在上面（任务 41-1.3） */
+.drama-page.theater-mode:has(.drama-inplayer-eps):is(:not(.portrait-mode), :has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-right-card {
   visibility: hidden !important;
   opacity: 0 !important;
   pointer-events: none !important;
@@ -4868,7 +4882,8 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
 }
 
 /* ---------- 全屏选集：居中弹层，侧栏收起，不被任何侧栏遮挡 ---------- */
-.drama-page.theater-mode:has(.drama-inplayer-eps) > .drama-body:not(.drama-body-loading) > .drama-left-group {
+/* 竖屏非全屏例外：面板贴在画布内，两侧「简介 / 探索」栏不位移、不滑出（任务 41-1.3） */
+.drama-page.theater-mode:has(.drama-inplayer-eps):is(:not(.portrait-mode), :has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-left-group {
   transform: translateX(-100%) !important;
   opacity: 0 !important;
   visibility: hidden !important;

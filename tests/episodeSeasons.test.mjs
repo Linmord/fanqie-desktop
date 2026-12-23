@@ -9,6 +9,8 @@ import {
   downloadSelectionKey,
   episodePanelSeasons,
   seasonLabelFor,
+  seasonScrollHint,
+  seasonScrollStep,
   selectAllForSeason,
   selectedVideoIdsForSeason,
   toggleDownloadSelection,
@@ -105,4 +107,30 @@ test('全选 / 清空只作用当前季', () => {
   const cleared = clearSelectionForSeason(selected, 's1');
   assert.deepEqual([...selectedVideoIdsForSeason(cleared, 's1')], []);
   assert.deepEqual([...selectedVideoIdsForSeason(cleared, 's2')], ['x1']);
+});
+
+test('季条指示器只在对应方向还有没显示的季时亮', () => {
+  // 全装得下：两侧都不亮，也不占位
+  assert.deepEqual(seasonScrollHint(0, 400, 400), { canLeft: false, canRight: false });
+  // 装得下但内容略宽：只用容差判定，不因亚像素抖动亮箭头
+  assert.deepEqual(seasonScrollHint(0, 400, 402), { canLeft: false, canRight: false });
+  // 开头：只有右边亮
+  assert.deepEqual(seasonScrollHint(0, 300, 620), { canLeft: false, canRight: true });
+  // 中间：两侧都亮
+  assert.deepEqual(seasonScrollHint(160, 300, 620), { canLeft: true, canRight: true });
+  // 滚到末尾：只有左边亮
+  assert.deepEqual(seasonScrollHint(320, 300, 620), { canLeft: true, canRight: false });
+  // 末端的亚像素容差
+  assert.deepEqual(seasonScrollHint(317, 300, 620), { canLeft: true, canRight: false });
+  // 非法/负值兜底成全 0，不抛错
+  assert.deepEqual(seasonScrollHint(Number.NaN, -10, Number.NaN), { canLeft: false, canRight: false });
+});
+
+test('季条翻页步长：一屏 72%，至少一个胶囊宽', () => {
+  assert.equal(seasonScrollStep(300), 216);
+  assert.equal(seasonScrollStep(600), 432);
+  // 窄季条也至少挪过一个胶囊，点一下就有反应
+  assert.equal(seasonScrollStep(80), 120);
+  assert.equal(seasonScrollStep(80, 64), 64);
+  assert.equal(seasonScrollStep(Number.NaN), 120);
 });
