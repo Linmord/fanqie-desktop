@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -11,7 +12,6 @@ import {
   dramaDragDirection,
   dramaDragFollowOffset,
   dramaDragIsVerticalIntent,
-  dramaRailStaysVisible,
   isDramaNarrowWidth,
   resolveDramaFullscreen,
 } from '../src/services/dramaNarrowMode.ts';
@@ -118,8 +118,79 @@ test('effective fullscreen: suppressed narrow mode stays theater (manual exit re
   );
 });
 
-test('rail stays visible only in fullscreen modes', () => {
-  assert.equal(dramaRailStaysVisible({ fullscreen: true, inPageFullscreen: true, playerFullscreen: false }), true);
-  assert.equal(dramaRailStaysVisible({ fullscreen: true, inPageFullscreen: false, playerFullscreen: true }), true);
-  assert.equal(dramaRailStaysVisible({ fullscreen: false, inPageFullscreen: false, playerFullscreen: false }), false);
+const THEATER_CSS = new URL('../src/styles/drama-theater.css', import.meta.url);
+const MOBILE_CSS = new URL('../src/styles/drama-theater-mobile.css', import.meta.url);
+
+const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** 返回 index 处所处的块护栏（最内层是当前选择器，外层是 @media/@container 等） */
+function enclosingBlocks(css, index) {
+  const stack = [];
+  let buffer = '';
+  for (let i = 0; i < index; i += 1) {
+    const ch = css[i];
+    if (ch === '{') {
+      stack.push(buffer.trim());
+      buffer = '';
+    } else if (ch === '}') {
+      stack.pop();
+      buffer = '';
+    } else if (ch === ';') {
+      buffer = '';
+    } else {
+      buffer += ch;
+    }
+  }
+  return stack;
+}
+
+/** 取 needle 所在选择器的声明体（连同它的完整选择器列表与所在 @media 栈） */
+function ruleAt(css, needle) {
+  const at = css.indexOf(needle);
+  assert.notEqual(at, -1, `CSS 里找不到 ${needle}`);
+  const open = css.indexOf('{', at);
+  const close = css.indexOf('}', open);
+  // open + 1 已经“进入”这条规则，此时栈顶就是它完整的选择器列表
+  const blocks = enclosingBlocks(css, open + 1);
+  return {
+    selectors: blocks[blocks.length - 1] ?? '',
+    atRules: blocks.filter((block) => block.startsWith('@')),
+    body: css.slice(open + 1, close),
+  };
+}
+
+test('episode rail hides with the chrome instead of staying visible', async () => {
+  const theater = stripComments(await readFile(THEATER_CSS, 'utf8'));
+  const mobile = stripComments(await readFile(MOBILE_CSS, 'utf8'));
+
+  // 曾经为「常驻」加的 .is-always-visible 与压隐藏的 !important 必须彻底退休
+  assert.equal((theater + mobile).includes('is-always-visible'), false);
+  assert.equal(/drama-ep-rail[^{]*\{[^}]*!important/.test(theater + mobile), false);
+
+  // 隐藏链路一：chrome-hidden（指针停手后）与全屏控制条未 show，两种情况都收切集条
+  const hide = ruleAt(theater, '.drama-main.chrome-hidden .drama-player .drama-ep-rail');
+  assert.match(hide.selectors, /:has\(\.drama-controls:not\(\.show\)\) \.drama-ep-rail/);
+  assert.match(hide.body, /opacity: 0;/);
+  assert.match(hide.body, /visibility: hidden;/);
+  // 隐藏时不能拦点击
+  assert.match(hide.body, /pointer-events: none;/);
+
+  // 窄屏（≤760px 短剧模式）没有 :fullscreen 伪类也不可能带 @media 例外，故此规则不能包在 @media 里
+  assert.deepEqual(hide.atRules, []);
+});
+
+test('episode rail keeps the narrow-screen offset from the interaction rail', async () => {
+  const theater = stripComments(await readFile(THEATER_CSS, 'utf8'));
+  const narrow = ruleAt(theater, '.drama-player.narrow-mode .drama-ep-rail');
+  assert.match(narrow.body, /right: 62px;/);
+  // 让位只针对窄屏本身，不再挂在常驻类上
+  assert.equal(narrow.selectors.includes('is-always-visible'), false);
+  assert.deepEqual(narrow.atRules, []);
+});
+
+test('episode rail fades with a transition so wake/hide is not a jump', async () => {
+  const theater = stripComments(await readFile(THEATER_CSS, 'utf8'));
+  const rail = ruleAt(theater, '.drama-player .drama-ep-rail');
+  assert.match(rail.body, /transition:[^;]*opacity/);
+  assert.match(rail.body, /visibility/);
 });

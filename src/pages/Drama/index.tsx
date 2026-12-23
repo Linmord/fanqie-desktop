@@ -117,7 +117,6 @@ import {
   dramaDragDirection,
   dramaDragFollowOffset,
   dramaDragIsVerticalIntent,
-  dramaRailStaysVisible,
   isDramaNarrowWidth,
   resolveDramaFullscreen,
 } from '@/services/dramaNarrowMode';
@@ -494,7 +493,6 @@ export default function Drama() {
   const isFullscreen = effectiveFullscreen.fullscreen;
   const isInPageFullscreen = effectiveFullscreen.inPageFullscreen;
   const isPlayerFullscreen = effectiveFullscreen.playerFullscreen;
-  const railStaysVisible = dramaRailStaysVisible(effectiveFullscreen);
   // 播放器全屏内的左右侧栏：竖屏视频默认展开两侧，横屏默认关闭；由控制条「简 / 探」钮切换
   const [fullLeftVisible, setFullLeftVisible] = useState(false);
   const [fullRightVisible, setFullRightVisible] = useState(false);
@@ -1272,7 +1270,7 @@ export default function Drama() {
       chromeTimerRef.current = undefined;
       return;
     }
-    // chrome 隐藏只收底部浮层；全屏时右侧切集条由 CSS 常驻。
+    // chrome 隐藏时右侧切集条跟控制条一起收（CSS 驱动），这里只管计时。
     chromeTimerRef.current = window.setTimeout(() => setChromeHidden(true), 3600);
   }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
 
@@ -3933,7 +3931,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                 </div>
               )}
               {!episodesOpen && (
-                <div className={`drama-ep-rail${railStaysVisible ? ' is-always-visible' : ''}`} role="group" aria-label="切换剧集与横竖屏">
+                <div className="drama-ep-rail" role="group" aria-label="切换剧集与横竖屏">
                   <button
                     type="button"
                     className="drama-ep-rail-btn"

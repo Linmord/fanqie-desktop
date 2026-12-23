@@ -112,7 +112,6 @@ export function resolveDramaFullscreen(
   return { fullscreen: false, inPageFullscreen: false, playerFullscreen: false };
 }
 
-/** 右侧切集条在全屏/短剧模式下是否常驻 */
-export function dramaRailStaysVisible(effective: DramaEffectiveFullscreen): boolean {
-  return effective.inPageFullscreen || effective.playerFullscreen;
-}
+/* 右侧切集条不常驻：它跟控制条同一套显隐（chrome 隐藏 / 全屏控制条未 show 时一起收），
+   由 drama-theater.css 里的 `.drama-main.chrome-hidden .drama-ep-rail` 等规则驱动，
+   所以这里不再需要 JS 侧判定。 */
