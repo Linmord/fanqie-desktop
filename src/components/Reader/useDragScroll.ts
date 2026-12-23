@@ -11,7 +11,7 @@ import {
 /**
  * 按住拖动来滚动（上下模式漫画、小说滚动模式）。拖动过程跟手（慢速精确）；
  * 松手按近 120ms 尾速（≥250px/s 且末次移动距松手 ≤90ms）进惯性续滑，
- * 入口速度随甩动幅度增大（上限 6000px/s），半衰 140ms 指数衰减，最长 1400ms 停住。
+ * 入口速度随甩动幅度增大（上限 9000px/s），半衰 190ms 指数衰减，最长 1800ms 停住。
  * 慢速/停顿后松手不进惯性，精确停在跟手处；撞到容器头尾立即停。
  *
  * 只接管鼠标/触控笔：触摸交给系统原生惯性滚动，硬抢反而更顿。
@@ -91,7 +91,7 @@ export function useDragScroll(
       }
     };
 
-    const startMomentum = (initialVel: number) => { // 松手惯性：半衰 140ms 指数衰减滑行
+    const startMomentum = (initialVel: number) => { // 松手惯性：半衰 190ms 指数衰减滑行
       cancelMomentum();
       momentumVel = initialVel;
       let last = performance.now();
