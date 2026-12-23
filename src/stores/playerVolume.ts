@@ -66,6 +66,14 @@ export const usePlayerVolume = create<PlayerVolumeStore>((set, get) => {
   };
 });
 
+export function hydratePlayerVolumeFromOtherWindow(volume: number, muted: boolean) {
+  const next = volumeStateFromStored(muted ? 0 : volume, muted, volume);
+  if (Math.abs(usePlayerVolume.getState().volume - next.volume) < 0.0001
+    && usePlayerVolume.getState().muted === next.muted) return;
+  usePlayerVolume.setState(next);
+  persistVolume(next);
+}
+
 export function hydratePlayerVolume() {
   const prefs = readDramaPlayerPrefs();
   const next = volumeStateFromStored(prefs.volume, prefs.muted, prefs.lastAudible);

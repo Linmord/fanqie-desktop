@@ -32,8 +32,10 @@ import {
 } from '@/services/playbackPrefs';
 import { dramaPlaybackFormatLabel, pickDramaPlaybackQuality } from '@/services/dramaQuality';
 import { nativeHevcPlaybackSupported, type DramaMediaElement } from '@/services/dramaMedia';
+import { clampPipRate, defaultPipSize, resizePipFromCorner, type PipCornerRect } from '@/services/dramaPipLogic';
+import { broadcastPipPrefs, broadcastPipVolume, onPipSyncFromOtherWindow, useDramaPip } from '@/stores/dramaPip';
 import { useAccount } from '@/stores/account';
-import { usePlayerVolume } from '@/stores/playerVolume';
+import { hydratePlayerVolumeFromOtherWindow, usePlayerVolume } from '@/stores/playerVolume';
 import type { DramaPlay, DramaResolution } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -246,12 +248,33 @@ type DocumentPictureInPictureApi = {
 type PipSession = {
   win: Window;
   portalHost: HTMLElement;
+  videoHost: HTMLElement;
   onPageHide: () => void;
+  /** 当前 DOM PiP 窗口矩形（CSS 像素），四角拖动按比例缩放时用 */
+  rect: PipCornerRect;
+  ratio: number;
+  /** 四角缩放的起始快照，拖动中不改锚点 */
+  dragStart: PipCornerRect | null;
+};
+
+type GoPipBridge = {
+  goPipResizeFrom?: (corner: 'nw' | 'ne' | 'sw' | 'se') => void;
+  goPipIsOpen?: () => unknown;
+  goPipCommand?: (payload: string) => void;
 };
 
 function getDocumentPictureInPicture(): DocumentPictureInPictureApi | null {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi }).documentPictureInPicture || null;
+}
+
+function goPipBridge(): GoPipBridge {
+  return window as unknown as GoPipBridge;
+}
+
+function pipRatioOf(data: DramaPlay, portrait: boolean): number {
+  if (data.width > 0 && data.height > 0) return data.width / data.height;
+  return portrait ? 9 / 16 : 16 / 9;
 }
 
 const PIP_CSS = `
@@ -288,6 +311,15 @@ body {
   object-fit: contain !important;
   background: #000;
 }
+.pip-shell .drama-pip-tools { top: 8px; right: 8px; }
+.pip-shell .drama-pip-resize-handle { position: absolute; width: 22px; height: 22px; border: 0; padding: 0; background: transparent; cursor: nwse-resize; z-index: 6; pointer-events: auto; -webkit-app-region: no-drag; }
+.pip-shell .drama-pip-resize-handle.nw { top: 0; left: 0; cursor: nwse-resize; }
+.pip-shell .drama-pip-resize-handle.ne { top: 0; right: 0; cursor: nesw-resize; }
+.pip-shell .drama-pip-resize-handle.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.pip-shell .drama-pip-resize-handle.se { bottom: 0; right: 0; cursor: nwse-resize; }
+.pip-shell .drama-pip-resize-handle::after { content: ''; position: absolute; inset: 6px; border-right: 2px solid rgba(255,255,255,.55); border-bottom: 2px solid rgba(255,255,255,.55); border-radius: 0 0 4px 0; }
+.pip-shell .drama-pip-resize-handle.nw::after, .pip-shell .drama-pip-resize-handle.ne::after { border-bottom: 0; border-top: 2px solid rgba(255,255,255,.55); }
+.pip-shell .drama-pip-resize-handle.nw::after, .pip-shell .drama-pip-resize-handle.sw::after { border-right: 0; border-left: 2px solid rgba(255,255,255,.55); }
 .pip-react-host {
   position: absolute;
   inset: 0;
@@ -453,7 +485,31 @@ body {
 @keyframes drama-pip-spin {
   to { transform: rotate(360deg); }
 }
-`;
+`
+
+const PIP_CORNER_HANDLES: { corner: 'nw' | 'ne' | 'sw' | 'se'; label: string; title: string }[] = [
+  { corner: 'nw', label: '左上角缩放', title: '拖动左上角调整大小' },
+  { corner: 'ne', label: '右上角缩放', title: '拖动右上角调整大小' },
+  { corner: 'sw', label: '左下角缩放', title: '拖动左下角调整大小' },
+  { corner: 'se', label: '右下角缩放', title: '拖动右下角调整大小' },
+];
+
+function PipCornerHandles({ onResize }: { onResize: (corner: 'nw' | 'ne' | 'sw' | 'se', e: ReactPointerEvent<HTMLButtonElement>) => void }) {
+  return (
+    <>
+      {PIP_CORNER_HANDLES.map((h) => (
+        <button
+          key={h.corner}
+          type="button"
+          className={`drama-pip-resize-handle ${h.corner}`}
+          aria-label={h.label}
+          title={h.title}
+          onPointerDown={(e) => onResize(h.corner, e)}
+        />
+      ))}
+    </>
+  );
+}
 
 function getPlayerPopupContainer() {
   return (document.fullscreenElement as HTMLElement | null) || document.body;
@@ -964,6 +1020,7 @@ export default function DramaControls({
     setPipPortalHost(null);
     setInternalPipActive(false);
     setPipRateOpen(false);
+    try { useDramaPip.getState().exitPip(); } catch { /* ignore */ }
   }, [videoRef]);
   const episodeDuration = Math.max(
     0,
@@ -1158,6 +1215,33 @@ export default function DramaControls({
     else el.pause();
   };
 
+  // 原生画中画（DOM PiP / 独立窗口）与主播放器共用同一份偏好：音量走广播，倍速/弹幕/画质走广播。
+  useEffect(() => onPipSyncFromOtherWindow(
+    (v) => {
+      hydratePlayerVolumeFromOtherWindow(v.volume, v.muted);
+    },
+    (p) => {
+      if (typeof p.rate === 'number') {
+        const next = clampPipRate(p.rate);
+        setRate(next);
+        patchDramaPlayerPrefs({ rate: next });
+        const el = videoRef.current;
+        if (el) el.playbackRate = next;
+      }
+      if (typeof p.danmakuOn === 'boolean') {
+        setDanmakuOn(p.danmakuOn);
+        patchDramaPlayerPrefs({ danmakuOn: p.danmakuOn });
+      }
+      if (typeof p.quality === 'string') {
+        onQualityChange(p.quality);
+      }
+    },
+  ), [videoRef]);
+
+  useEffect(() => {
+    broadcastPipVolume(volume, muted);
+  }, [volume, muted]);
+
   useEffect(() => () => window.clearTimeout(commentBlurTimer.current), []);
 
   useEffect(() => () => {
@@ -1206,16 +1290,19 @@ export default function DramaControls({
     const next = !danmakuOn;
     setDanmakuOn(next);
     patchDramaPlayerPrefs({ danmakuOn: next });
+    broadcastPipPrefs({ danmakuOn: next });
     onPlaybackPrefsChange?.({ danmakuOn: next });
   };
 
   const applyRate = (value: number) => {
-    setRate(value);
-    patchDramaPlayerPrefs({ rate: value });
-    if (videoRef.current) videoRef.current.playbackRate = value;
+    const next = clampPipRate(value);
+    setRate(next);
     setRateOpen(false);
     setPipRateOpen(false);
-    onPlaybackPrefsChange?.({ rate: value });
+    patchDramaPlayerPrefs({ rate: next });
+    broadcastPipPrefs({ rate: next });
+    if (videoRef.current) videoRef.current.playbackRate = next;
+    onPlaybackPrefsChange?.({ rate: next });
   };
 
   const togglePip = async () => {
@@ -1243,15 +1330,10 @@ export default function DramaControls({
     }
     pipOpeningRef.current = true;
     try {
-      const ratio = data.width > 0 && data.height > 0 ? data.width / data.height : 16 / 9;
-      let width = 480;
-      let height = Math.round(width / ratio);
-      if (ratio < 1) {
-        height = 520;
-        width = Math.round(height * ratio);
-      }
-      width = Math.max(240, Math.min(640, width));
-      height = Math.max(180, Math.min(720, height));
+      const ratio = pipRatioOf(data, portrait);
+      const size = defaultPipSize({ viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, ratio });
+      const width = size.width;
+      const height = size.height;
       const win = await dpip.requestWindow({ width, height });
       const doc = win.document;
       doc.title = `${data.title || '短剧'} · 第 ${data.index} 集`;
@@ -1272,10 +1354,34 @@ export default function DramaControls({
       const session: PipSession = {
         win,
         portalHost,
+        videoHost,
         onPageHide: () => teardownPip(session),
+        rect: { left: 0, top: 0, width, height },
+        ratio,
+        dragStart: null,
       };
       pipSessionRef.current = session;
       win.addEventListener('pagehide', session.onPageHide);
+      try {
+        useDramaPip.getState().enterNative({
+          seriesId: data.seriesId,
+          videoId: data.videoId,
+          index: data.index,
+          title: data.title,
+          time: video.currentTime || 0,
+          playing: !video.paused,
+          rate,
+          danmakuOn,
+          quality,
+          effectiveQuality,
+          portrait,
+          fullscreen: playerFullscreen,
+          inPageFullscreen,
+          width: data.width,
+          height: data.height,
+          episodes: data.episodes.map((e) => ({ videoId: e.videoId, index: e.index, needUnlock: e.needUnlock })),
+        });
+      } catch { /* ignore */ }
       controller?.setVideoPresentationHost?.(videoHost);
       video.controls = true;
       setPipPortalHost(portalHost);
@@ -1898,6 +2004,19 @@ export default function DramaControls({
           <div className="drama-pip-tools">
             <button
               type="button"
+              className="drama-pip-tool-btn drama-pip-play-toggle"
+              title={playing ? '暂停' : '播放'}
+              aria-label={playing ? '暂停' : '播放'}
+              onClick={(event) => { event.stopPropagation(); togglePlay(); }}
+            >
+              {playing ? <PauseOutlined /> : <CaretRightOutlined />}
+            </button>
+            <span className="drama-pip-tool-btn drama-pip-quality-label" title={`分辨率 ${effectiveQuality || '自动'}`} style={{ cursor: 'default' }}>
+              {quality ? effectiveQuality || quality : effectiveQuality || '自动'}
+            </span>
+            <AudioVolumeControl placement="top" className="drama-pip-volume" getPopupContainer={() => pipSessionRef.current?.win.document.body ?? document.body} />
+            <button
+              type="button"
               className={`drama-pip-tool-btn drama-pip-rate-toggle${rate !== 1 ? ' active' : ''}`}
               title={`倍速 ${rate}x`}
               aria-label={`倍速 ${rate}x`}
@@ -1940,6 +2059,32 @@ export default function DramaControls({
               ))}
             </div>
           )}
+          <PipCornerHandles onResize={(corner, e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            const bridge = goPipBridge();
+            if (typeof bridge.goPipResizeFrom === 'function') { bridge.goPipResizeFrom(corner); return; }
+            // DOM PiP 没有 Go 桥时，按比例在当前文档内缩放窗口内容宿主（浏览器窗口本身由系统控制，这里只改 portal 容器尺寸兜底）
+            const session = pipSessionRef.current;
+            if (!session) return;
+            const startRect = { ...session.rect };
+            const move = (ev: PointerEvent) => {
+              const doc = session.win.document;
+              const next = resizePipFromCorner({
+                corner,
+                start: startRect,
+                pointer: { x: ev.clientX, y: ev.clientY },
+                viewport: { width: session.win.innerWidth || window.innerWidth, height: session.win.innerHeight || window.innerHeight },
+                ratio: session.ratio,
+              });
+              session.rect = next;
+              const shell = doc.querySelector('.pip-shell') as HTMLElement | null;
+              if (shell) { shell.style.width = `${next.width}px`; shell.style.height = `${next.height}px`; }
+            };
+            const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', up);
+          }} />
           {busy && (
             <div className="drama-pip-loading" role="status">
               <i />
@@ -1955,6 +2100,11 @@ export default function DramaControls({
 
 /** 应用内无边框画中画窗口的覆盖层：弹幕、倍速、弹幕开关与窗口拖动/缩放入口。 */
 export function DramaPipOverlay({
+  resolutions = [],
+  quality = '',
+  effectiveQuality = '',
+  onQualityChange,
+  onPlayingReport,
   videoRef,
   data,
   busy = false,
@@ -1967,7 +2117,12 @@ export function DramaPipOverlay({
   busy?: boolean;
   initialRate?: number;
   initialDanmakuOn?: boolean;
-  onPrefsChange?: (patch: { rate?: number; danmakuOn?: boolean }) => void;
+  onPrefsChange?: (patch: { rate?: number; danmakuOn?: boolean; quality?: string }) => void;
+  resolutions?: DramaResolution[];
+  quality?: string;
+  effectiveQuality?: string;
+  onQualityChange?: (quality: string) => void;
+  onPlayingReport?: (playing: boolean, time: number) => void;
 }) {
   const [initialPrefs] = useState(readDramaPlayerPrefs);
   const [rate, setRate] = useState(() => (
@@ -1976,6 +2131,10 @@ export function DramaPipOverlay({
       : initialPrefs.rate
   ));
   const [rateOpen, setRateOpen] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const volume = usePlayerVolume((s) => s.volume);
+  const muted = usePlayerVolume((s) => s.muted);
+  const syncVolumeFromElement = usePlayerVolume((s) => s.syncFromElement);
   const [danmakuOn, setDanmakuOn] = useState(() => (
     typeof initialDanmakuOn === 'boolean' ? initialDanmakuOn : initialPrefs.danmakuOn
   ));
@@ -2002,6 +2161,35 @@ export function DramaPipOverlay({
     if (typeof initialDanmakuOn === 'boolean') patch.danmakuOn = initialDanmakuOn;
     if (Object.keys(patch).length) patchDramaPlayerPrefs(patch);
   }, [initialRate, initialDanmakuOn]);
+
+  // 独立窗口与主窗体共用 playerVolume：本窗 <video> 的原生音量条改动回写 store，再广播给主窗体。
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return undefined;
+    const onVol = () => syncVolumeFromElement(el.volume, el.muted);
+    el.addEventListener('volumechange', onVol);
+    return () => el.removeEventListener('volumechange', onVol);
+  }, [videoRef, data.videoId, syncVolumeFromElement]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.muted !== muted) el.muted = muted;
+    if (Math.abs(el.volume - volume) > 0.001) el.volume = volume;
+  }, [videoRef, data.videoId, volume, muted]);
+
+  useEffect(() => onPipSyncFromOtherWindow(
+    (v) => {
+      hydratePlayerVolumeFromOtherWindow(v.volume, v.muted);
+    },
+    (p) => {
+      if (typeof p.rate === 'number') setRate(clampPipRate(p.rate));
+      if (typeof p.danmakuOn === 'boolean') setDanmakuOn(p.danmakuOn);
+      if (typeof p.quality === 'string' && onQualityChange) onQualityChange(p.quality);
+    },
+  ), []);
+
+  useEffect(() => { broadcastPipVolume(volume, muted); }, [volume, muted]);
 
   useEffect(() => {
     const onPrefs = (event: Event) => {
@@ -2108,20 +2296,31 @@ export function DramaPipOverlay({
   }, [data.seriesId]);
 
   const applyRate = (value: number) => {
-    setRate(value);
-    patchDramaPlayerPrefs({ rate: value });
-    const el = videoRef.current;
-    if (el) el.playbackRate = value;
+    const next = clampPipRate(value);
+    setRate(next);
     setRateOpen(false);
+    patchDramaPlayerPrefs({ rate: next });
+    broadcastPipPrefs({ rate: next });
+    const el = videoRef.current;
+    if (el) el.playbackRate = next;
     showTools();
-    onPrefsChange?.({ rate: value });
+    onPrefsChange?.({ rate: next });
   };
 
   const toggleDanmaku = () => {
     const next = !danmakuOn;
     setDanmakuOn(next);
     patchDramaPlayerPrefs({ danmakuOn: next });
+    broadcastPipPrefs({ danmakuOn: next });
     onPrefsChange?.({ danmakuOn: next });
+  };
+
+  const applyQuality = (next: string) => {
+    setQualityOpen(false);
+    broadcastPipPrefs({ quality: next });
+    onQualityChange?.(next);
+    onPrefsChange?.({ quality: next });
+    showTools();
   };
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -2135,6 +2334,15 @@ export function DramaPipOverlay({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    (window as unknown as { goPipResize?: () => void }).goPipResize?.();
+  };
+
+  const beginCornerResize = (corner: 'nw' | 'ne' | 'sw' | 'se', event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    event.preventDefault();
+    const bridge = goPipBridge();
+    if (typeof bridge.goPipResizeFrom === 'function') { bridge.goPipResizeFrom(corner); return; }
+    // 没有 Go 四角桥时退回旧的单角入口（独立窗口由系统窗口边框缩放）
     (window as unknown as { goPipResize?: () => void }).goPipResize?.();
   };
 
@@ -2171,7 +2379,36 @@ export function DramaPipOverlay({
           <CaretRightOutlined />
         </button>
       )}
-      <div className={`drama-pip-tools${toolsVisible ? ' show' : ''}${rateOpen ? ' menu-open' : ''}`}>
+      <div className={`drama-pip-tools${toolsVisible ? ' show' : ''}${rateOpen || qualityOpen ? ' menu-open' : ''}`}>
+        <button
+          type="button"
+          className="drama-pip-tool-btn drama-pip-play-toggle"
+          title={playing ? '暂停' : '播放'}
+          aria-label={playing ? '暂停' : '播放'}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            const el = videoRef.current;
+            if (!el) return;
+            if (el.paused) void el.play().catch(() => undefined);
+            else el.pause();
+            onPlayingReport?.(!el.paused, el.currentTime || 0);
+          }}
+        >
+          {playing ? <PauseOutlined /> : <CaretRightOutlined />}
+        </button>
+        <button
+          type="button"
+          className={`drama-pip-tool-btn drama-pip-quality-toggle${qualityOpen ? ' active' : ''}`}
+          title={`分辨率：${effectiveQuality || '自动'}`}
+          aria-label="画中画分辨率"
+          aria-expanded={qualityOpen}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); setQualityOpen((v) => !v); showTools(); }}
+        >
+          {quality ? effectiveQuality || quality : effectiveQuality || '自动'}
+        </button>
+        <AudioVolumeControl placement="bottom" className="drama-pip-volume" />
         <button
           type="button"
           className={`drama-pip-tool-btn drama-pip-rate-toggle${rate !== 1 ? ' active' : ''}`}
@@ -2214,6 +2451,15 @@ export function DramaPipOverlay({
           ×
         </button>
       </div>
+      {qualityOpen && (
+        <div className="drama-pip-rate-menu" role="group" aria-label="分辨率" onPointerDown={(event) => event.stopPropagation()} style={{ gridTemplateColumns: 'repeat(2, 92px)' }}>
+          <button type="button" className={!quality ? 'active' : ''} onClick={(event) => { event.stopPropagation(); applyQuality(''); }}>自动{effectiveQuality ? `（${effectiveQuality}）` : ''}</button>
+          {resolutions.map((item) => (
+            <button key={item.label} type="button" className={quality && item.label.toLowerCase() === (effectiveQuality || '').toLowerCase() ? 'active' : ''} onClick={(event) => { event.stopPropagation(); applyQuality(item.label); }}>{item.label}</button>
+          ))}
+          {!resolutions.length && <span style={{ gridColumn: '1 / -1', fontSize: 11, color: 'rgba(255,255,255,.7)' }}>当前片源仅单一画质</span>}
+        </div>
+      )}
       {rateOpen && (
         <div
           className="drama-pip-rate-menu"
@@ -2242,6 +2488,7 @@ export function DramaPipOverlay({
           <span>正在加载下一集…</span>
         </div>
       )}
+      <PipCornerHandles onResize={beginCornerResize} />
       <div
         className="drama-pip-resize"
         role="separator"

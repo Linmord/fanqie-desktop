@@ -40,6 +40,8 @@ import ProgressBar from '@/components/ProgressBar';
 import InlineLoading from '@/components/InlineLoading';
 import NarrationPanel from '@/components/NarrationPanel';
 import { useBookshelf } from '@/stores/bookshelf';
+import { useDramaPip, type DramaPipSnapshot } from '@/stores/dramaPip';
+
 import { isDramaJobActive, useDramaDownloads, type DramaDownloadJob } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
@@ -122,6 +124,8 @@ const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42; // 宽屏触摸门槛；窄屏拖拽见 dramaNarrowMode
+/** 已消费的页内浮窗交棒序号（模块级，页面重新挂载后仍记得，避免同一快照恢复两次）。 */
+let lastRestoredPipSeq = 0;
 
 function bindAudiobookMediaSession() {
   try {
@@ -327,7 +331,7 @@ export default function Drama() {
   const [nativePipActive, setNativePipActive] = useState(false);
   const nativePipActiveRef = useRef(false);
   nativePipActiveRef.current = nativePipActive;
-  const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean } | null>(null);
+  const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string } | null>(null);
   const pipSyncFromPipRef = useRef(false);
   const pipPendingTargetRef = useRef<{ videoId: string; at: number; source: 'main' | 'pip' } | null>(null);
   const pipPendingSeriesRef = useRef<{ seriesId: string; at: number } | null>(null);
@@ -671,6 +675,110 @@ export default function Drama() {
   useEffect(() => () => {
     window.clearTimeout(episodeIntroTimerRef.current);
   }, []);
+
+  // 页内浮窗序号：离开播放页进入页内画中画时递增并记下当前快照，回来时恢复。
+  const inPagePipEnteredRef = useRef(false);
+  const pipModeState = useDramaPip((s) => s.mode);
+  const pipSnapshot = useDramaPip((s) => s.snapshot);
+  const pipSeq = useDramaPip((s) => s.seq);
+
+  const buildPipSnapshot = useCallback((playingOverride?: boolean): DramaPipSnapshot | null => {
+    if (!data) return null;
+    const prefs = readDramaPlayerPrefs();
+    const videoEl = videoRef.current?.getVideoElement?.() ?? null;
+    const liveSnap = useDramaPip.getState().snapshot;
+    const sameEpisode = liveSnap?.seriesId === (data.seriesId || seriesId) && liveSnap?.videoId === data.videoId;
+    const liveTime = videoEl && Number.isFinite(videoEl.currentTime)
+      ? videoEl.currentTime
+      : (videoRef.current?.currentTime || 0);
+    // 播放器已被拆掉（离开页面卸载中）时退到上一拍写下的快照进度，避免从头播。
+    const time = liveTime > 0 ? liveTime : (sameEpisode ? (liveSnap?.time || 0) : 0);
+    return {
+      seriesId: data.seriesId || seriesId,
+      videoId: data.videoId,
+      index: data.index,
+      title: data.title,
+      time,
+      playing: typeof playingOverride === 'boolean' ? playingOverride : (!!videoEl && !videoEl.paused && !videoEl.ended),
+      rate: sameEpisode && typeof liveSnap?.rate === 'number' ? liveSnap.rate : prefs.rate,
+      danmakuOn: sameEpisode && typeof liveSnap?.danmakuOn === 'boolean' ? liveSnap.danmakuOn : prefs.danmakuOn,
+      quality: sameEpisode && typeof liveSnap?.quality === 'string' ? liveSnap.quality : quality,
+      effectiveQuality: sameEpisode && liveSnap?.effectiveQuality ? liveSnap.effectiveQuality : (effectiveQuality || data.defaultResolution || ''),
+      portrait,
+      fullscreen,
+      inPageFullscreen,
+      width: data.width,
+      height: data.height,
+      autoNext: readDramaPlayerPrefs().autoNext,
+      episodes: data.episodes.map((ep) => ({ videoId: ep.videoId, index: ep.index, needUnlock: ep.needUnlock })),
+    };
+  }, [data, seriesId, quality, effectiveQuality, portrait, fullscreen, inPageFullscreen]);
+
+  const enterInPagePip = useCallback(() => {
+    if (pipMode) return;
+    // 原生画中画正在播时不叠页内浮窗，避免双播。
+    if (nativePipActiveRef.current) return;
+    const snap = buildPipSnapshot();
+    if (!snap) return;
+    // 先停掉主播放器，保证同一时刻只有一个真播放（不双播/双音轨）
+    videoRef.current?.pause();
+    useDramaPip.getState().setSavedView({ portrait, fullscreen, inPageFullscreen });
+    useDramaPip.getState().enterInPage(snap);
+    inPagePipEnteredRef.current = true;
+  }, [pipMode, buildPipSnapshot, portrait, fullscreen, inPageFullscreen]);
+
+  // 离开短剧页（路由变化/卸载）时收成页内画中画；回到播放页时由浮窗的「回到播放页」接管恢复。
+  const enterInPagePipRef = useRef(enterInPagePip);
+  enterInPagePipRef.current = enterInPagePip;
+  // 只在真正离开播放页（本页卸载）时收成页内浮窗；原生窗口开关导致的依赖变化不能触发。
+  useEffect(() => () => {
+    if (inPagePipEnteredRef.current || nativePipActiveRef.current) return;
+    if (useDramaPip.getState().mode !== 'main') return;
+    enterInPagePipRef.current();
+  }, []);
+
+  // 回到播放页且浮窗已经交棒（mode 回到 main）时，按快照恢复进度/播放态/全屏与切集。
+  // 恢复条件看 store（savedView 只在进页内浮窗时写入），这样页面重新挂载（组件 ref 已重置）也能接住。
+  useEffect(() => {
+    if (pipMode || pipModeState !== 'main') return;
+    if (!data || !pipSnapshot || pipSnapshot.seriesId !== seriesId) return;
+    const savedView = useDramaPip.getState().savedView;
+    if (!savedView) return;
+    if (lastRestoredPipSeq === pipSeq) return;
+    lastRestoredPipSeq = pipSeq;
+    inPagePipEnteredRef.current = false;
+    useDramaPip.getState().setSavedView(null);
+    setPortrait(savedView.portrait);
+    writePortrait(seriesId, savedView.portrait);
+    setFullscreen(savedView.fullscreen);
+    setInPageFullscreen(savedView.inPageFullscreen);
+    if (pipSnapshot.videoId && pipSnapshot.videoId !== data.videoId) {
+      pendingSeekRef.current = pipSnapshot.time || 0;
+      const targetQ = pipSnapshot.quality;
+      if (typeof targetQ === 'string' && targetQ !== quality) setQuality(targetQ);
+      playEpisodeRef.current(pipSnapshot.videoId);
+      return;
+    }
+    const el = videoRef.current;
+    if (!el) return;
+    if (typeof pipSnapshot.quality === 'string' && pipSnapshot.quality !== quality) setQuality(pipSnapshot.quality);
+    if (pipSnapshot.time > 0) el.currentTime = pipSnapshot.time;
+    if (pipSnapshot.playing) void el.play().catch(() => undefined);
+  }, [pipMode, pipModeState, pipSnapshot, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
+
+  // 主播放器在播时持续把最新快照写进 store，方便离开页面那一刻直接带走当前集/进度。
+  useEffect(() => {
+    if (pipMode || !data) return undefined;
+    const tick = () => {
+      // 已进入浮窗后由浮窗自己维护快照，主播放器不再覆盖它（会冲掉浮窗的切集/进度）。
+      if (inPagePipEnteredRef.current) return;
+      const snap = buildPipSnapshot();
+      if (snap) useDramaPip.getState().setSnapshot(snap);
+    };
+    tick();
+    const t = window.setInterval(tick, 1500);
+    return () => window.clearInterval(t);
+  }, [pipMode, data?.videoId, buildPipSnapshot]);
 
   useEffect(() => {
     const host = playerRef.current;
@@ -1692,6 +1800,8 @@ export default function Drama() {
       playing: !!video && !video.paused && !video.ended,
       rate: prefs.rate,
       danmakuOn: prefs.danmakuOn,
+      quality,
+      effectiveQuality,
     };
     try {
       void bridge.goPipReport(JSON.stringify(payload));
@@ -1700,19 +1810,30 @@ export default function Drama() {
     }
   };
 
-  const applyMainPrefsFromPip = (rateValue?: number, danmakuValue?: boolean) => {
-    if (
-      typeof rateValue !== 'number'
-      || !Number.isFinite(rateValue)
-      || typeof danmakuValue !== 'boolean'
-    ) return;
-    const nextRate = Math.min(3, Math.max(0.5, rateValue));
+  const applyMainPrefsFromPip = (rateValue?: number, danmakuValue?: boolean, qualityValue?: string, effectiveValue?: string) => {
+    const hasRate = typeof rateValue === 'number' && Number.isFinite(rateValue);
+    const hasDanmaku = typeof danmakuValue === 'boolean';
+    const hasQuality = typeof qualityValue === 'string';
+    if (!hasRate && !hasDanmaku && !hasQuality) return;
+    const nextRate = hasRate ? Math.min(3, Math.max(0.5, rateValue as number)) : undefined;
     const prefs = readDramaPlayerPrefs();
-    if (Math.abs(prefs.rate - nextRate) > 0.001 || prefs.danmakuOn !== danmakuValue) {
-      patchDramaPlayerPrefs({ rate: nextRate, danmakuOn: danmakuValue });
+    const patch: { rate?: number; danmakuOn?: boolean } = {};
+    if (nextRate !== undefined && Math.abs(prefs.rate - nextRate) > 0.001) patch.rate = nextRate;
+    if (hasDanmaku && prefs.danmakuOn !== danmakuValue) patch.danmakuOn = danmakuValue;
+    if (Object.keys(patch).length) {
+      patchDramaPlayerPrefs(patch);
       window.dispatchEvent(new CustomEvent('fanqie:player-prefs', {
-        detail: { rate: nextRate, danmakuOn: danmakuValue },
+        detail: { ...patch, rate: patch.rate ?? rateValue, danmakuOn: patch.danmakuOn ?? danmakuValue },
       }));
+    }
+    if (hasQuality) {
+      const nextQuality = qualityValue as string;
+      if (nextQuality !== quality) {
+        // 独立窗口改了画质：主播放器同集换源并保持进度（pendingSeek 在 stream 切换里接住）。
+        pendingSeekRef.current = videoRef.current?.currentTime || 0;
+        changeQuality(nextQuality);
+      }
+      void effectiveValue;
     }
   };
 
@@ -1727,7 +1848,7 @@ export default function Drama() {
     if (!raw || typeof raw !== 'object') return;
     if (raw.type === 'closed') {
       const state = raw.state && typeof raw.state === 'object'
-        ? raw.state as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean }
+        ? raw.state as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string }
         : null;
       const wasMainPlay = pipCloseByMainPlayRef.current;
       pipCloseByMainPlayRef.current = false;
@@ -1736,7 +1857,7 @@ export default function Drama() {
       setNativePipActive(false);
       nativePipActiveRef.current = false;
       if (state) pipStateRef.current = state;
-      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn);
+      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
       if (!state?.videoId) return;
       const targetTime = Number(state.time) || 0;
       const targetSeries = String(state.seriesId || seriesId);
@@ -1756,12 +1877,14 @@ export default function Drama() {
       const el = videoRef.current;
       if (!el) return;
       if (targetTime > 0) el.currentTime = targetTime;
-      if (state.playing || wasMainPlay) void el.play().catch(() => undefined);
+      // 关闭时以独立窗口最后状态为准：它在播就续播，它已暂停就不播（wasMainPlay 为主窗点播后关窗的既有语义，单独处理）。
+      if (wasMainPlay) void el.play().catch(() => undefined);
+      else if (state.playing) void el.play().catch(() => undefined);
       return;
     }
-    const state = raw as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean };
+    const state = raw as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string };
     pipStateRef.current = state;
-    applyMainPrefsFromPip(state.rate, state.danmakuOn);
+    applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
     if (!nativePipActiveRef.current || !state.videoId) return;
     const pending = pipPendingTargetRef.current;
     if (pending && Date.now() - pending.at < 15000) {
@@ -1801,9 +1924,9 @@ export default function Drama() {
   const pipCommandRef = useRef<(payload: string) => void>(() => undefined);
   pipCommandRef.current = (payload: string) => {
     if (!pipMode) return;
-    let msg: { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean };
+    let msg: { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean; quality?: string; playing?: boolean };
     try {
-      msg = JSON.parse(payload) as { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean };
+      msg = JSON.parse(payload) as { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean; quality?: string; playing?: boolean };
     } catch {
       return;
     }
@@ -1817,6 +1940,19 @@ export default function Drama() {
       if (Object.keys(patch).length) {
         patchDramaPlayerPrefs(patch);
         window.dispatchEvent(new CustomEvent('fanqie:pip-prefs', { detail: patch }));
+      }
+      if (typeof msg.quality === 'string' && msg.quality !== quality) {
+        // 主窗体改画质时独立窗口同集换源并 seek 回当前进度（pendingSeek 在 onLoadedMetadata 接住）
+        const el = videoRef.current?.getVideoElement?.() ?? null;
+        pendingSeekRef.current = el && Number.isFinite(el.currentTime) ? el.currentTime : (videoRef.current?.currentTime || 0);
+        changeQuality(msg.quality);
+      }
+      if (typeof msg.playing === 'boolean') {
+        const el = videoRef.current;
+        if (el) {
+          if (msg.playing && el.paused) void el.play().catch(() => undefined);
+          if (!msg.playing && !el.paused) el.pause();
+        }
       }
       return;
     }
@@ -1866,14 +2002,10 @@ export default function Drama() {
     );
   }, [seriesId, pipMode]);
 
+  // 独立窗口（?pip=1）卸载时没有主窗体再关，直接结束本窗播放（与主窗体卸载关原生窗口的清理区分）。
   useEffect(() => {
-    if (pipMode) return undefined;
-    return () => {
-      if (nativePipActiveRef.current) {
-        nativePipActiveRef.current = false;
-        (window as unknown as { goPipClose?: () => void }).goPipClose?.();
-      }
-    };
+    if (!pipMode) return undefined;
+    return () => { videoRef.current?.pause(); };
   }, [pipMode]);
 
   // 画中画窗口意外关闭（崩溃、系统关窗）时主窗体的 active 状态自愈，并按最后进度恢复。
@@ -1918,8 +2050,11 @@ export default function Drama() {
     persistWatch(v.currentTime, true);
   };
 
-  // 切清晰度：同一集换一条带 q 的流，实际换源与进度恢复由 streamSrc effect 统一处理。
+  // 切清晰度：同一集换一条带 q 的流，实际换源与进度恢复由 streamSrc effect 统一处理。换源前把当前进度记进 pendingSeek。
   const changeQuality = useCallback((next: string) => {
+    const cur = videoRef.current;
+    const curTime = cur?.getVideoElement?.()?.currentTime ?? cur?.currentTime ?? 0;
+    if (cur && Number.isFinite(curTime) && pendingSeekRef.current == null) pendingSeekRef.current = curTime;
     qualityFallbackRef.current = '';
     setVideoError('');
     setStreamChoice({
@@ -1928,7 +2063,13 @@ export default function Drama() {
     });
     setQuality(next);
     writeQuality(next);
-  }, [data?.videoId, resolutions]);
+    // 同步给独立画中画窗口：它那边同集换源并 seek 回当前进度。
+    if (!pipMode && nativePipBridge) {
+      (window as unknown as { goPipCommand?: (payload: string) => void }).goPipCommand?.(
+        JSON.stringify({ type: 'prefs', quality: next }),
+      );
+    }
+  }, [data?.videoId, resolutions, pipMode, nativePipBridge]);
 
   // 进度每 3 秒落一次盘，别给 localStorage 添麻烦。
   // 同时按实际播放墙钟累计观看时长，发送评论时回传 watch_duration。
@@ -3356,6 +3497,11 @@ export default function Drama() {
               busy={switching || preparing}
               initialRate={pipBoot?.rate ?? undefined}
               initialDanmakuOn={pipBoot?.danmakuOn ?? undefined}
+              resolutions={resolutions}
+              quality={quality}
+              effectiveQuality={effectiveQuality || data.defaultResolution || ''}
+              onQualityChange={changeQuality}
+              onPlayingReport={() => { pipReportRef.current(); }}
               onPrefsChange={() => {
                 pipReportRef.current();
               }}

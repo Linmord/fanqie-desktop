@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import LoginModal from './components/LoginModal';
 import MiniPlayer from './components/MiniPlayer';
+import DramaInPagePip, { DRAMA_INPAGE_PIP_CSS } from './components/DramaInPagePip';
 import AppBackground from './components/AppBackground';
 import AppFullscreenHotspot from './components/AppFullscreenHotspot';
 import AppBackHotspot from './components/AppBackHotspot';
@@ -108,6 +109,8 @@ export default function App() {
           <Route path="/audio/:audioId" element={<Page><AudioNarrationPage /></Page>} />
         </Routes>
       )}
+      <style>{DRAMA_INPAGE_PIP_CSS}</style>
+      <DramaInPagePip />
       <MiniPlayer />
       <LoginModal />
     </>
