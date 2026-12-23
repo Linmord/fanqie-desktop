@@ -4,10 +4,11 @@ import {
   DRAMA_PIP_SYNC_EVENT,
   nextPipSeq,
   parseVolumeEnvelope,
+  shouldResetInPagePipForSeries,
   type DramaPipSnapshot,
   type PipMode,
   type PipVolumeEnvelope,
-} from '@/services/dramaPipLogic';
+} from '../services/dramaPipLogic.ts';
 
 export type { DramaPipSnapshot, PipMode } from '@/services/dramaPipLogic';
 
@@ -22,16 +23,23 @@ interface DramaPipState {
   enterNative: (snap: DramaPipSnapshot) => number;
   backToMain: (snap: DramaPipSnapshot) => number;
   exitPip: () => void;
+  /** 进入某部短剧的播放页时校正浮窗归属：页内浮窗属于别的剧就就地作废（清 snapshot/savedView，seq 递增）。 */
+  reconcileInPagePipForSeries: (seriesId: string) => boolean;
   updateSnapshot: (patch: Partial<DramaPipSnapshot>) => void;
   setSavedView: (view: { portrait: boolean; fullscreen: boolean; inPageFullscreen: boolean } | null) => void;
   setSnapshot: (snap: DramaPipSnapshot) => void;
+}
+
+function dispatchMode(mode: PipMode, seq: number) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(DRAMA_PIP_MODE_EVENT, { detail: { mode, seq } }));
 }
 
 export const useDramaPip = create<DramaPipState>((set, get) => {
   const activate = (mode: PipMode, snap: DramaPipSnapshot) => {
     const seq = nextPipSeq(get().seq);
     set({ mode, snapshot: { ...snap }, seq });
-    window.dispatchEvent(new CustomEvent(DRAMA_PIP_MODE_EVENT, { detail: { mode, seq } }));
+    dispatchMode(mode, seq);
     return seq;
   };
   return {
@@ -45,7 +53,15 @@ export const useDramaPip = create<DramaPipState>((set, get) => {
     exitPip: () => {
       const seq = nextPipSeq(get().seq);
       set({ mode: 'main', snapshot: null, seq, savedView: null });
-      window.dispatchEvent(new CustomEvent(DRAMA_PIP_MODE_EVENT, { detail: { mode: 'main', seq } }));
+      dispatchMode('main', seq);
+    },
+    reconcileInPagePipForSeries: (seriesId) => {
+      const state = get();
+      if (!shouldResetInPagePipForSeries(state.mode, state.snapshot, seriesId)) return false;
+      const seq = nextPipSeq(state.seq);
+      set({ mode: 'main', snapshot: null, seq, savedView: null });
+      dispatchMode('main', seq);
+      return true;
     },
     updateSnapshot: (patch) => {
       const snap = get().snapshot;

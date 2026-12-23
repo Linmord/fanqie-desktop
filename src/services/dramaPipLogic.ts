@@ -31,6 +31,42 @@ export interface DramaPipSnapshot {
   height?: number;
 }
 
+/**
+ * 短剧页挂载时判断页内浮窗是否属于「别的剧」：是的话必须就地清理，
+ * 否则换剧后 store 里留着上一部剧的 snapshot/savedView，离开本剧时收窗逻辑失效，
+ * 之后到了非短剧页还会拿旧快照重新起播上一部剧。
+ */
+export function shouldResetInPagePipForSeries(
+  mode: PipMode,
+  snapshot: Pick<DramaPipSnapshot, 'seriesId'> | null,
+  seriesId: string,
+): boolean {
+  if (mode !== 'inpage' || !snapshot) return false;
+  const target = String(seriesId || '');
+  if (!target) return false;
+  return snapshot.seriesId !== target;
+}
+
+/**
+ * 画中画偏好监听的「读最新回调」容器：effect 只挂载一次，回调经 ref.current 取最新一份，
+ * 避免换集/换源后还调用首次渲染捕获的 onQualityChange（会带旧的 data.videoId、resolutions）。
+ */
+export interface LatestRef<T> {
+  current: T;
+}
+
+/** 把远端画质偏好交给最新的回调；回调缺失或档位不是字符串时返回 false。 */
+export function applyRemotePipQuality(
+  handlerRef: LatestRef<((quality: string) => void) | null | undefined>,
+  quality: unknown,
+): boolean {
+  if (typeof quality !== 'string') return false;
+  const handler = handlerRef.current;
+  if (!handler) return false;
+  handler(quality);
+  return true;
+}
+
 export interface DramaPipAck {
   seq: number;
   mode: PipMode;

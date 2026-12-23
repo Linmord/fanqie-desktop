@@ -651,11 +651,11 @@ export default function DramaInPagePip() {
   );
 }
 
-// 浮窗样式：内嵌在应用根部，z-index 高于正文与侧栏；窄宽时自动缩小留白给切集条。
+// 浮窗样式：内嵌在应用根部，z-index 高于普通页面内容/侧栏，但低于 antd 弹层（Modal 1000 / message 1010），避免盖住登录弹窗和全局提示。
 export const DRAMA_INPAGE_PIP_CSS = `
 .drama-inpage-pip {
   position: fixed;
-  z-index: 1200;
+  z-index: 990;
   overflow: hidden;
   border-radius: 12px;
   background: #000;

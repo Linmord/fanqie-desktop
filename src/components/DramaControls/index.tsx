@@ -33,7 +33,7 @@ import {
 } from '@/services/playbackPrefs';
 import { dramaPlaybackFormatLabel, pickDramaPlaybackQuality } from '@/services/dramaQuality';
 import { nativeHevcPlaybackSupported, type DramaMediaElement } from '@/services/dramaMedia';
-import { clampPipRate, defaultPipSize, resizePipFromCorner, type PipCornerRect } from '@/services/dramaPipLogic';
+import { applyRemotePipQuality, clampPipRate, defaultPipSize, resizePipFromCorner, type PipCornerRect } from '@/services/dramaPipLogic';
 import { broadcastPipPrefs, onPipSyncFromOtherWindow, useDramaPip } from '@/stores/dramaPip';
 import { useAccount } from '@/stores/account';
 import { usePlayerVolume } from '@/stores/playerVolume';
@@ -679,6 +679,9 @@ export default function DramaControls({
   const [pipRateOpen, setPipRateOpen] = useState(false);
   const pipSessionRef = useRef<PipSession | null>(null);
   const pipOpeningRef = useRef(false);
+  // 偏好同步监听只挂一次：经 ref 取最新的 onQualityChange，避免换集后仍用首次渲染的回调/旧剧集信息。
+  const onQualityChangeRef = useRef(onQualityChange);
+  onQualityChangeRef.current = onQualityChange;
   const teardownPip = useCallback((session: PipSession) => {
     if (pipSessionRef.current !== session) return;
     pipSessionRef.current = null;
@@ -902,7 +905,7 @@ export default function DramaControls({
         patchDramaPlayerPrefs({ danmakuOn: p.danmakuOn });
       }
       if (typeof p.quality === 'string') {
-        onQualityChange(p.quality);
+        applyRemotePipQuality(onQualityChangeRef, p.quality);
       }
     },
   ), [videoRef]);
@@ -1817,6 +1820,9 @@ export function DramaPipOverlay({
   const hideTimer = useRef(0);
   const rateOpenRef = useRef(false);
   rateOpenRef.current = rateOpen;
+  // 同主播放器：偏好同步 effect 不重建，画质回调经 ref 取最新一份。
+  const onQualityChangeRef = useRef(onQualityChange);
+  onQualityChangeRef.current = onQualityChange;
   const episodeDuration = Math.max(
     0,
     Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
@@ -1853,7 +1859,7 @@ export function DramaPipOverlay({
     (p) => {
       if (typeof p.rate === 'number') setRate(clampPipRate(p.rate));
       if (typeof p.danmakuOn === 'boolean') setDanmakuOn(p.danmakuOn);
-      if (typeof p.quality === 'string' && onQualityChange) onQualityChange(p.quality);
+      if (typeof p.quality === 'string') applyRemotePipQuality(onQualityChangeRef, p.quality);
     },
   ), []);
 
