@@ -1095,8 +1095,9 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   position: fixed;
   inset: 0;
   z-index: 940;
-  background: rgba(4, 5, 8, 0.56);
-  backdrop-filter: blur(6px);
+  background: rgba(4, 5, 8, 0.3);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
 }
 
 .drama-page .drama-fs-drawer {
@@ -1149,7 +1150,9 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-bottom: 0;
   border-radius: 22px 22px 0 0;
-  background: linear-gradient(180deg, #1d1e27 0%, #121319 100%);
+  background: linear-gradient(180deg, rgba(29, 30, 39, 0.72) 0%, rgba(18, 19, 25, 0.8) 100%);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
   box-shadow: 0 -22px 60px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   color: #fff;
   animation: drama-sheet-up 0.28s cubic-bezier(0.22, 0.61, 0.36, 1) both;
@@ -1451,6 +1454,14 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
 
 .drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.downloaded {
   border-color: color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.12));
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.ep-failed {
+  border-color: color-mix(in srgb, var(--danger) 55%, rgba(255, 255, 255, 0.12));
+}
+
+.drama-page .drama-fs-drawer.theater-sheet .drama-fs-ep.ep-downloading {
+  border-color: color-mix(in srgb, var(--accent) 40%, rgba(255, 255, 255, 0.12));
 }
 
 .drama-fs-ep-cache {
@@ -4547,8 +4558,8 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
     padding: 16px 16px 10px;
     border-radius: 20px;
     background:
-      radial-gradient(120% 160% at 10% -20%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 55%),
-      linear-gradient(180deg, #1e202a 0%, #12131a 100%);
+      radial-gradient(120% 160% at 10% -20%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 55%),
+      linear-gradient(180deg, rgba(30, 32, 42, 0.72) 0%, rgba(18, 19, 26, 0.8) 100%);
     box-shadow:
       0 18px 44px -20px rgba(0, 0, 0, 0.62),
       inset 0 1px 0 rgba(255, 255, 255, 0.08);

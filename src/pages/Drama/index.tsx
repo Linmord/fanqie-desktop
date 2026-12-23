@@ -40,7 +40,7 @@ import ProgressBar from '@/components/ProgressBar';
 import InlineLoading from '@/components/InlineLoading';
 import NarrationPanel from '@/components/NarrationPanel';
 import { useBookshelf } from '@/stores/bookshelf';
-import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
+import { isDramaJobActive, useDramaDownloads, type DramaDownloadJob } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
 import { useAudio } from '@/stores/audio';
@@ -86,6 +86,18 @@ import {
   splitDramaAdaptationLayout,
   type DramaAdaptationKind,
 } from '@/services/dramaAdaptationGroups';
+import {
+  clearSelectionForSeason,
+  currentSeasonIndex as episodeCurrentSeasonIndex,
+  downloadableSelectedEpisodes,
+  downloadEpisodeState,
+  downloadSelectionKey,
+  episodePanelSeasons,
+  seasonLabelFor,
+  selectAllForSeason,
+  toggleDownloadSelection,
+  type EpisodeSeason,
+} from '@/services/episodeSeasons';
 import type {
   Book,
   Chapter,
@@ -344,7 +356,13 @@ export default function Drama() {
   const likeVideoRef = useRef('');
   const [likeOverrides, setLikeOverrides] = useState<Record<string, { liked: boolean; count: number }>>({});
   const [downloadMode, setDownloadMode] = useState(false);
+  // 勾选按「剧 id + 集 id」记（见 services/episodeSeasons），切季不串、切回恢复
   const [downloadSelected, setDownloadSelected] = useState<Set<string>>(() => new Set());
+  // 选集面板浏览季：仅面板内切换，不切播放；面板关闭重开回到当前播放季
+  const [episodePanelSeasonId, setEpisodePanelSeasonId] = useState('');
+  const [episodePanelSeasonsData, setEpisodePanelSeasonsData] = useState<Record<string, EpisodeSeason>>({});
+  const [episodePanelSeasonLoadingId, setEpisodePanelSeasonLoadingId] = useState('');
+  const [episodePanelSeasonError, setEpisodePanelSeasonError] = useState('');
   const [downloaded, setDownloaded] = useState<Set<string>>(() => new Set());
   const [cachedQualities, setCachedQualities] = useState<Set<string>>(() => new Set());
   const [cachedAny, setCachedAny] = useState(false);
@@ -485,6 +503,29 @@ export default function Drama() {
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
   const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
   const nextSeason = nextDramaSeason(seriesLayout, currentSeriesId);
+  // 选集面板季条：只认当前剧所属系列分组（≥2 季才显示），单季/独立改编不占位
+  const episodePanelSeasonList = useMemo(() => {
+    const group = seriesLayout.series.find((g) => g.items.some((it) => it.seriesId === currentSeriesId));
+    if (!group) return [];
+    return episodePanelSeasons(group.items.map((it) => ({
+      seriesId: it.seriesId,
+      label: dramaSeasonLabel(it.title),
+      title: it.title,
+    })));
+  }, [seriesLayout, currentSeriesId]);
+  const episodePanelSeasonIndex = episodeCurrentSeasonIndex(episodePanelSeasonList, currentSeriesId);
+  const browsingSeasonId = episodesOpen && episodePanelSeasonId
+    && episodePanelSeasonList.some((s) => s.seriesId === episodePanelSeasonId)
+    ? episodePanelSeasonId
+    : (episodePanelSeasonList[Math.max(0, episodePanelSeasonIndex)]?.seriesId || currentSeriesId);
+  const browsingSeasonIdRef = useRef('');
+  browsingSeasonIdRef.current = browsingSeasonId;
+  const browsingSeason = episodePanelSeasonList.find((s) => s.seriesId === browsingSeasonId);
+  const browsingSeasonIndex = Math.max(0, episodePanelSeasonList.findIndex((s) => s.seriesId === browsingSeasonId));
+  const browsingSeasonData: EpisodeSeason | undefined = browsingSeasonId === currentSeriesId && data
+    ? { seriesId: currentSeriesId, label: browsingSeason?.label || '', title: data.title, cover: data.cover, episodes: data.episodes, episodeCount: data.episodeCount || data.episodes.length }
+    : episodePanelSeasonsData[browsingSeasonId];
+  const browsingEpisodes = browsingSeasonData?.episodes || [];
   const otherCounts: Record<DramaAdaptationKind, number> = { comic: 0, live: 0, ai: 0, audio: 0 };
   for (const item of switchLayout.other) {
     const kind = dramaAdaptationCategory(item);
@@ -534,6 +575,8 @@ export default function Drama() {
   const prewarmKeyRef = useRef('');
   // 从上一季最后一集自动续播下一季时，强制下一季从第一集开始，不读取它上次的进度
   const autoFirstSeriesRef = useRef('');
+  // 选集面板点别季某一集时记下目标 videoId，切季回来直接播那一集
+  const pendingNavEpisodeRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
   const user = useAccount((s) => s.user);
   const currentAccountId = useAccount((s) => s.currentAccountId);
@@ -545,24 +588,34 @@ export default function Drama() {
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
   const openSidebarTab = useSidebarTabs((s) => s.openTab);
   const downloadJob = useDramaDownloads((s) => s.jobs[seriesKey]);
+  const panelDownloadJobBySeason = useDramaDownloads((s) => s.jobs[browsingSeasonId || seriesKey]) as DramaDownloadJob | undefined;
   const startDownloadTask = useDramaDownloads((s) => s.start);
   const stopDownloadTask = useDramaDownloads((s) => s.stop);
   const resumeDownloadTask = useDramaDownloads((s) => s.resume);
   const removeDownloadTask = useDramaDownloads((s) => s.remove);
   const downloading = isDramaJobActive(downloadJob);
-  const downloadProgress = downloadJob
+  // 面板内的已下载/下载中状态都按当前浏览季计算，已下载集合跨季合并保留
+  const panelJobActive = isDramaJobActive(panelDownloadJobBySeason);
+  const panelCachedIds = new Set(downloaded);
+  panelDownloadJobBySeason?.downloadedIds?.forEach((id) => panelCachedIds.add(id));
+  const panelDownloadingIds = panelJobActive && panelDownloadJobBySeason
+    ? panelDownloadJobBySeason.episodes
+      .map((episode) => episode.videoId)
+      .filter((id) => !panelCachedIds.has(id) && !panelDownloadJobBySeason.failedIds.includes(id))
+    : [];
+  const downloadProgress = panelDownloadJobBySeason
     ? {
-      done: downloadJob.done,
-      failed: downloadJob.failed,
-      skipped: downloadJob.skipped,
-      total: downloadJob.total,
-      index: downloadJob.index,
-      percent: downloadJob.percent,
-      overall: downloadJob.overall,
-      stage: downloadJob.stage,
-      speedBps: downloadJob.speedBps,
-      etaSec: downloadJob.etaSec,
-      quality: downloadJob.quality,
+      done: panelDownloadJobBySeason.done,
+      failed: panelDownloadJobBySeason.failed,
+      skipped: panelDownloadJobBySeason.skipped,
+      total: panelDownloadJobBySeason.total,
+      index: panelDownloadJobBySeason.index,
+      percent: panelDownloadJobBySeason.percent,
+      overall: panelDownloadJobBySeason.overall,
+      stage: panelDownloadJobBySeason.stage,
+      speedBps: panelDownloadJobBySeason.speedBps,
+      etaSec: panelDownloadJobBySeason.etaSec,
+      quality: panelDownloadJobBySeason.quality,
     }
     : null;
   const downloadError = downloadJob?.state === 'error' ? downloadJob.error : '';
@@ -644,7 +697,13 @@ export default function Drama() {
     }
     const result = await api.dramaCached(videoIds, qualityOverride ?? downloadQualityRef.current);
     const next = new Set(result.items.filter((item) => item.cached).map((item) => item.videoId));
-    setDownloaded(next);
+    // 只更新这批集的状态，保留其它季的已下载标记，避免切季把别的季清空
+    setDownloaded((current) => {
+      const merged = new Set(current);
+      videoIds.forEach((id) => merged.delete(id));
+      next.forEach((id) => merged.add(id));
+      return merged;
+    });
     return next;
   }, []);
 
@@ -795,6 +854,7 @@ export default function Drama() {
       if (episodesOpen) {
         setEpisodesOpen(false);
         setShortcutTipsOpen(false);
+        setEpisodePanelSeasonId('');
         return;
       }
       exitCurrentFullscreen();
@@ -847,11 +907,13 @@ export default function Drama() {
     if (episodesOpen) setRightCardOpen(false);
   }, [episodesOpen]);
 
-  // 选集面板关闭时退出下载选择；下载任务本身仍在后台继续
+  // 选集面板关闭时退出下载选择；下载任务本身仍在后台继续。浏览季回到当前播放季。
   useEffect(() => {
     if (episodesOpen) return;
     setDownloadMode(false);
     setDownloadSelected(new Set());
+    setEpisodePanelSeasonId('');
+    setEpisodePanelSeasonError('');
   }, [episodesOpen]);
 
   // 探索卡：页面够宽收成右缘竖签；不够宽时保持半隐、点击才弹出
@@ -1089,6 +1151,9 @@ export default function Drama() {
     prewarmKeyRef.current = '';
     const forceFirst = autoFirstSeriesRef.current === seriesId;
     autoFirstSeriesRef.current = '';
+    // 选集面板点别季集：用它指定的那一集，不要回落到本季上次进度
+    const navEpisode = pendingNavEpisodeRef.current;
+    pendingNavEpisodeRef.current = '';
     const pipNav = pipMode ? pipNavTargetRef.current : null;
     const matchedNav = pipNav && pipNav.seriesId === seriesId ? pipNav : null;
     if (matchedNav) pipNavTargetRef.current = null;
@@ -1105,7 +1170,9 @@ export default function Drama() {
       ? (pipTarget?.videoId
         ? { videoId: pipTarget.videoId, index: 1, time: pipTarget.time }
         : null)
-      : (forceFirst ? null : readProgress(seriesId));
+      : navEpisode
+        ? { videoId: navEpisode, index: 1, time: 0 }
+        : (forceFirst ? null : readProgress(seriesId));
     const bootQuality = pipMode ? (pipTarget?.quality || readQuality()) : readQuality();
     savedRef.current = saved;
     if (pipMode && pipTarget) {
@@ -1119,6 +1186,10 @@ export default function Drama() {
     setPortrait(readPortrait(seriesId) === true);
     setDownloadMode(false);
     setDownloadSelected(new Set());
+    setEpisodePanelSeasonId('');
+    setEpisodePanelSeasonsData({});
+    setEpisodePanelSeasonLoadingId('');
+    setEpisodePanelSeasonError('');
     setDownloaded(new Set());
     setCommentOpen(false);
     setEpisodesOpen(false);
@@ -1128,7 +1199,7 @@ export default function Drama() {
     setNovelMap(null);
     setNovelChapters([]);
     api
-      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || '') : saved?.videoId, bootQuality)
+      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || navEpisode || '') : (navEpisode || saved?.videoId || ''), bootQuality)
       .catch((err: Error) => {
         // 断网启动时上次进度可能停在没下载的集上；退回让后端从已缓存的第一集打开。
         if (!saved?.videoId || !/离线缓存/.test(String(err?.message || ''))) throw err;
@@ -1201,9 +1272,9 @@ export default function Drama() {
     };
   }, [seriesKey]);
 
-  // 打开选集面板时把当前集滚到列表中间
+  // 打开选集面板/切回正在播放的那一季时，把当前集滚到列表中间
   useEffect(() => {
-    if (!episodesOpen) return;
+    if (!episodesOpen || browsingSeasonId !== currentSeriesId) return;
     const timer = window.setTimeout(() => {
       const active = fsActiveEpRef.current;
       const scroller = active?.closest('.drama-fs-grid') as HTMLElement | null;
@@ -1214,7 +1285,7 @@ export default function Drama() {
       scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [episodesOpen, data?.index, data?.videoId]);
+  }, [episodesOpen, data?.index, data?.videoId, browsingSeasonId, currentSeriesId]);
 
   // 已缓存/旧缓存可能只有本地成品没有清晰度侧车；联网时按需补一次可选档位，
   // 拉到后直接合并到当前播放数据，用户不用退回设置页才能换画质。
@@ -1270,10 +1341,13 @@ export default function Drama() {
     });
   }, [data?.seriesId, data?.title, data?.cover, seriesKey, openSidebarTab]);
 
-  const downloadedIdsKey = downloadJob?.downloadedIds.join(',') || '';
+  const downloadedIdsKey = [
+    downloadJob?.downloadedIds.join(',') || '',
+    panelDownloadJobBySeason?.downloadedIds.join(',') || '',
+  ].filter(Boolean).join('|');
   useEffect(() => {
     if (!downloadedIdsKey) return;
-    const ids = downloadedIdsKey.split(',');
+    const ids = downloadedIdsKey.split(/[|,]/).filter(Boolean);
     setDownloaded((current) => {
       const next = new Set(current);
       ids.forEach((id) => next.add(id));
@@ -1310,17 +1384,22 @@ export default function Drama() {
     return () => {
       alive = false;
     };
-  }, [data?.videoId, downloadJob?.state, downloadedIdsKey, preparing, resolutionKey]);
+  }, [data?.videoId, downloadJob?.state, panelDownloadJobBySeason?.state, downloadedIdsKey, preparing, resolutionKey]);
 
   useEffect(() => {
-    if (!data || !downloadJob) return;
-    if (downloadJob.state === 'done' || downloadJob.state === 'error' || downloadJob.state === 'canceled') {
+    if (!data || !panelDownloadJobBySeason) return;
+    if (panelDownloadJobBySeason.state === 'done' || panelDownloadJobBySeason.state === 'error' || panelDownloadJobBySeason.state === 'canceled') {
+      const ids = browsingEpisodes.length
+        ? browsingEpisodes.map((episode) => episode.videoId)
+        : (browsingSeasonId === currentSeriesId ? data.episodes.map((episode) => episode.videoId) : []);
+      if (!ids.length) return;
       void refreshDownloaded(
-        data.episodes.map((episode) => episode.videoId),
-        downloadJob.quality || chosenDownloadQuality,
+        ids,
+        panelDownloadJobBySeason.quality || chosenDownloadQuality,
       ).catch(() => undefined);
     }
-  }, [preferredDownloadQuality, data?.seriesId, downloadJob?.quality, downloadJob?.state, refreshDownloaded]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferredDownloadQuality, data?.seriesId, panelDownloadJobBySeason?.quality, panelDownloadJobBySeason?.state, refreshDownloaded, browsingSeasonData?.episodes, browsingSeasonId, currentSeriesId]);
 
   // 选集面板自己滚，切集后把当前集滚回可见区域
   useEffect(() => {
@@ -2190,11 +2269,9 @@ export default function Drama() {
     }
   };
 
-  const selectedDownloadEpisodes = data
-    ? data.episodes
-      .filter((episode) => !episode.needUnlock && downloadSelected.has(episode.videoId))
-      .sort((a, b) => a.index - b.index)
-    : [];
+  // 只含当前浏览季的勾选集；切季后批量下载只带当前季（切季本身不切播放）
+  const selectedDownloadEpisodes = [...downloadableSelectedEpisodes(browsingEpisodes, downloadSelected, browsingSeasonId)]
+    .sort((a, b) => a.index - b.index);
 
   const enterDownloadMode = () => {
     if (!data) return;
@@ -2203,16 +2280,22 @@ export default function Drama() {
     setEpisodesOpen(true);
     setRightCardOpen(false);
     setShortcutTipsOpen(false);
-    if (!downloading && !alreadyOpen) {
-      setDownloadSelected(new Set(
-        data.episodes
-          .filter((episode) => (
-            episode.index >= data.index
-            && !episode.needUnlock
-            && !downloaded.has(episode.videoId)
-          ))
-          .map((episode) => episode.videoId),
-      ));
+    if (!panelJobActive && !alreadyOpen) {
+      const seasonId = browsingSeasonId || seriesKey;
+      const sourceEpisodes = browsingEpisodes.length
+        ? browsingEpisodes
+        : (seasonId === currentSeriesId ? data.episodes : []);
+      const fromIndex = seasonId === currentSeriesId ? data.index : 1;
+      const picked = selectAllForSeason(
+        sourceEpisodes.filter((episode) => episode.index >= fromIndex),
+        seasonId,
+        panelCachedIds,
+      );
+      setDownloadSelected((current) => {
+        const next = clearSelectionForSeason(current, seasonId);
+        picked.forEach((key) => next.add(key));
+        return next;
+      });
     }
   };
 
@@ -2222,17 +2305,58 @@ export default function Drama() {
   };
 
   const toggleDownloadEpisode = (videoId: string) => {
-    if (downloading || downloaded.has(videoId)) return;
-    setDownloadSelected((current) => {
-      const next = new Set(current);
-      if (next.has(videoId)) next.delete(videoId);
-      else next.add(videoId);
-      return next;
-    });
+    if (panelJobActive || panelCachedIds.has(videoId)) return;
+    setDownloadSelected((current) => toggleDownloadSelection(current, browsingSeasonId, videoId));
+  };
+
+  // 切浏览季：只拉该季分集列表，不切播放；点具体集才切季（见面板 onClick）
+  const browseEpisodeSeason = (targetSeriesId: string) => {
+    const id = String(targetSeriesId || '').trim();
+    if (!id || id === browsingSeasonId) return;
+    setEpisodePanelSeasonId(id);
+    setEpisodePanelSeasonError('');
+    if (id === currentSeriesId) {
+      if (data?.episodes?.length) {
+        void refreshDownloaded(data.episodes.map((e) => e.videoId)).catch(() => undefined);
+      }
+      return;
+    }
+    const cached = episodePanelSeasonsData[id];
+    if (cached) {
+      if (cached.episodes.length) {
+        const jobQuality = useDramaDownloads.getState().jobs[id]?.quality;
+        void refreshDownloaded(cached.episodes.map((e) => e.videoId), jobQuality).catch(() => undefined);
+      }
+      return;
+    }
+    setEpisodePanelSeasonLoadingId(id);
+    api
+      .dramaPlay(id, '', readQuality())
+      .then((res) => {
+        const season: EpisodeSeason = {
+          seriesId: res.seriesId || id,
+          label: dramaSeasonLabel(res.title || ''),
+          title: res.title || id,
+          cover: res.cover || '',
+          episodes: res.episodes || [],
+          episodeCount: res.episodeCount || res.episodes?.length || 0,
+        };
+        setEpisodePanelSeasonsData((prev) => (prev[id] ? prev : { ...prev, [id]: season }));
+        const jobQuality = useDramaDownloads.getState().jobs[id]?.quality;
+        void refreshDownloaded(season.episodes.map((e) => e.videoId), jobQuality).catch(() => undefined);
+      })
+      .catch(() => {
+        if (browsingSeasonIdRef.current === id) {
+          setEpisodePanelSeasonError('这一季的分集暂时拉不出来，换回当前季或稍后再试');
+        }
+      })
+      .finally(() => {
+        setEpisodePanelSeasonLoadingId((prev) => (prev === id ? '' : prev));
+      });
   };
 
   const stopDownloads = () => {
-    if (seriesKey) stopDownloadTask(seriesKey);
+    if (browsingSeasonId) stopDownloadTask(browsingSeasonId);
   };
 
   const changeDownloadQuality = (next: string) => {
@@ -2242,19 +2366,26 @@ export default function Drama() {
       || next
       || data.defaultResolution
       || '';
-    void refreshDownloaded(data.episodes.map((episode) => episode.videoId), qualityNext)
+    const ids = browsingEpisodes.map((episode) => episode.videoId);
+    if (!ids.length) return;
+    void refreshDownloaded(ids, qualityNext)
       .catch(() => undefined);
   };
 
   const startDownloads = async () => {
-    if (!data || downloading || selectedDownloadEpisodes.length === 0) return;
+    if (!data || panelJobActive || selectedDownloadEpisodes.length === 0) return;
     const episodes = selectedDownloadEpisodes;
+    // 任务绑浏览季的剧 id：下载页点开回到那一季，而不是当前播放季
+    const targetSeriesId = browsingSeasonId || seriesKey;
+    const targetTitle = browsingSeasonData?.title || data.title;
+    const targetCover = browsingSeasonId === currentSeriesId ? data.cover : (browsingSeasonData?.cover || '');
+    const targetEpisodeCount = browsingSeasonData?.episodeCount || episodes.length;
     const qualityForDownload = preferredDownloadQuality;
     await startDownloadTask({
-      seriesId: seriesKey,
-      title: data.title,
-      cover: data.cover,
-      episodeCount: data.episodeCount || data.episodes.length,
+      seriesId: targetSeriesId,
+      title: targetTitle,
+      cover: targetCover,
+      episodeCount: targetEpisodeCount,
       quality: qualityForDownload,
       episodes: episodes.map((episode) => ({
         videoId: episode.videoId,
@@ -2263,9 +2394,22 @@ export default function Drama() {
       })),
     });
     await refreshDownloaded(
-      data.episodes.map((episode) => episode.videoId),
+      episodes.map((episode) => episode.videoId),
       qualityForDownload,
     ).catch(() => undefined);
+  };
+
+  const playBrowsedEpisode = (episodeVideoId: string) => {
+    setEpisodesOpen(false);
+    setShortcutTipsOpen(false);
+    if (!episodeVideoId) return;
+    if (browsingSeasonId === currentSeriesId) {
+      if (episodeVideoId !== data?.videoId) playEpisode(episodeVideoId);
+      return;
+    }
+    // 别季一集：切到该季后按所点 videoId 起播
+    pendingNavEpisodeRef.current = episodeVideoId;
+    nav(`/drama/${encodeURIComponent(browsingSeasonId)}`);
   };
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
@@ -2684,23 +2828,23 @@ export default function Drama() {
     ? (novelChapterNo > 0 ? `本集原著 · 第 ${novelChapterNo} 章` : '本集原著')
     : '查看原著';
 
-  const downloadOverall = downloadJob
-    ? Math.min(100, Math.round(downloadJob.overall || (
-      ((downloadJob.done + downloadJob.failed + downloadJob.skipped)
-        + (downloading && downloadJob.percent > 0 && downloadJob.percent < 100
-          ? downloadJob.percent / 100
+  const downloadOverall = panelDownloadJobBySeason
+    ? Math.min(100, Math.round(panelDownloadJobBySeason.overall || (
+      ((panelDownloadJobBySeason.done + panelDownloadJobBySeason.failed + panelDownloadJobBySeason.skipped)
+        + (isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason.percent > 0 && panelDownloadJobBySeason.percent < 100
+          ? panelDownloadJobBySeason.percent / 100
           : 0))
-      / Math.max(1, downloadJob.total) * 100
+      / Math.max(1, panelDownloadJobBySeason.total) * 100
     )))
     : 0;
   const downloadStageText = (() => {
-    if (!downloadJob) return '';
-    if (downloadJob.state === 'queued') return '排队中';
-    if (downloadJob.state === 'paused') return '已暂停';
-    if (downloadJob.state === 'canceled') return '已停止';
-    if (downloadJob.state === 'error') return '下载失败';
-    if (downloadJob.state === 'done') return downloadJob.failed > 0 ? '部分完成' : '已完成';
-    switch (downloadJob.stage) {
+    if (!panelDownloadJobBySeason) return '';
+    if (panelDownloadJobBySeason.state === 'queued') return '排队中';
+    if (panelDownloadJobBySeason.state === 'paused') return '已暂停';
+    if (panelDownloadJobBySeason.state === 'canceled') return '已停止';
+    if (panelDownloadJobBySeason.state === 'error') return '下载失败';
+    if (panelDownloadJobBySeason.state === 'done') return panelDownloadJobBySeason.failed > 0 ? '部分完成' : '已完成';
+    switch (panelDownloadJobBySeason.stage) {
       case 'h264': return '转码 H.264';
       case 'checking': return '检查缓存';
       case 'waiting_transcode': return '等待准备';
@@ -2709,9 +2853,10 @@ export default function Drama() {
       default: return '下载中';
     }
   })();
-  const downloadRateText = downloading && downloadJob
-    ? taskSpeedText(downloadJob.speedBps, downloadJob.etaSec)
+  const downloadRateText = isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason
+    ? taskSpeedText(panelDownloadJobBySeason.speedBps, panelDownloadJobBySeason.etaSec)
     : '';
+  const panelQualityJob = panelDownloadJobBySeason ?? downloadJob;
   const downloadQualityOptions = (() => {
     const options: { value: string; label: string }[] = [];
     const seen = new Set<string>();
@@ -2725,7 +2870,7 @@ export default function Drama() {
       add(item.label, item.label);
     });
     DRAMA_QUALITY_OPTIONS.forEach((item) => add(item.value, item.label));
-    if (downloadJob?.quality) add(downloadJob.quality, downloadJob.quality);
+    if (panelQualityJob?.quality) add(panelQualityJob.quality, panelQualityJob.quality);
     return options;
   })();
   const prepPercent = wasmProgress != null
@@ -2823,25 +2968,50 @@ export default function Drama() {
         <span>
           {downloadMode
             ? `已选 ${selectedDownloadEpisodes.length} 集`
-            : `看到 ${drama.index} / ${totalEpisodes}`}
+            : browsingSeasonId === currentSeriesId
+              ? `看到 ${drama.index} / ${totalEpisodes}`
+              : `第 ${seasonLabelFor(browsingSeason || { label: '' }, browsingSeasonIndex)} · 共 ${browsingSeasonData?.episodeCount || browsingEpisodes.length} 集`}
         </span>
       </div>
+      {episodePanelSeasonList.length >= 2 && (
+        <div className="drama-fs-season-bar" role="tablist" aria-label="选择季">
+          {episodePanelSeasonList.map((season, seasonIndex) => {
+            const isBrowsing = season.seriesId === browsingSeasonId;
+            const isPlaying = season.seriesId === currentSeriesId;
+            const label = seasonLabelFor(season, seasonIndex);
+            return (
+              <button
+                key={season.seriesId}
+                type="button"
+                role="tab"
+                aria-selected={isBrowsing}
+                className={`drama-fs-season-chip${isBrowsing ? ' active' : ''}${isPlaying ? ' is-playing' : ''}`}
+                title={`${season.title}${isPlaying ? '（正在播放）' : ''}`}
+                onClick={() => browseEpisodeSeason(season.seriesId)}
+              >
+                {label}
+                {isPlaying && <span className="drama-fs-season-dot" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {downloadMode && (
         <div className="drama-download-tools drama-sheet-download-tools">
           <div className="drama-download-status">
-            {downloadJob ? (
+            {panelDownloadJobBySeason ? (
               <span>
                 {downloadStageText}
                 {' · '}
-                <b>{downloadJob.done + downloadJob.skipped}/{downloadJob.total}</b> 集
-                {downloadJob.skipped ? ` · 跳过 ${downloadJob.skipped}` : ''}
+                <b>{panelDownloadJobBySeason.done + panelDownloadJobBySeason.skipped}/{panelDownloadJobBySeason.total}</b> 集
+                {panelDownloadJobBySeason.skipped ? ` · 跳过 ${panelDownloadJobBySeason.skipped}` : ''}
               </span>
             ) : (
               <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
             )}
             {downloadProgress && (
               <span>
-                {downloadJob?.failed ? `失败 ${downloadJob.failed} 集` : `${downloadOverall}%`}
+                {panelDownloadJobBySeason?.failed ? `失败 ${panelDownloadJobBySeason.failed} 集` : `${downloadOverall}%`}
               </span>
             )}
           </div>
@@ -2853,62 +3023,63 @@ export default function Drama() {
           {downloadRateText && (
             <div className="drama-download-rate">
               {downloadRateText}
-              {downloadJob?.quality ? ` · ${downloadJob.quality}` : ''}
+              {panelDownloadJobBySeason?.quality ? ` · ${panelDownloadJobBySeason.quality}` : ''}
             </div>
           )}
-          {downloadJob && !downloading && downloadJob.state !== 'done' && downloadJob.message && (
-            <div className="drama-download-note">{downloadJob.message}</div>
+          {panelDownloadJobBySeason && !isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason.state !== 'done' && panelDownloadJobBySeason.message && (
+            <div className="drama-download-note">{panelDownloadJobBySeason.message}</div>
           )}
           <div className="drama-download-actions">
-            {downloading ? (
+            {isDramaJobActive(panelDownloadJobBySeason) ? (
               <>
                 <button type="button" className="danger" onClick={stopDownloads}>停止后续</button>
                 <button type="button" onClick={() => nav('/downloads')}>下载页</button>
               </>
             ) : (
               <>
-                {downloadJob && (downloadJob.state !== 'done' || downloadJob.failed > 0 || downloadJob.failedIds.length > 0) && (
+                {panelDownloadJobBySeason && (panelDownloadJobBySeason.state !== 'done' || panelDownloadJobBySeason.failed > 0 || panelDownloadJobBySeason.failedIds.length > 0) && (
                   <button
                     type="button"
                     className="primary"
-                    onClick={() => resumeDownloadTask(seriesKey)}
+                    onClick={() => resumeDownloadTask(browsingSeasonId)}
                   >
-                    {downloadJob.failed > 0 || downloadJob.failedIds.length > 0
+                    {panelDownloadJobBySeason.failed > 0 || panelDownloadJobBySeason.failedIds.length > 0
                       ? '重试失败'
-                      : downloadJob.state === 'paused'
+                      : panelDownloadJobBySeason.state === 'paused'
                         ? '继续下载'
                         : '恢复下载'}
                   </button>
                 )}
-                {downloadJob && (
+                {panelDownloadJobBySeason && (
                   <button type="button" onClick={() => nav('/downloads')}>下载页</button>
                 )}
-                {downloadJob && (
-                  <button type="button" onClick={() => removeDownloadTask(seriesKey)}>移除任务</button>
+                {panelDownloadJobBySeason && (
+                  <button type="button" onClick={() => removeDownloadTask(browsingSeasonId)}>移除任务</button>
                 )}
                 <button
                   type="button"
-                  onClick={() => setDownloadSelected(new Set(
-                    drama.episodes
-                      .filter((episode) => !episode.needUnlock && !downloaded.has(episode.videoId))
-                      .map((episode) => episode.videoId),
-                  ))}
+                  onClick={() => setDownloadSelected((current) => {
+                    const picked = selectAllForSeason(browsingEpisodes, browsingSeasonId, panelCachedIds);
+                    const next = clearSelectionForSeason(current, browsingSeasonId);
+                    picked.forEach((key) => next.add(key));
+                    return next;
+                  })}
                 >
                   全选
                 </button>
-                <button type="button" onClick={() => setDownloadSelected(new Set())}>清空</button>
+                <button type="button" onClick={() => setDownloadSelected((current) => clearSelectionForSeason(current, browsingSeasonId))}>清空</button>
                 <button
                   type="button"
                   className="primary"
                   disabled={selectedDownloadEpisodes.length === 0}
                   onClick={() => void startDownloads()}
                 >
-                  {downloadJob ? '下载所选' : '开始下载'}
+                  {panelDownloadJobBySeason ? '下载所选' : '开始下载'}
                 </button>
               </>
             )}
           </div>
-          {!downloading && (
+          {!isDramaJobActive(panelDownloadJobBySeason) && (
             <label className="drama-download-quality" title="离线保存所选清晰度的原始片源，不重新转码">
               <span>下载清晰度</span>
               <select
@@ -2925,53 +3096,71 @@ export default function Drama() {
         </div>
       )}
       <div className="drama-fs-grid" aria-label={downloadMode ? '选择要下载的剧集' : '剧集列表'}>
-        {drama.episodes.map((ep) => {
-          const selected = downloadMode && downloadSelected.has(ep.videoId);
-          const cached = downloaded.has(ep.videoId);
+        {episodePanelSeasonLoadingId === browsingSeasonId && browsingSeasonId !== currentSeriesId ? (
+          <div className="drama-fs-grid-note" role="status">正在拉这一季的分集…</div>
+        ) : browsingEpisodes.length ? browsingEpisodes.map((ep) => {
+          const isPlayingEp = browsingSeasonId === currentSeriesId && ep.videoId === drama.videoId;
+          const epState = downloadEpisodeState(ep.videoId, {
+            cached: panelCachedIds,
+            failedIds: panelDownloadJobBySeason?.failedIds,
+            downloadingIds: panelDownloadingIds,
+          });
+          const selected = downloadMode && downloadSelected.has(downloadSelectionKey(browsingSeasonId, ep.videoId));
+          const cached = epState === 'cached';
           return (
             <button
-              key={ep.videoId}
-              ref={ep.index === drama.index ? fsActiveEpRef : undefined}
+              key={`${browsingSeasonId}:${ep.videoId}`}
+              ref={isPlayingEp ? fsActiveEpRef : undefined}
               type="button"
               className={
                 'drama-fs-ep'
-                + (ep.index === drama.index ? ' active' : '')
-                + (ep.index < drama.index ? ' watched' : '')
+                + (isPlayingEp ? ' active' : '')
+                + (!isPlayingEp && browsingSeasonId === currentSeriesId && ep.index < drama.index ? ' watched' : '')
                 + (ep.needUnlock ? ' locked' : '')
                 + (selected ? ' selected' : '')
                 + (cached ? ' downloaded' : '')
+                + (epState === 'failed' ? ' ep-failed' : '')
+                + (epState === 'downloading' ? ' ep-downloading' : '')
               }
               disabled={ep.needUnlock}
               title={
                 ep.needUnlock
                   ? '这一集要解锁才能看'
-                  : downloadMode
-                    ? (cached ? '已下载到应用数据目录' : selected ? '取消选择这一集' : '选择这一集下载')
-                    : cached
-                      ? '已下载到应用数据目录'
-                      : `第 ${ep.index} 集`
+                  : cached
+                    ? '已下载到应用数据目录'
+                    : epState === 'failed'
+                      ? '这一集下载失败，可重试'
+                      : epState === 'downloading'
+                        ? '正在下载这一集'
+                        : downloadMode
+                          ? (selected ? '取消选择这一集' : '选择这一集下载')
+                          : `第 ${ep.index} 集`
               }
-              aria-label={`第 ${ep.index} 集${ep.index === drama.index ? '，正在播放' : ''}${cached ? '，已下载' : ''}`}
-              aria-current={ep.index === drama.index ? 'true' : undefined}
+              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}`}
+              aria-current={isPlayingEp ? 'true' : undefined}
               aria-pressed={downloadMode ? selected : undefined}
               onClick={() => {
                 if (downloadMode) {
                   toggleDownloadEpisode(ep.videoId);
                   return;
                 }
-                setEpisodesOpen(false);
-                setShortcutTipsOpen(false);
-                if (ep.videoId !== drama.videoId) playEpisode(ep.videoId);
+                playBrowsedEpisode(ep.videoId);
               }}
             >
-              {ep.index === drama.index && (
+              {isPlayingEp && (
                 <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
               )}
               {ep.index}
               {cached && <span className="drama-fs-ep-cache" aria-hidden="true" />}
+              {epState === 'failed' && !cached && <span className="drama-fs-ep-failed-dot" aria-hidden="true" />}
+              {epState === 'downloading' && !cached && <span className="drama-fs-ep-downloading-dot" aria-hidden="true" />}
             </button>
           );
-        })}
+        }) : (
+          <div className="drama-fs-grid-note" role="status">
+            {episodePanelSeasonError || '这一季暂时没有分集信息'}
+          </div>
+        )}
       </div>
       <footer className="drama-fs-foot">
         <button
