@@ -5404,3 +5404,110 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
     }
   }
 }
+
+/* ============================================================
+   Item 45：竖屏窄画布下「下载」工具卡横向溢出修复
+   · 选集面板本身作为 inline-size 容器，这批规则只在面板窄于 560px
+     时生效——宽屏 / 横屏 / 全屏（面板宽度 ≥ 560px）的下载态样式不变
+   · 按钮组原来是 inline-flex + nowrap + 不收缩，面板一窄就比卡片宽，
+     居中溢出后被面板两侧裁掉（最左只看到“续下载”、最右只看到“下载所”）；
+     现在改成可换行 + 可伸展：够宽仍是一行，窄了自动折成两行，
+     按钮文字完整、不被裁切
+   · 状态行 / 进度行 / 清晰度行各自约束在卡片宽度内，纵向顺序与间距不变，
+     面板超出高度时仍由内部剧集网格滚动
+   ============================================================ */
+.drama-page .drama-fs-drawer.theater-sheet {
+  /* 面板各断点都给了显式宽度（100% / calc() / 画布宽度），这里只加容器能力；
+     若将来某处把宽度改成 auto，面板会被内容收缩，务必同步给回确定宽度 */
+  container-type: inline-size;
+  container-name: drama-sheet;
+}
+
+@container drama-sheet (max-width: 560px) {
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-tools {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  /* 状态行 / 进度条 / 速率仍按原层级排在一起，只是不再撑着卡片往外长：
+     一行放得下就一行，放不下自己折行，卡片高度不会白涨 */
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-status {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  /* 进度条独占一行拉满：窄卡片里不再被压成几像素的一小截 */
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-meter {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-rate {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-note {
+    flex: 1 1 100%;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  /* 按钮组：宽够仍是一行；窄了整体折行，且每个按钮可伸展填满所在行 */
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-actions button {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+  }
+
+  /* 清晰度：单独一行，左标签右下拉，下拉不越过卡片右缘 */
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-quality {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-quality select {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 62%;
+  }
+}
+
+/* 竖屏手机（≤760）：下载按钮点击区抬到 40px 高、间距放宽，换行后不挤到一起 */
+@media (max-width: 760px) {
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-actions {
+    gap: 8px;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-actions button {
+    min-height: 40px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .drama-page .drama-fs-drawer.theater-sheet .drama-download-quality select {
+    height: 34px;
+  }
+}
