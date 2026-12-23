@@ -3,8 +3,10 @@ import {
   DRAMA_PIP_MODE_EVENT,
   DRAMA_PIP_SYNC_EVENT,
   nextPipSeq,
+  parseVolumeEnvelope,
   type DramaPipSnapshot,
   type PipMode,
+  type PipVolumeEnvelope,
 } from '@/services/dramaPipLogic';
 
 export type { DramaPipSnapshot, PipMode } from '@/services/dramaPipLogic';
@@ -59,10 +61,8 @@ export const useDramaPip = create<DramaPipState>((set, get) => {
 export const DRAMA_PIP_VOLUME_KEY = 'fanqie.dramaPip.volume.v1';
 export const DRAMA_PIP_PREFS_KEY = 'fanqie.dramaPip.prefs.v1';
 
-export interface PipVolumePayload {
-  volume: number;
-  muted: boolean;
-  lastAudible?: number;
+export interface PipVolumePayload extends PipVolumeEnvelope {
+  /** 本窗口 id：同一 window 内的 CustomEvent 自收自用，直接忽略 */
   sourceId: string;
 }
 
@@ -75,8 +75,12 @@ export interface PipPrefsPayload {
 
 const sourceId = Math.random().toString(36).slice(2, 10);
 
-export function broadcastPipVolume(volume: number, muted: boolean, lastAudible?: number) {
-  const payload: PipVolumePayload = { volume, muted, lastAudible, sourceId };
+/**
+ * 广播音量。必须带 origin/stamp（发起窗口 + 单调序号），另一端据此判断
+ * 「这是别人的变化」还是「我自己刚发出去的回声」，只应用不回写。
+ */
+export function broadcastPipVolume(envelope: PipVolumeEnvelope) {
+  const payload: PipVolumePayload = { ...envelope, sourceId };
   window.dispatchEvent(new CustomEvent(DRAMA_PIP_SYNC_EVENT, { detail: { type: 'volume', payload } }));
   try {
     localStorage.setItem(DRAMA_PIP_VOLUME_KEY, JSON.stringify(payload));
@@ -93,14 +97,16 @@ export function broadcastPipPrefs(patch: Omit<PipPrefsPayload, 'sourceId'>) {
 
 /** 监听另一窗口写来的同步（独立窗口 / 主窗体互相同步音量、倍速、弹幕、画质）。 */
 export function onPipSyncFromOtherWindow(
-  onVolume: (v: { volume: number; muted: boolean }) => void,
+  onVolume: ((envelope: PipVolumeEnvelope) => void) | undefined,
   onPrefs: (p: Omit<PipPrefsPayload, 'sourceId'>) => void,
 ): () => void {
   const applyVolume = (payload: unknown) => {
-    if (!payload || typeof payload !== 'object') return;
+    if (!onVolume || !payload || typeof payload !== 'object') return;
     const p = payload as PipVolumePayload;
     if (p.sourceId === sourceId) return;
-    onVolume({ volume: p.volume, muted: p.muted });
+    const envelope = parseVolumeEnvelope(p);
+    if (!envelope) return;
+    onVolume(envelope);
   };
   const applyPrefs = (payload: unknown) => {
     if (!payload || typeof payload !== 'object') return;

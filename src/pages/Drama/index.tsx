@@ -41,6 +41,7 @@ import InlineLoading from '@/components/InlineLoading';
 import NarrationPanel from '@/components/NarrationPanel';
 import { useBookshelf } from '@/stores/bookshelf';
 import { useDramaPip, type DramaPipSnapshot } from '@/stores/dramaPip';
+import { applyBootVolume, usePlayerVolume } from '@/stores/playerVolume';
 
 import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
@@ -296,12 +297,21 @@ export default function Drama() {
     const rawTime = Number(params.get('pipTime') || '');
     const rawRate = Number(params.get('pipRate') || '');
     const rawDanmaku = params.get('pipDanmaku');
+    const rawVolume = Number(params.get('pipVolume') || '');
+    const rawLastAudible = Number(params.get('pipLastAudible') || '');
+    const rawMuted = params.get('pipMuted');
     return {
       videoId: params.get('pipVideoId') || '',
       time: Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0,
       quality: params.get('pipQuality') || '',
       rate: Number.isFinite(rawRate) && rawRate >= 0.5 && rawRate <= 3 ? rawRate : null,
       danmakuOn: rawDanmaku === '1' ? true : rawDanmaku === '0' ? false : null,
+      // 新开窗的 store 可能在 appState 水合前就拿到默认音量：主窗把当前音量（含静音态）一并带过来。
+      volume: Number.isFinite(rawVolume) && rawVolume >= 0 && rawVolume <= 1 ? rawVolume : null,
+      muted: rawMuted === '1' ? true : rawMuted === '0' ? false : null,
+      lastAudible: Number.isFinite(rawLastAudible) && rawLastAudible > 0 && rawLastAudible <= 1
+        ? rawLastAudible
+        : null,
     };
   }, []);
   const pipMode = !!pipBoot;
@@ -627,6 +637,7 @@ export default function Drama() {
       danmakuOn: sameEpisode && typeof liveSnap?.danmakuOn === 'boolean' ? liveSnap.danmakuOn : prefs.danmakuOn,
       quality: sameEpisode && typeof liveSnap?.quality === 'string' ? liveSnap.quality : quality,
       effectiveQuality: sameEpisode && liveSnap?.effectiveQuality ? liveSnap.effectiveQuality : (effectiveQuality || data.defaultResolution || ''),
+      resolutions: resolutions.map((item) => item.label),
       portrait,
       fullscreen,
       inPageFullscreen,
@@ -635,7 +646,7 @@ export default function Drama() {
       autoNext: readDramaPlayerPrefs().autoNext,
       episodes: data.episodes.map((ep) => ({ videoId: ep.videoId, index: ep.index, needUnlock: ep.needUnlock })),
     };
-  }, [data, seriesId, quality, effectiveQuality, portrait, fullscreen, inPageFullscreen]);
+  }, [data, seriesId, quality, effectiveQuality, portrait, fullscreen, inPageFullscreen, resolutions]);
 
   const enterInPagePip = useCallback(() => {
     if (pipMode) return;
@@ -684,7 +695,12 @@ export default function Drama() {
     }
     const el = videoRef.current;
     if (!el) return;
-    if (typeof pipSnapshot.quality === 'string' && pipSnapshot.quality !== quality) setQuality(pipSnapshot.quality);
+    // 浮窗里改过清晰度：带回主播放器时先记下进度再换源，换源完成由 pendingSeek 接回原位置。
+    if (typeof pipSnapshot.quality === 'string' && pipSnapshot.quality !== quality) {
+      if (pipSnapshot.time > 0 && pendingSeekRef.current == null) pendingSeekRef.current = pipSnapshot.time;
+      setQuality(pipSnapshot.quality);
+      writeQuality(pipSnapshot.quality);
+    }
     if (pipSnapshot.time > 0) el.currentTime = pipSnapshot.time;
     if (pipSnapshot.playing) void el.play().catch(() => undefined);
   }, [pipMode, pipModeState, pipSnapshot, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
@@ -1620,6 +1636,10 @@ export default function Drama() {
     const currentPrefs = readDramaPlayerPrefs();
     url.searchParams.set('pipRate', String(currentPrefs.rate));
     url.searchParams.set('pipDanmaku', currentPrefs.danmakuOn ? '1' : '0');
+    const volumeState = usePlayerVolume.getState();
+    url.searchParams.set('pipVolume', String(volumeState.volume));
+    url.searchParams.set('pipMuted', volumeState.muted ? '1' : '0');
+    url.searchParams.set('pipLastAudible', String(volumeState.lastAudible || volumeState.volume));
     const ratio = data.width > 0 && data.height > 0
       ? data.width / data.height
       : (portrait ? 9 / 16 : 16 / 9);
@@ -1873,6 +1893,18 @@ export default function Drama() {
     if (!pipMode) return undefined;
     return () => { videoRef.current?.pause(); };
   }, [pipMode]);
+
+  // 新开窗的 appState 可能还没水合：先用主窗带来的音量参数对齐 store，再让各链路同步（不广播、不回声）。
+  useEffect(() => {
+    if (!pipMode || !pipBoot) return;
+    if (pipBoot.volume == null && pipBoot.muted == null) return;
+    const current = usePlayerVolume.getState();
+    applyBootVolume({
+      volume: pipBoot.volume ?? current.volume,
+      muted: pipBoot.muted ?? current.muted,
+      lastAudible: pipBoot.lastAudible ?? pipBoot.volume ?? current.lastAudible,
+    });
+  }, [pipMode, pipBoot]);
 
   // 画中画窗口意外关闭（崩溃、系统关窗）时主窗体的 active 状态自愈，并按最后进度恢复。
   useEffect(() => {

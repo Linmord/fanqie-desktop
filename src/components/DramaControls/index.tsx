@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover } from 'antd';
 import {
@@ -24,6 +24,7 @@ import {
   UpOutlined,
 } from '@ant-design/icons';
 import { FALLBACK_EMOJIS, loadEmojiMap } from '@/components/EmojiPicker';
+import { DanmakuLayer, normalizeDanmaku, type DanmakuItem } from '@/components/DramaDanmaku';
 import AudioVolumeControl from '@/components/AudioVolumeControl';
 import InlineLoading from '@/components/InlineLoading';
 import * as api from '@/services/api';
@@ -33,17 +34,15 @@ import {
 import { dramaPlaybackFormatLabel, pickDramaPlaybackQuality } from '@/services/dramaQuality';
 import { nativeHevcPlaybackSupported, type DramaMediaElement } from '@/services/dramaMedia';
 import { clampPipRate, defaultPipSize, resizePipFromCorner, type PipCornerRect } from '@/services/dramaPipLogic';
-import { broadcastPipPrefs, broadcastPipVolume, onPipSyncFromOtherWindow, useDramaPip } from '@/stores/dramaPip';
+import { broadcastPipPrefs, onPipSyncFromOtherWindow, useDramaPip } from '@/stores/dramaPip';
 import { useAccount } from '@/stores/account';
-import { hydratePlayerVolumeFromOtherWindow, usePlayerVolume } from '@/stores/playerVolume';
+import { usePlayerVolume } from '@/stores/playerVolume';
 import type { DramaPlay, DramaResolution } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
 const RATES = DRAMA_RATES;
 const RATIOS = DRAMA_RATIOS;
 const RATIO_LABEL = DRAMA_RATIO_LABEL;
-const DANMAKU_TRAVEL_MS = 8000;
-const DANMAKU_LANES = 6;
 const COMMENT_MAX_LENGTH = 50;
 
 function formatActCount(value: number): string {
@@ -515,335 +514,6 @@ function getPlayerPopupContainer() {
   return (document.fullscreenElement as HTMLElement | null) || document.body;
 }
 
-type DanmakuItem = {
-  id: string;
-  time: number;
-  text: string;
-  color: string;
-};
-
-type ActiveDanmaku = DanmakuItem & {
-  key: string;
-  lane: number;
-};
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function firstText(...values: unknown[]) {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) return value.trim();
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  }
-  return '';
-}
-
-function parseTime(value: unknown): number | null {
-  let seconds: number | null = null;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    seconds = value;
-  } else if (typeof value === 'string') {
-    const text = value.trim();
-    const clock = text.match(/^(\d+):(\d{1,2})(?:\.(\d+))?$/);
-    if (clock) {
-      seconds = Number(clock[1]) * 60 + Number(clock[2]) + Number(`0.${clock[3] || 0}`);
-    } else {
-      const parsed = Number(text.replace(',', '.'));
-      if (Number.isFinite(parsed)) seconds = parsed;
-    }
-  }
-  if (seconds == null || seconds < 0) return null;
-  // 后端若把毫秒当时间传，短剧的单集时长不会超过一万秒，按毫秒归一。
-  return seconds > 10000 ? seconds / 1000 : seconds;
-}
-
-function parseColor(value: unknown) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    const hex = Math.trunc(value).toString(16).slice(-6).padStart(6, '0');
-    return `#${hex}`;
-  }
-  if (typeof value === 'string') {
-    const text = value.trim();
-    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(text)) return text;
-    if (/^[0-9a-f]{6}$/i.test(text)) return `#${text}`;
-    if (/^(0x)?\d+$/i.test(text)) {
-      const numeric = Number(text.replace(/^0x/i, '0x'));
-      if (Number.isFinite(numeric) && numeric >= 0) {
-        return `#${Math.trunc(numeric).toString(16).slice(-6).padStart(6, '0')}`;
-      }
-    }
-  }
-  return '#fff';
-}
-
-function normalizeDanmaku(raw: unknown): DanmakuItem[] {
-  if (!Array.isArray(raw)) return [];
-  const items: DanmakuItem[] = [];
-  raw.forEach((value, index) => {
-    const tuple = Array.isArray(value) ? value : null;
-    const item = tuple ? null : asRecord(value);
-    const time = parseTime(
-      tuple
-        ? tuple[0]
-        : item?.time ?? item?.t ?? item?.showTime ?? item?.show_time ?? item?.progress
-          ?? item?.offset ?? item?.start ?? item?.startTime ?? item?.start_time ?? item?.timestamp,
-    );
-    const text = firstText(
-      tuple
-        ? tuple[1]
-        : item?.text ?? item?.content ?? item?.message ?? item?.msg ?? item?.body ?? item?.danmaku,
-    ).replace(/\s+/g, ' ').trim();
-    if (time == null || !text) return;
-    const id = tuple
-      ? `${time}-${index}-${text}`
-      : firstText(item?.id, item?.danmakuId, item?.danmaku_id) || `${time}-${index}-${text}`;
-    items.push({
-      id,
-      time,
-      text,
-      color: parseColor(tuple ? tuple[2] : item?.color ?? item?.fontColor ?? item?.font_color),
-    });
-  });
-  const sorted = items.sort((a, b) => a.time - b.time);
-  const seenIds = new Set<string>();
-  const kept: DanmakuItem[] = [];
-  for (const item of sorted) {
-    if (seenIds.has(item.id)) continue;
-    const nearDuplicate = kept.some((one) => (
-      one.text === item.text
-      && Math.abs(one.time - item.time) <= 1.8
-    ));
-    if (nearDuplicate) continue;
-    seenIds.add(item.id);
-    kept.push(item);
-  }
-  return kept;
-}
-
-/** 弹幕正文里的 [笑哭] 这类 token 换成表情图；认不出来的原样保留 */
-function DanmakuText({ text, emojis }: { text: string; emojis: Record<string, string> }) {
-  if (!text.includes('[')) return <>{text}</>;
-  return (
-    <>
-      {text.split(/(\[[^[\]]{1,8}\])/).map((part, i) => {
-        const face = emojis[part];
-        if (!face) return part;
-        const isImage = /^(https?:)?\/\//i.test(face) || face.startsWith('/') || face.startsWith('data:');
-        return isImage
-          ? <img key={i} className="drama-danmaku-emoji" src={face} referrerPolicy="no-referrer" alt={part} title={part} />
-          : <span key={i}>{face}</span>;
-      })}
-    </>
-  );
-}
-
-function DanmakuLayer({
-  videoRef,
-  videoId,
-  items,
-  loading,
-  error,
-  enabled,
-  emojis,
-  self,
-}: {
-  videoRef: React.RefObject<DramaMediaElement | null>;
-  videoId: string;
-  items: DanmakuItem[];
-  loading: boolean;
-  error: boolean;
-  enabled: boolean;
-  emojis: Record<string, string>;
-  /** 自己刚发的一条：不等下一次拉取，立刻上屏 */
-  self: { key: number; text: string } | null;
-}) {
-  const [active, setActive] = useState<ActiveDanmaku[]>([]);
-  const [playing, setPlaying] = useState(false);
-  // 顶部提示只短暂出现：空列表每集只提一次，加载/失败各自 3 秒后退场
-  const [hint, setHint] = useState('');
-  const emptyHintShown = useRef(false);
-  const lastTime = useRef(0);
-  const lane = useRef(0);
-  const seq = useRef(0);
-  const recentText = useRef(new Map<string, number>());
-
-  // 换集后允许再提示一次「暂无弹幕」
-  useEffect(() => {
-    emptyHintShown.current = false;
-    setHint('');
-  }, [videoId]);
-
-  // 自己发的弹幕直接塞进当前这一屏，不参与「按时间轴扫描」那套
-  useEffect(() => {
-    if (!self || !enabled) return;
-    setActive((list) => [
-      ...list,
-      {
-        id: `self-${self.key}`,
-        time: videoRef.current?.currentTime ?? 0,
-        text: self.text,
-        color: '#fff',
-        key: `self-${self.key}-${seq.current++}`,
-        lane: lane.current++ % DANMAKU_LANES,
-      },
-    ]);
-  }, [self, enabled, videoRef]);
-
-  useEffect(() => {
-    if (!enabled) {
-      setActive([]);
-      setPlaying(false);
-      return;
-    }
-    const el = videoRef.current;
-    if (!el) return;
-
-    let raf = 0;
-    setActive([]);
-    recentText.current.clear();
-    setPlaying(!el.paused);
-    lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
-
-    const add = (item: DanmakuItem) => {
-      const now = videoRef.current?.currentTime ?? item.time;
-      const previous = recentText.current.get(item.text);
-      if (previous != null && Math.abs(now - previous) <= 2.2) return;
-      recentText.current.set(item.text, now);
-      if (recentText.current.size > 120) {
-        for (const [text, at] of recentText.current) {
-          if (now - at > 12) recentText.current.delete(text);
-        }
-      }
-      const key = `${item.id}-${seq.current++}`;
-      const next: ActiveDanmaku = {
-        ...item,
-        key,
-        lane: lane.current++ % DANMAKU_LANES,
-      };
-      setActive((list) => [...list, next]);
-    };
-
-    const tick = () => {
-      const now = el.currentTime;
-      const from = lastTime.current;
-      if (now < from - 0.25) {
-        setActive([]);
-      } else if (now - from < 1.5) {
-        const upper = now + 0.08;
-        for (const item of items) {
-          if (item.time > from && item.time <= upper) add(item);
-        }
-      }
-      lastTime.current = now;
-      raf = requestAnimationFrame(tick);
-    };
-
-    const stop = () => {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-    };
-    const start = () => {
-      stop();
-      raf = requestAnimationFrame(tick);
-    };
-    const onPlay = () => {
-      setPlaying(true);
-      start();
-    };
-    const onPause = () => {
-      setPlaying(false);
-      stop();
-    };
-    const onSeeking = () => {
-      stop();
-      setActive([]);
-      recentText.current.clear();
-      lastTime.current = Math.max(-0.001, el.currentTime - 0.25);
-    };
-    const onSeeked = () => {
-      setActive([]);
-      recentText.current.clear();
-      lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
-      if (!el.paused) start();
-    };
-    const onEnded = () => {
-      stop();
-      setPlaying(false);
-      setActive([]);
-    };
-
-    el.addEventListener('play', onPlay);
-    el.addEventListener('pause', onPause);
-    el.addEventListener('seeking', onSeeking);
-    el.addEventListener('seeked', onSeeked);
-    el.addEventListener('ended', onEnded);
-    if (!el.paused) start();
-
-    return () => {
-      stop();
-      el.removeEventListener('play', onPlay);
-      el.removeEventListener('pause', onPause);
-      el.removeEventListener('seeking', onSeeking);
-      el.removeEventListener('seeked', onSeeked);
-      el.removeEventListener('ended', onEnded);
-    };
-  }, [enabled, items, videoId, videoRef]);
-
-  const message = loading
-    ? '弹幕加载中…'
-    : error
-      ? '弹幕加载失败'
-      : items.length === 0
-        ? '暂无弹幕'
-        : '';
-
-  useEffect(() => {
-    if (!enabled || !message) {
-      setHint('');
-      return;
-    }
-    // 空列表是最吵的那条：一集只出现一次，之后不再打扰
-    const once = message === '暂无弹幕';
-    if (once) {
-      if (emptyHintShown.current) return;
-      emptyHintShown.current = true;
-    }
-    setHint(message);
-    const timer = window.setTimeout(() => setHint(''), once ? 2500 : 3000);
-    return () => window.clearTimeout(timer);
-  }, [enabled, message, videoId]);
-
-  if (!enabled) return null;
-  const hintTTL = message === '暂无弹幕' ? '2500ms' : '3000ms';
-
-  return (
-    <div className={`drama-danmaku-layer${playing ? '' : ' paused'}`} aria-hidden>
-      {active.map((item) => (
-        <span
-          key={item.key}
-          className="drama-danmaku-item"
-          style={{
-            '--lane': item.lane,
-            '--danmaku-duration': `${DANMAKU_TRAVEL_MS}ms`,
-            color: item.color,
-          } as CSSProperties}
-          onAnimationEnd={() => setActive((list) => list.filter((one) => one.key !== item.key))}
-        >
-          <DanmakuText text={item.text} emojis={emojis} />
-        </span>
-      ))}
-      {hint && (
-        <span className="drama-danmaku-empty" style={{ '--hint-ttl': hintTTL } as CSSProperties}>
-          {hint}
-        </span>
-      )}
-    </div>
-  );
-}
-
 interface Props {
   videoRef: React.RefObject<DramaMediaElement | null>;
   data: DramaPlay;
@@ -1215,11 +885,10 @@ export default function DramaControls({
     else el.pause();
   };
 
-  // 原生画中画（DOM PiP / 独立窗口）与主播放器共用同一份偏好：音量走广播，倍速/弹幕/画质走广播。
+  // 原生画中画（DOM PiP / 独立窗口）与主播放器共用同一份偏好：倍速/弹幕/画质走广播。
+  // 音量不在组件里收发：pipVolumeSync 只抓本地发起的单点变化，远端值只应用不回写（防回声）。
   useEffect(() => onPipSyncFromOtherWindow(
-    (v) => {
-      hydratePlayerVolumeFromOtherWindow(v.volume, v.muted);
-    },
+    undefined,
     (p) => {
       if (typeof p.rate === 'number') {
         const next = clampPipRate(p.rate);
@@ -1237,10 +906,6 @@ export default function DramaControls({
       }
     },
   ), [videoRef]);
-
-  useEffect(() => {
-    broadcastPipVolume(volume, muted);
-  }, [volume, muted]);
 
   useEffect(() => () => window.clearTimeout(commentBlurTimer.current), []);
 
@@ -1383,6 +1048,11 @@ export default function DramaControls({
         });
       } catch { /* ignore */ }
       controller?.setVideoPresentationHost?.(videoHost);
+      // 开窗先拿当前 playerVolume（含静音态）对齐一次新窗口里的播放链路，再交给同步监听。
+      const volumeState = usePlayerVolume.getState();
+      const targetVolume = volumeState.muted ? 0 : volumeState.volume;
+      if (video.muted !== volumeState.muted) video.muted = volumeState.muted;
+      if (Math.abs(video.volume - targetVolume) > 0.001) video.volume = targetVolume;
       video.controls = true;
       setPipPortalHost(portalHost);
       setInternalPipActive(true);
@@ -1526,7 +1196,7 @@ export default function DramaControls({
   return (
     <>
       <DanmakuLayer
-        videoRef={videoRef}
+        clockRef={videoRef}
         videoId={data.videoId}
         items={danmakuItems}
         loading={danmakuLoading}
@@ -1992,7 +1662,7 @@ export default function DramaControls({
       {pipPortalHost && createPortal(
         <>
           <DanmakuLayer
-            videoRef={videoRef}
+            clockRef={videoRef}
             videoId={data.videoId}
             items={danmakuItems}
             loading={danmakuLoading}
@@ -2162,7 +1832,7 @@ export function DramaPipOverlay({
     if (Object.keys(patch).length) patchDramaPlayerPrefs(patch);
   }, [initialRate, initialDanmakuOn]);
 
-  // 独立窗口与主窗体共用 playerVolume：本窗 <video> 的原生音量条改动回写 store，再广播给主窗体。
+  // 独立窗口与主窗体共用 playerVolume：本窗 <video> 的原生音量条改动回写 store（本地发起 → 由 pipVolumeSync 广播）。
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return undefined;
@@ -2179,17 +1849,13 @@ export function DramaPipOverlay({
   }, [videoRef, data.videoId, volume, muted]);
 
   useEffect(() => onPipSyncFromOtherWindow(
-    (v) => {
-      hydratePlayerVolumeFromOtherWindow(v.volume, v.muted);
-    },
+    undefined,
     (p) => {
       if (typeof p.rate === 'number') setRate(clampPipRate(p.rate));
       if (typeof p.danmakuOn === 'boolean') setDanmakuOn(p.danmakuOn);
       if (typeof p.quality === 'string' && onQualityChange) onQualityChange(p.quality);
     },
   ), []);
-
-  useEffect(() => { broadcastPipVolume(volume, muted); }, [volume, muted]);
 
   useEffect(() => {
     const onPrefs = (event: Event) => {
@@ -2354,7 +2020,7 @@ export function DramaPipOverlay({
     <>
       <div className="drama-pip-drag" title="按住拖动窗口" onPointerDown={beginDrag} />
       <DanmakuLayer
-        videoRef={videoRef}
+        clockRef={videoRef}
         videoId={data.videoId}
         items={danmakuItems}
         loading={danmakuLoading}

@@ -6,11 +6,19 @@ import {
   clampPipRate,
   clampPipRect,
   defaultPipSize,
+  fitPipRectToRatio,
   inPagePipSizeForViewport,
   isCurrentPipSeq,
+  mergeVolumeEnvelope,
   nextPipSeq,
+  nextVolumeStamp,
+  parseVolumeEnvelope,
+  pipAspectRatio,
   resizePipFromCorner,
+  shouldApplyVolumeEnvelope,
+  volumeEnvelopeFromState,
 } from '../src/services/dramaPipLogic.ts';
+import { volumeStateFromStored } from '../src/services/playerVolumeLogic.ts';
 
 test('倍速统一钳到 [0.5, 3]', () => {
   assert.equal(clampPipRate(0.2), 0.5);
@@ -101,4 +109,106 @@ test('默认画中画尺寸按视口钳制', () => {
 test('快照标签带剧名与集数', () => {
   assert.equal(buildPipSnapshotLabel({ title: '某剧', index: 3 }), '某剧 · 第 3 集');
   assert.equal(buildPipSnapshotLabel({ title: '', index: 0 }), '短剧');
+});
+
+/* ---------- 音量跨窗同步：防回声 / 去重 / 合并 ---------- */
+
+test('音量序号单调递增，跨窗口按墙钟可比', () => {
+  assert.equal(nextVolumeStamp(0, 1000), 1000);
+  assert.equal(nextVolumeStamp(1000, 900), 1001);
+  assert.equal(nextVolumeStamp(1000, 5000), 5000);
+  assert.equal(nextVolumeStamp(-5, 10), 10);
+});
+
+test('静音信封保留可听音量，不折成 1（避免取消静音跳回 100%）', () => {
+  const env = volumeEnvelopeFromState({ volume: 0.62, muted: true, lastAudible: 0.62 }, 'w-a', 10);
+  assert.equal(env.volume, 0.62);
+  assert.equal(env.muted, true);
+  assert.equal(env.lastAudible, 0.62);
+  assert.equal(env.origin, 'w-a');
+  assert.equal(env.stamp, 10);
+  // 越界值被钳到 [0,1]
+  const clamped = volumeEnvelopeFromState({ volume: 3, muted: false, lastAudible: -1 }, 'w-a', 1);
+  assert.equal(clamped.volume, 1);
+  assert.equal(clamped.lastAudible, 1);
+});
+
+test('旧格式（无 origin/stamp）的音量 payload 视为无效', () => {
+  assert.equal(parseVolumeEnvelope(null), null);
+  assert.equal(parseVolumeEnvelope({ volume: 0.5, muted: false }), null);
+  assert.equal(parseVolumeEnvelope({ volume: 0.5, muted: false, origin: 'w-b' }), null);
+  const parsed = parseVolumeEnvelope({ volume: 0.5, muted: false, origin: 'w-b', stamp: 7, lastAudible: 0.5 });
+  assert.deepEqual(parsed, { volume: 0.5, muted: false, lastAudible: 0.5, origin: 'w-b', stamp: 7 });
+});
+
+test('防回声：自己发起的、旧序号的一律忽略，更新的才应用', () => {
+  const local = { origin: 'w-a', stamp: 100, volume: 0.5, muted: false };
+  const fromOther = { volume: 0.7, muted: false, lastAudible: 0.7, origin: 'w-b', stamp: 101 };
+  const own = { volume: 0.7, muted: false, lastAudible: 0.7, origin: 'w-a', stamp: 101 };
+  const stale = { volume: 0.9, muted: false, lastAudible: 0.9, origin: 'w-b', stamp: 100 };
+  assert.equal(shouldApplyVolumeEnvelope(fromOther, local, 'w-a'), true);
+  // 自己窗口发起的（回声）不应用 → 回环在这一步被切断
+  assert.equal(shouldApplyVolumeEnvelope(own, local, 'w-a'), false);
+  // 本窗已应用过 w-b 的 101 后，同一个对端的重复广播（包括回声）不再应用
+  const applied = { origin: 'w-b', stamp: 101, volume: 0.7, muted: false };
+  assert.equal(shouldApplyVolumeEnvelope(fromOther, applied, 'w-a'), false);
+  assert.equal(shouldApplyVolumeEnvelope(stale, applied, 'w-a'), false);
+  // 不同窗口之间不比较序号大小：刚开窗的一方时钟更小也要能收到调节
+  assert.equal(shouldApplyVolumeEnvelope({ ...fromOther, origin: 'w-c', stamp: 5 }, applied, 'w-a'), true);
+});
+
+test('节流合并只保留最新一版', () => {
+  const older = { volume: 0.2, muted: false, lastAudible: 0.2, origin: 'w-a', stamp: 5 };
+  const newer = { volume: 0.4, muted: false, lastAudible: 0.4, origin: 'w-a', stamp: 6 };
+  assert.deepEqual(mergeVolumeEnvelope(null, older), older);
+  assert.deepEqual(mergeVolumeEnvelope(older, newer), newer);
+  // 乱序到达时保留序号更大的那版
+  assert.deepEqual(mergeVolumeEnvelope(newer, older), newer);
+});
+
+test('静音落盘后恢复不丢可听音量', () => {
+  const state = volumeStateFromStored(0, true, 0.62);
+  assert.equal(state.muted, true);
+  assert.equal(state.volume, 0.62);
+  assert.equal(state.lastAudible, 0.62);
+  // 完全没有记录时才回落到 1
+  const fallback = volumeStateFromStored(0, true, 0);
+  assert.equal(fallback.volume, 1);
+});
+
+/* ---------- 页内浮窗比例 ---------- */
+
+test('浮窗比例优先用真实 video 元数据，其次快照宽高，最后退约定', () => {
+  assert.equal(pipAspectRatio({ videoWidth: 1080, videoHeight: 1920, width: 16, height: 9, portrait: false }), 9 / 16);
+  assert.equal(pipAspectRatio({ videoWidth: 0, videoHeight: 0, width: 1280, height: 720, portrait: true }), 16 / 9);
+  assert.ok(Math.abs(pipAspectRatio({ portrait: true }) - 9 / 16) < 1e-9);
+  assert.ok(Math.abs(pipAspectRatio({ portrait: false }) - 16 / 9) < 1e-9);
+});
+
+test('横竖屏切换后浮窗按新比例实时重整，保持中心且不越视口', () => {
+  const viewport = { width: 1280, height: 1080 };
+  const landscape = { left: 760, top: 700, width: 480, height: 270 };
+  const portrait = fitPipRectToRatio(landscape, 9 / 16, viewport, { minWidth: 168, minHeight: 96 });
+  assert.ok(Math.abs(portrait.width / portrait.height - 9 / 16) < 0.02, `比例 ${portrait.width / portrait.height}`);
+  assert.ok(portrait.width >= 168 && portrait.height >= 96);
+  assert.ok(portrait.left >= 0 && portrait.top >= 0);
+  assert.ok(portrait.left + portrait.width <= viewport.width && portrait.top + portrait.height <= viewport.height, JSON.stringify(portrait));
+  // 中心点基本不变（允许 1px 取整误差）
+  const cx = landscape.left + landscape.width / 2;
+  const cy = landscape.top + landscape.height / 2;
+  assert.ok(Math.abs(portrait.left + portrait.width / 2 - cx) <= 1);
+  assert.ok(Math.abs(portrait.top + portrait.height / 2 - cy) <= 1);
+  // 比例已一致时不折腾尺寸
+  const same = fitPipRectToRatio(landscape, 16 / 9, viewport, { minWidth: 168, minHeight: 96 });
+  assert.equal(same.width, landscape.width);
+  assert.equal(same.height, landscape.height);
+});
+
+test('窄小视口里切到竖屏比例也不低于最小尺寸、不越界', () => {
+  const viewport = { width: 420, height: 620 };
+  const out = fitPipRectToRatio({ left: 240, top: 470, width: 200, height: 112 }, 9 / 16, viewport, { minWidth: 168, minHeight: 96 });
+  assert.ok(out.width >= 168 && out.height >= 96, `${out.width}x${out.height}`);
+  assert.ok(out.left >= 0 && out.top >= 0);
+  assert.ok(out.left + out.width <= viewport.width + 1 && out.top + out.height <= viewport.height + 1, JSON.stringify(out));
+  assert.ok(Math.abs(out.width / out.height - 9 / 16) < 0.02);
 });
