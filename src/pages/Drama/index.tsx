@@ -40,7 +40,10 @@ import ProgressBar from '@/components/ProgressBar';
 import InlineLoading from '@/components/InlineLoading';
 import NarrationPanel from '@/components/NarrationPanel';
 import { useBookshelf } from '@/stores/bookshelf';
-import { isDramaJobActive, useDramaDownloads } from '@/stores/dramaDownloads';
+import { useDramaPip, type DramaPipSnapshot } from '@/stores/dramaPip';
+import { applyBootVolume, usePlayerVolume } from '@/stores/playerVolume';
+
+import { isDramaJobActive, useDramaDownloads, type DramaDownloadJob } from '@/stores/dramaDownloads';
 import { useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
 import { useAudio } from '@/stores/audio';
@@ -86,6 +89,20 @@ import {
   splitDramaAdaptationLayout,
   type DramaAdaptationKind,
 } from '@/services/dramaAdaptationGroups';
+import {
+  clearSelectionForSeason,
+  currentSeasonIndex as episodeCurrentSeasonIndex,
+  downloadableSelectedEpisodes,
+  downloadEpisodeState,
+  downloadSelectionKey,
+  episodePanelSeasons,
+  seasonLabelFor,
+  seasonScrollHint,
+  seasonScrollStep,
+  selectAllForSeason,
+  toggleDownloadSelection,
+  type EpisodeSeason,
+} from '@/services/episodeSeasons';
 import type {
   Book,
   Chapter,
@@ -96,11 +113,21 @@ import type {
 } from '@/types';
 import { imageSrc } from '@/utils/image';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
+import {
+  DRAMA_NARROW_MAX_WIDTH,
+  dramaDragDirection,
+  dramaDragFollowOffset,
+  dramaDragIsVerticalIntent,
+  isDramaNarrowWidth,
+  resolveDramaFullscreen,
+} from '@/services/dramaNarrowMode';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
-const SWIPE_MIN_PX = 42;
+const SWIPE_MIN_PX = 42; // 宽屏触摸门槛；窄屏拖拽见 dramaNarrowMode
+/** 已消费的页内浮窗交棒序号（模块级，页面重新挂载后仍记得，避免同一快照恢复两次）。 */
+let lastRestoredPipSeq = 0;
 
 function bindAudiobookMediaSession() {
   try {
@@ -281,6 +308,91 @@ function RcHScroll({
   );
 }
 
+/** 选集面板的季条：不再露出横向滚动条，改成左右两侧的 ‹ › 指示器。
+ *  · 只有该方向还有没显示的季时才显示指示器（够宽时两侧都不出现、也不占位）
+ *  · 点一下翻一屏，仍能选到每一季；切季逻辑不在这里，只负责滚动 */
+function SeasonScrollStrip({
+  children,
+  activeKey = '',
+}: {
+  children: ReactNode;
+  activeKey?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [hint, setHint] = useState({ canLeft: false, canRight: false });
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = seasonScrollHint(el.scrollLeft, el.clientWidth, el.scrollWidth);
+    // 值没变就不换对象，避免 effect 每次重跑时白刷一轮
+    setHint((prev) => (prev.canLeft === next.canLeft && prev.canRight === next.canRight ? prev : next));
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+    };
+  }, [update, children]);
+  // 浏览季变了：把当前季胶囊滚进可见区，指示器跟着重算（切季不切播放，行为不变）
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const chip = el.querySelector('.drama-fs-season-chip.active') as HTMLElement | null;
+    if (!chip) return;
+    const chipRect = chip.getBoundingClientRect();
+    const barRect = el.getBoundingClientRect();
+    const pad = 8;
+    if (chipRect.left < barRect.left + pad) {
+      el.scrollLeft -= barRect.left + pad - chipRect.left;
+    } else if (chipRect.right > barRect.right - pad) {
+      el.scrollLeft += chipRect.right - barRect.right + pad;
+    }
+    update();
+  }, [activeKey, update]);
+  const step = (dir: number) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * seasonScrollStep(el.clientWidth), behavior: 'smooth' });
+  };
+  return (
+    <div className="drama-fs-season-nav">
+      <button
+        type="button"
+        className={`drama-fs-season-arrow is-left${hint.canLeft ? ' is-available' : ''}`}
+        aria-label="往前看更早的季"
+        title="往前看更早的季"
+        tabIndex={-1}
+        disabled={!hint.canLeft}
+        onClick={() => step(-1)}
+      >
+        <LeftOutlined />
+      </button>
+      <div ref={ref} className="drama-fs-season-bar" role="tablist" aria-label="选择季">
+        {children}
+      </div>
+      <button
+        type="button"
+        className={`drama-fs-season-arrow is-right${hint.canRight ? ' is-available' : ''}`}
+        aria-label="往后看更晚的季"
+        title="往后看更晚的季"
+        tabIndex={-1}
+        disabled={!hint.canRight}
+        onClick={() => step(1)}
+      >
+        <RightOutlined />
+      </button>
+    </div>
+  );
+}
+
 export default function Drama() {
   const { seriesId = '' } = useParams();
   const nav = useNavigate();
@@ -292,12 +404,21 @@ export default function Drama() {
     const rawTime = Number(params.get('pipTime') || '');
     const rawRate = Number(params.get('pipRate') || '');
     const rawDanmaku = params.get('pipDanmaku');
+    const rawVolume = Number(params.get('pipVolume') || '');
+    const rawLastAudible = Number(params.get('pipLastAudible') || '');
+    const rawMuted = params.get('pipMuted');
     return {
       videoId: params.get('pipVideoId') || '',
       time: Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0,
       quality: params.get('pipQuality') || '',
       rate: Number.isFinite(rawRate) && rawRate >= 0.5 && rawRate <= 3 ? rawRate : null,
       danmakuOn: rawDanmaku === '1' ? true : rawDanmaku === '0' ? false : null,
+      // 新开窗的 store 可能在 appState 水合前就拿到默认音量：主窗把当前音量（含静音态）一并带过来。
+      volume: Number.isFinite(rawVolume) && rawVolume >= 0 && rawVolume <= 1 ? rawVolume : null,
+      muted: rawMuted === '1' ? true : rawMuted === '0' ? false : null,
+      lastAudible: Number.isFinite(rawLastAudible) && rawLastAudible > 0 && rawLastAudible <= 1
+        ? rawLastAudible
+        : null,
     };
   }, []);
   const pipMode = !!pipBoot;
@@ -306,7 +427,7 @@ export default function Drama() {
   const [nativePipActive, setNativePipActive] = useState(false);
   const nativePipActiveRef = useRef(false);
   nativePipActiveRef.current = nativePipActive;
-  const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean } | null>(null);
+  const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string } | null>(null);
   const pipSyncFromPipRef = useRef(false);
   const pipPendingTargetRef = useRef<{ videoId: string; at: number; source: 'main' | 'pip' } | null>(null);
   const pipPendingSeriesRef = useRef<{ seriesId: string; at: number } | null>(null);
@@ -344,7 +465,13 @@ export default function Drama() {
   const likeVideoRef = useRef('');
   const [likeOverrides, setLikeOverrides] = useState<Record<string, { liked: boolean; count: number }>>({});
   const [downloadMode, setDownloadMode] = useState(false);
+  // 勾选按「剧 id + 集 id」记（见 services/episodeSeasons），切季不串、切回恢复
   const [downloadSelected, setDownloadSelected] = useState<Set<string>>(() => new Set());
+  // 选集面板浏览季：仅面板内切换，不切播放；面板关闭重开回到当前播放季
+  const [episodePanelSeasonId, setEpisodePanelSeasonId] = useState('');
+  const [episodePanelSeasonsData, setEpisodePanelSeasonsData] = useState<Record<string, EpisodeSeason>>({});
+  const [episodePanelSeasonLoadingId, setEpisodePanelSeasonLoadingId] = useState('');
+  const [episodePanelSeasonError, setEpisodePanelSeasonError] = useState('');
   const [downloaded, setDownloaded] = useState<Set<string>>(() => new Set());
   const [cachedQualities, setCachedQualities] = useState<Set<string>>(() => new Set());
   const [cachedAny, setCachedAny] = useState(false);
@@ -358,10 +485,24 @@ export default function Drama() {
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [shortcutTipsOpen, setShortcutTipsOpen] = useState(false);
   const [autoNext, setAutoNext] = useState(() => readDramaPlayerPrefs().autoNext);
-  // 全屏布局：播放器铺满整个播放页。页内全屏只改这一层；播放器全屏还会同时进入窗体全屏。
+  // 全屏布局：页内全屏只铺满播放页；播放器全屏还切窗体全屏。
+  // 最窄宽度自动全屏只合成 effective*，不改手动位，拉宽即恢复。
   const [fullscreen, setFullscreen] = useState(false);
   const [inPageFullscreen, setInPageFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [narrowMode, setNarrowMode] = useState<boolean>(() => (
+    typeof window !== 'undefined' && isDramaNarrowWidth(window.innerWidth)
+  ));
+  // 短剧模式下手动退出后抑制本次自动合成；拉宽复位。
+  const [narrowAutoSuppressed, setNarrowAutoSuppressed] = useState(false);
+  const effectiveFullscreen = resolveDramaFullscreen({
+    manualFullscreen: fullscreen,
+    manualInPageFullscreen: inPageFullscreen,
+    narrowMode: narrowMode && !narrowAutoSuppressed,
+  });
+  const isFullscreen = effectiveFullscreen.fullscreen;
+  const isInPageFullscreen = effectiveFullscreen.inPageFullscreen;
+  const isPlayerFullscreen = effectiveFullscreen.playerFullscreen;
   // 播放器全屏内的左右侧栏：竖屏视频默认展开两侧，横屏默认关闭；由控制条「简 / 探」钮切换
   const [fullLeftVisible, setFullLeftVisible] = useState(false);
   const [fullRightVisible, setFullRightVisible] = useState(false);
@@ -485,6 +626,29 @@ export default function Drama() {
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
   const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
   const nextSeason = nextDramaSeason(seriesLayout, currentSeriesId);
+  // 选集面板季条：只认当前剧所属系列分组（≥2 季才显示），单季/独立改编不占位
+  const episodePanelSeasonList = useMemo(() => {
+    const group = seriesLayout.series.find((g) => g.items.some((it) => it.seriesId === currentSeriesId));
+    if (!group) return [];
+    return episodePanelSeasons(group.items.map((it) => ({
+      seriesId: it.seriesId,
+      label: dramaSeasonLabel(it.title),
+      title: it.title,
+    })));
+  }, [seriesLayout, currentSeriesId]);
+  const episodePanelSeasonIndex = episodeCurrentSeasonIndex(episodePanelSeasonList, currentSeriesId);
+  const browsingSeasonId = episodesOpen && episodePanelSeasonId
+    && episodePanelSeasonList.some((s) => s.seriesId === episodePanelSeasonId)
+    ? episodePanelSeasonId
+    : (episodePanelSeasonList[Math.max(0, episodePanelSeasonIndex)]?.seriesId || currentSeriesId);
+  const browsingSeasonIdRef = useRef('');
+  browsingSeasonIdRef.current = browsingSeasonId;
+  const browsingSeason = episodePanelSeasonList.find((s) => s.seriesId === browsingSeasonId);
+  const browsingSeasonIndex = Math.max(0, episodePanelSeasonList.findIndex((s) => s.seriesId === browsingSeasonId));
+  const browsingSeasonData: EpisodeSeason | undefined = browsingSeasonId === currentSeriesId && data
+    ? { seriesId: currentSeriesId, label: browsingSeason?.label || '', title: data.title, cover: data.cover, episodes: data.episodes, episodeCount: data.episodeCount || data.episodes.length }
+    : episodePanelSeasonsData[browsingSeasonId];
+  const browsingEpisodes = browsingSeasonData?.episodes || [];
   const otherCounts: Record<DramaAdaptationKind, number> = { comic: 0, live: 0, ai: 0, audio: 0 };
   for (const item of switchLayout.other) {
     const kind = dramaAdaptationCategory(item);
@@ -534,6 +698,8 @@ export default function Drama() {
   const prewarmKeyRef = useRef('');
   // 从上一季最后一集自动续播下一季时，强制下一季从第一集开始，不读取它上次的进度
   const autoFirstSeriesRef = useRef('');
+  // 选集面板点别季某一集时记下目标 videoId，切季回来直接播那一集
+  const pendingNavEpisodeRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
   const user = useAccount((s) => s.user);
   const currentAccountId = useAccount((s) => s.currentAccountId);
@@ -545,24 +711,34 @@ export default function Drama() {
   const isFav = useBookshelf((s) => !!seriesKey && s.items.some((i) => i.book.id === seriesKey));
   const openSidebarTab = useSidebarTabs((s) => s.openTab);
   const downloadJob = useDramaDownloads((s) => s.jobs[seriesKey]);
+  const panelDownloadJobBySeason = useDramaDownloads((s) => s.jobs[browsingSeasonId || seriesKey]) as DramaDownloadJob | undefined;
   const startDownloadTask = useDramaDownloads((s) => s.start);
   const stopDownloadTask = useDramaDownloads((s) => s.stop);
   const resumeDownloadTask = useDramaDownloads((s) => s.resume);
   const removeDownloadTask = useDramaDownloads((s) => s.remove);
   const downloading = isDramaJobActive(downloadJob);
-  const downloadProgress = downloadJob
+  // 面板内的已下载/下载中状态都按当前浏览季计算，已下载集合跨季合并保留
+  const panelJobActive = isDramaJobActive(panelDownloadJobBySeason);
+  const panelCachedIds = new Set(downloaded);
+  panelDownloadJobBySeason?.downloadedIds?.forEach((id) => panelCachedIds.add(id));
+  const panelDownloadingIds = panelJobActive && panelDownloadJobBySeason
+    ? panelDownloadJobBySeason.episodes
+      .map((episode) => episode.videoId)
+      .filter((id) => !panelCachedIds.has(id) && !panelDownloadJobBySeason.failedIds.includes(id))
+    : [];
+  const downloadProgress = panelDownloadJobBySeason
     ? {
-      done: downloadJob.done,
-      failed: downloadJob.failed,
-      skipped: downloadJob.skipped,
-      total: downloadJob.total,
-      index: downloadJob.index,
-      percent: downloadJob.percent,
-      overall: downloadJob.overall,
-      stage: downloadJob.stage,
-      speedBps: downloadJob.speedBps,
-      etaSec: downloadJob.etaSec,
-      quality: downloadJob.quality,
+      done: panelDownloadJobBySeason.done,
+      failed: panelDownloadJobBySeason.failed,
+      skipped: panelDownloadJobBySeason.skipped,
+      total: panelDownloadJobBySeason.total,
+      index: panelDownloadJobBySeason.index,
+      percent: panelDownloadJobBySeason.percent,
+      overall: panelDownloadJobBySeason.overall,
+      stage: panelDownloadJobBySeason.stage,
+      speedBps: panelDownloadJobBySeason.speedBps,
+      etaSec: panelDownloadJobBySeason.etaSec,
+      quality: panelDownloadJobBySeason.quality,
     }
     : null;
   const downloadError = downloadJob?.state === 'error' ? downloadJob.error : '';
@@ -594,6 +770,123 @@ export default function Drama() {
   useEffect(() => () => {
     window.clearTimeout(episodeIntroTimerRef.current);
   }, []);
+
+  // 页内浮窗序号：离开播放页进入页内画中画时递增并记下当前快照，回来时恢复。
+  const inPagePipEnteredRef = useRef(false);
+  const pipModeState = useDramaPip((s) => s.mode);
+  const pipSnapshot = useDramaPip((s) => s.snapshot);
+  const pipSeq = useDramaPip((s) => s.seq);
+
+  // 页内浮窗还挂着 A 剧时进入 B 剧：A 的浮窗已因 onDramaPage 被静默隐藏销毁，store 必须同步作废。
+  // 否则 mode 仍停在 inpage/savedView 残留，B 离开短剧页时收窗被挡住，之后还会拿 A 的旧快照重新起播。
+  useEffect(() => {
+    if (!seriesId) return;
+    useDramaPip.getState().reconcileInPagePipForSeries(seriesId);
+  }, [seriesId]);
+
+  const buildPipSnapshot = useCallback((playingOverride?: boolean): DramaPipSnapshot | null => {
+    if (!data) return null;
+    const prefs = readDramaPlayerPrefs();
+    const videoEl = videoRef.current?.getVideoElement?.() ?? null;
+    const liveSnap = useDramaPip.getState().snapshot;
+    const sameEpisode = liveSnap?.seriesId === (data.seriesId || seriesId) && liveSnap?.videoId === data.videoId;
+    const liveTime = videoEl && Number.isFinite(videoEl.currentTime)
+      ? videoEl.currentTime
+      : (videoRef.current?.currentTime || 0);
+    // 播放器已被拆掉（离开页面卸载中）时退到上一拍写下的快照进度，避免从头播。
+    const time = liveTime > 0 ? liveTime : (sameEpisode ? (liveSnap?.time || 0) : 0);
+    return {
+      seriesId: data.seriesId || seriesId,
+      videoId: data.videoId,
+      index: data.index,
+      title: data.title,
+      time,
+      playing: typeof playingOverride === 'boolean' ? playingOverride : (!!videoEl && !videoEl.paused && !videoEl.ended),
+      rate: sameEpisode && typeof liveSnap?.rate === 'number' ? liveSnap.rate : prefs.rate,
+      danmakuOn: sameEpisode && typeof liveSnap?.danmakuOn === 'boolean' ? liveSnap.danmakuOn : prefs.danmakuOn,
+      quality: sameEpisode && typeof liveSnap?.quality === 'string' ? liveSnap.quality : quality,
+      effectiveQuality: sameEpisode && liveSnap?.effectiveQuality ? liveSnap.effectiveQuality : (effectiveQuality || data.defaultResolution || ''),
+      resolutions: resolutions.map((item) => item.label),
+      portrait,
+      fullscreen,
+      inPageFullscreen,
+      width: data.width,
+      height: data.height,
+      autoNext: readDramaPlayerPrefs().autoNext,
+      episodes: data.episodes.map((ep) => ({ videoId: ep.videoId, index: ep.index, needUnlock: ep.needUnlock })),
+    };
+  }, [data, seriesId, quality, effectiveQuality, portrait, fullscreen, inPageFullscreen, resolutions]);
+
+  const enterInPagePip = useCallback(() => {
+    if (pipMode) return;
+    // 原生画中画正在播时不叠页内浮窗，避免双播。
+    if (nativePipActiveRef.current) return;
+    const snap = buildPipSnapshot();
+    if (!snap) return;
+    // 先停掉主播放器，保证同一时刻只有一个真播放（不双播/双音轨）
+    videoRef.current?.pause();
+    useDramaPip.getState().setSavedView({ portrait, fullscreen, inPageFullscreen });
+    useDramaPip.getState().enterInPage(snap);
+    inPagePipEnteredRef.current = true;
+  }, [pipMode, buildPipSnapshot, portrait, fullscreen, inPageFullscreen]);
+
+  // 离开短剧页（路由变化/卸载）时收成页内画中画；回到播放页时由浮窗的「回到播放页」接管恢复。
+  const enterInPagePipRef = useRef(enterInPagePip);
+  enterInPagePipRef.current = enterInPagePip;
+  // 只在真正离开播放页（本页卸载）时收成页内浮窗；原生窗口开关导致的依赖变化不能触发。
+  useEffect(() => () => {
+    if (inPagePipEnteredRef.current || nativePipActiveRef.current) return;
+    if (useDramaPip.getState().mode !== 'main') return;
+    enterInPagePipRef.current();
+  }, []);
+
+  // 回到播放页且浮窗已经交棒（mode 回到 main）时，按快照恢复进度/播放态/全屏与切集。
+  // 恢复条件看 store（savedView 只在进页内浮窗时写入），这样页面重新挂载（组件 ref 已重置）也能接住。
+  useEffect(() => {
+    if (pipMode || pipModeState !== 'main') return;
+    if (!data || !pipSnapshot || pipSnapshot.seriesId !== seriesId) return;
+    const savedView = useDramaPip.getState().savedView;
+    if (!savedView) return;
+    if (lastRestoredPipSeq === pipSeq) return;
+    lastRestoredPipSeq = pipSeq;
+    inPagePipEnteredRef.current = false;
+    useDramaPip.getState().setSavedView(null);
+    setPortrait(savedView.portrait);
+    writePortrait(seriesId, savedView.portrait);
+    setFullscreen(savedView.fullscreen);
+    setInPageFullscreen(savedView.inPageFullscreen);
+    if (pipSnapshot.videoId && pipSnapshot.videoId !== data.videoId) {
+      pendingSeekRef.current = pipSnapshot.time || 0;
+      const targetQ = pipSnapshot.quality;
+      if (typeof targetQ === 'string' && targetQ !== quality) setQuality(targetQ);
+      playEpisodeRef.current(pipSnapshot.videoId);
+      return;
+    }
+    const el = videoRef.current;
+    if (!el) return;
+    // 浮窗里改过清晰度：带回主播放器时先记下进度再换源，换源完成由 pendingSeek 接回原位置。
+    if (typeof pipSnapshot.quality === 'string' && pipSnapshot.quality !== quality) {
+      if (pipSnapshot.time > 0 && pendingSeekRef.current == null) pendingSeekRef.current = pipSnapshot.time;
+      setQuality(pipSnapshot.quality);
+      writeQuality(pipSnapshot.quality);
+    }
+    if (pipSnapshot.time > 0) el.currentTime = pipSnapshot.time;
+    if (pipSnapshot.playing) void el.play().catch(() => undefined);
+  }, [pipMode, pipModeState, pipSnapshot, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
+
+  // 主播放器在播时持续把最新快照写进 store，方便离开页面那一刻直接带走当前集/进度。
+  useEffect(() => {
+    if (pipMode || !data) return undefined;
+    const tick = () => {
+      // 已进入浮窗后由浮窗自己维护快照，主播放器不再覆盖它（会冲掉浮窗的切集/进度）。
+      if (inPagePipEnteredRef.current) return;
+      const snap = buildPipSnapshot();
+      if (snap) useDramaPip.getState().setSnapshot(snap);
+    };
+    tick();
+    const t = window.setInterval(tick, 1500);
+    return () => window.clearInterval(t);
+  }, [pipMode, data?.videoId, buildPipSnapshot]);
 
   useEffect(() => {
     const host = playerRef.current;
@@ -644,7 +937,13 @@ export default function Drama() {
     }
     const result = await api.dramaCached(videoIds, qualityOverride ?? downloadQualityRef.current);
     const next = new Set(result.items.filter((item) => item.cached).map((item) => item.videoId));
-    setDownloaded(next);
+    // 只更新这批集的状态，保留其它季的已下载标记，避免切季把别的季清空
+    setDownloaded((current) => {
+      const merged = new Set(current);
+      videoIds.forEach((id) => merged.delete(id));
+      next.forEach((id) => merged.add(id));
+      return merged;
+    });
     return next;
   }, []);
 
@@ -721,11 +1020,19 @@ export default function Drama() {
     void enterPlayerFullscreen();
   }, [fullscreen, inPageFullscreen, enterPlayerFullscreen, exitPlayerFullscreen]);
 
-  // 页内全屏：只让播放器铺满播放页，不切换窗体全屏。
+  // 页内全屏：只铺满播放页，不切窗体全屏。
+  // 短剧模式下点「退出页内全屏」抑制本次自动合成；手动全屏与自动态同源。
   const toggleInPageFullscreen = useCallback(() => {
     if (fullscreen && inPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
+      if (narrowMode) setNarrowAutoSuppressed(true);
+      return;
+    }
+    if (!fullscreen && narrowMode && isInPageFullscreen) {
+      setFullscreen(false);
+      setInPageFullscreen(false);
+      setNarrowAutoSuppressed(true);
       return;
     }
     if (fullscreen) {
@@ -734,22 +1041,41 @@ export default function Drama() {
     }
     setInPageFullscreen(true);
     setFullscreen(true);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen]);
+    setNarrowAutoSuppressed(false);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
 
   const exitCurrentFullscreen = useCallback(() => {
-    if (!fullscreen) return;
+    if (narrowMode && isInPageFullscreen && !fullscreen) {
+      setNarrowAutoSuppressed(true);
+      return;
+    }
+    if (!fullscreen && !isFullscreen) return;
     if (inPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
+      if (narrowMode) setNarrowAutoSuppressed(true);
       return;
     }
     void exitPlayerFullscreen(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
 
   // 播放页右上角热区：只负责应用窗口的窗体全屏 / 退出窗体全屏。
   const toggleWindowFullscreen = () => {
     void api.toggleFullScreen().catch(() => undefined);
   };
+
+  // 最窄宽度→短剧模式：监听 760px 断点；初始最窄直接命中，拉宽恢复手动布局。
+  useEffect(() => {
+    const media = window.matchMedia(`(max-width: ${DRAMA_NARROW_MAX_WIDTH}px)`);
+    const sync = () => {
+      const next = media.matches;
+      setNarrowMode(next);
+      if (!next) setNarrowAutoSuppressed(false);
+    };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => () => {
     const session = fullscreenSessionRef.current;
@@ -768,8 +1094,9 @@ export default function Drama() {
   }, []);
 
   // 全屏/选集/移动端浮层时按 Esc 逐层关闭，再退出播放器全屏；不碰应用窗口全屏。
+  // 短剧模式下 effective 全屏也算一层，Esc 退出后抑制自动合成（见 toggleInPageFullscreen）。
   useEffect(() => {
-    if (!fullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
+    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
       if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
@@ -795,43 +1122,44 @@ export default function Drama() {
       if (episodesOpen) {
         setEpisodesOpen(false);
         setShortcutTipsOpen(false);
+        setEpisodePanelSeasonId('');
         return;
       }
       exitCurrentFullscreen();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [episodesOpen, fullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
+  }, [episodesOpen, isFullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
 
   // 退出全屏且不在竖屏模式时收起选集面板；竖屏窗口内仍保留。
   useEffect(() => {
-    if (!fullscreen && !portrait) {
+    if (!isFullscreen && !portrait) {
       setEpisodesOpen(false);
       setShortcutTipsOpen(false);
     }
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
   // 进入全屏或切换横竖屏时，侧栏默认跟随视频方向：竖屏两侧都开，横屏两侧都收
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!isFullscreen) return;
     setFullLeftVisible(portrait);
     setFullRightVisible(portrait);
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
-  // 全屏、选集抽屉或移动端浮层打开时隐藏全局热区，避免压住播放器自己的按钮；
+  // 全屏（含短剧模式自动全屏）、选集抽屉或移动端浮层打开时隐藏全局热区，避免压住播放器自己的按钮；
   // 普通剧场页保留左上角返回热区（右上全屏热区由 CSS 在剧场页隐藏，播放器自带全屏钮）。
   useEffect(() => {
-    if (!fullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode) return undefined;
+    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode) return undefined;
     document.body.classList.add('drama-immersive');
     return () => document.body.classList.remove('drama-immersive');
-  }, [downloadMode, episodesOpen, fullscreen, mobileInfoOpen, mobileMoreOpen]);
+  }, [downloadMode, episodesOpen, isFullscreen, mobileInfoOpen, mobileMoreOpen]);
 
-  // 播放器全屏 / 页内全屏时整屏画面盖住全局侧栏；单独标记，窄窗下也不能让侧栏折叠浮层穿透上来
+  // 播放器全屏 / 页内全屏（含短剧模式）时整屏画面盖住全局侧栏；单独标记，窄窗下也不能让侧栏折叠浮层穿透上来
   useEffect(() => {
-    if (!fullscreen) return undefined;
+    if (!isFullscreen) return undefined;
     document.body.classList.add('drama-fullscreen');
     return () => document.body.classList.remove('drama-fullscreen');
-  }, [fullscreen]);
+  }, [isFullscreen]);
 
   // 离开剧场（横屏 / 全屏 / 下载管理）时收起移动端浮层
   useEffect(() => {
@@ -847,11 +1175,13 @@ export default function Drama() {
     if (episodesOpen) setRightCardOpen(false);
   }, [episodesOpen]);
 
-  // 选集面板关闭时退出下载选择；下载任务本身仍在后台继续
+  // 选集面板关闭时退出下载选择；下载任务本身仍在后台继续。浏览季回到当前播放季。
   useEffect(() => {
     if (episodesOpen) return;
     setDownloadMode(false);
     setDownloadSelected(new Set());
+    setEpisodePanelSeasonId('');
+    setEpisodePanelSeasonError('');
   }, [episodesOpen]);
 
   // 探索卡：页面够宽收成右缘竖签；不够宽时保持半隐、点击才弹出
@@ -873,7 +1203,7 @@ export default function Drama() {
 
   // 点击弹出的探索卡没有遮罩：点页面其它位置时顺手收回，别的功能照常可点
   useEffect(() => {
-    if (!rightCardOpen || (autoExplore && !fullscreen)) return undefined;
+    if (!rightCardOpen || (autoExplore && !isFullscreen)) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest('.drama-right-card')) return;
@@ -881,7 +1211,7 @@ export default function Drama() {
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [rightCardOpen, autoExplore, fullscreen]);
+  }, [rightCardOpen, autoExplore, isFullscreen]);
 
   useEffect(() => {
     const videoId = data?.videoId || '';
@@ -963,6 +1293,7 @@ export default function Drama() {
       chromeTimerRef.current = undefined;
       return;
     }
+    // chrome 隐藏时右侧切集条跟控制条一起收（CSS 驱动），这里只管计时。
     chromeTimerRef.current = window.setTimeout(() => setChromeHidden(true), 3600);
   }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
 
@@ -974,12 +1305,12 @@ export default function Drama() {
     setChromeHidden(true);
   }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
 
-  // 全屏侧栏内移动/操作也算唤醒：同时重置页面 chrome 与控制条计时，避免侧栏用到一半跟着控制栏隐藏
+  // 全屏侧栏操作也唤醒 chrome 与控制条计时
   const wakeFullscreenSide = useCallback(() => {
-    if (!fullscreen) return;
+    if (!isFullscreen) return;
     wakeChrome();
     window.dispatchEvent(new Event('drama-controls-wake'));
-  }, [fullscreen, wakeChrome]);
+  }, [isFullscreen, wakeChrome]);
 
   // 播放页同样响应背景的指针动效：光斑跟随指针，封面底图轻微视差
   useEffect(() => {
@@ -1042,6 +1373,8 @@ export default function Drama() {
     return undefined;
   }, [theater, data?.videoId, wakeChrome]);
 
+
+
   // 用户主动打开再关掉浮层时亮出控制条；若面板是因切集而关闭，则保持沉浸不调起进度条
   useEffect(() => {
     const anyOpen = episodesOpen || mobileMoreOpen || mobileInfoOpen || playerPanelOpen;
@@ -1056,30 +1389,30 @@ export default function Drama() {
     return undefined;
   }, [episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen, switching, preparing, wakeChrome]);
 
-  // 进入全屏 / 全屏内切换横竖屏时立刻亮出控制栏和侧栏（不等鼠标移动）；
+  // 进入全屏（含短剧模式自动全屏）/ 全屏内切换横竖屏时立刻亮出控制栏和侧栏（不等鼠标移动）；
   // 用 ref 存最新的 wakeChrome，避免打开/关闭选集面板改变了回调身份又把控制条唤醒
   const wakeChromeRef = useRef(wakeChrome);
   wakeChromeRef.current = wakeChrome;
   useEffect(() => {
-    if (!fullscreen) return undefined;
+    if (!isFullscreen) return undefined;
     wakeChromeRef.current();
     window.dispatchEvent(new Event('drama-controls-wake'));
     return undefined;
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
   // 全屏横屏下简/探是浮层抽屉：点击抽屉和简/探开关以外的区域收起，避免挡住播放器后无法关闭
   useEffect(() => {
-    if (!fullscreen || portrait || !(fullLeftVisible || fullRightVisible)) return undefined;
+    if (!isFullscreen || portrait || !(fullLeftVisible || fullRightVisible)) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest('.drama-left-group, .drama-right-card, .drama-controls-top, .drama-inplayer-eps')) return;
+      if (target.closest('.drama-left-group, .drama-right-card, .drama-controls-top, .drama-inplayer-eps, .drama-player')) return;
       setFullLeftVisible(false);
       setFullRightVisible(false);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [fullscreen, portrait, fullLeftVisible, fullRightVisible]);
+  }, [isFullscreen, portrait, fullLeftVisible, fullRightVisible]);
 
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
@@ -1089,6 +1422,9 @@ export default function Drama() {
     prewarmKeyRef.current = '';
     const forceFirst = autoFirstSeriesRef.current === seriesId;
     autoFirstSeriesRef.current = '';
+    // 选集面板点别季集：用它指定的那一集，不要回落到本季上次进度
+    const navEpisode = pendingNavEpisodeRef.current;
+    pendingNavEpisodeRef.current = '';
     const pipNav = pipMode ? pipNavTargetRef.current : null;
     const matchedNav = pipNav && pipNav.seriesId === seriesId ? pipNav : null;
     if (matchedNav) pipNavTargetRef.current = null;
@@ -1105,7 +1441,9 @@ export default function Drama() {
       ? (pipTarget?.videoId
         ? { videoId: pipTarget.videoId, index: 1, time: pipTarget.time }
         : null)
-      : (forceFirst ? null : readProgress(seriesId));
+      : navEpisode
+        ? { videoId: navEpisode, index: 1, time: 0 }
+        : (forceFirst ? null : readProgress(seriesId));
     const bootQuality = pipMode ? (pipTarget?.quality || readQuality()) : readQuality();
     savedRef.current = saved;
     if (pipMode && pipTarget) {
@@ -1119,6 +1457,10 @@ export default function Drama() {
     setPortrait(readPortrait(seriesId) === true);
     setDownloadMode(false);
     setDownloadSelected(new Set());
+    setEpisodePanelSeasonId('');
+    setEpisodePanelSeasonsData({});
+    setEpisodePanelSeasonLoadingId('');
+    setEpisodePanelSeasonError('');
     setDownloaded(new Set());
     setCommentOpen(false);
     setEpisodesOpen(false);
@@ -1128,7 +1470,7 @@ export default function Drama() {
     setNovelMap(null);
     setNovelChapters([]);
     api
-      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || '') : saved?.videoId, bootQuality)
+      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || navEpisode || '') : (navEpisode || saved?.videoId || ''), bootQuality)
       .catch((err: Error) => {
         // 断网启动时上次进度可能停在没下载的集上；退回让后端从已缓存的第一集打开。
         if (!saved?.videoId || !/离线缓存/.test(String(err?.message || ''))) throw err;
@@ -1201,9 +1543,9 @@ export default function Drama() {
     };
   }, [seriesKey]);
 
-  // 打开选集面板时把当前集滚到列表中间
+  // 打开选集面板/切回正在播放的那一季时，把当前集滚到列表中间
   useEffect(() => {
-    if (!episodesOpen) return;
+    if (!episodesOpen || browsingSeasonId !== currentSeriesId) return;
     const timer = window.setTimeout(() => {
       const active = fsActiveEpRef.current;
       const scroller = active?.closest('.drama-fs-grid') as HTMLElement | null;
@@ -1214,7 +1556,7 @@ export default function Drama() {
       scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [episodesOpen, data?.index, data?.videoId]);
+  }, [episodesOpen, data?.index, data?.videoId, browsingSeasonId, currentSeriesId]);
 
   // 已缓存/旧缓存可能只有本地成品没有清晰度侧车；联网时按需补一次可选档位，
   // 拉到后直接合并到当前播放数据，用户不用退回设置页才能换画质。
@@ -1270,10 +1612,13 @@ export default function Drama() {
     });
   }, [data?.seriesId, data?.title, data?.cover, seriesKey, openSidebarTab]);
 
-  const downloadedIdsKey = downloadJob?.downloadedIds.join(',') || '';
+  const downloadedIdsKey = [
+    downloadJob?.downloadedIds.join(',') || '',
+    panelDownloadJobBySeason?.downloadedIds.join(',') || '',
+  ].filter(Boolean).join('|');
   useEffect(() => {
     if (!downloadedIdsKey) return;
-    const ids = downloadedIdsKey.split(',');
+    const ids = downloadedIdsKey.split(/[|,]/).filter(Boolean);
     setDownloaded((current) => {
       const next = new Set(current);
       ids.forEach((id) => next.add(id));
@@ -1310,17 +1655,22 @@ export default function Drama() {
     return () => {
       alive = false;
     };
-  }, [data?.videoId, downloadJob?.state, downloadedIdsKey, preparing, resolutionKey]);
+  }, [data?.videoId, downloadJob?.state, panelDownloadJobBySeason?.state, downloadedIdsKey, preparing, resolutionKey]);
 
   useEffect(() => {
-    if (!data || !downloadJob) return;
-    if (downloadJob.state === 'done' || downloadJob.state === 'error' || downloadJob.state === 'canceled') {
+    if (!data || !panelDownloadJobBySeason) return;
+    if (panelDownloadJobBySeason.state === 'done' || panelDownloadJobBySeason.state === 'error' || panelDownloadJobBySeason.state === 'canceled') {
+      const ids = browsingEpisodes.length
+        ? browsingEpisodes.map((episode) => episode.videoId)
+        : (browsingSeasonId === currentSeriesId ? data.episodes.map((episode) => episode.videoId) : []);
+      if (!ids.length) return;
       void refreshDownloaded(
-        data.episodes.map((episode) => episode.videoId),
-        downloadJob.quality || chosenDownloadQuality,
+        ids,
+        panelDownloadJobBySeason.quality || chosenDownloadQuality,
       ).catch(() => undefined);
     }
-  }, [preferredDownloadQuality, data?.seriesId, downloadJob?.quality, downloadJob?.state, refreshDownloaded]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preferredDownloadQuality, data?.seriesId, panelDownloadJobBySeason?.quality, panelDownloadJobBySeason?.state, refreshDownloaded, browsingSeasonData?.episodes, browsingSeasonId, currentSeriesId]);
 
   // 选集面板自己滚，切集后把当前集滚回可见区域
   useEffect(() => {
@@ -1512,6 +1862,10 @@ export default function Drama() {
     const currentPrefs = readDramaPlayerPrefs();
     url.searchParams.set('pipRate', String(currentPrefs.rate));
     url.searchParams.set('pipDanmaku', currentPrefs.danmakuOn ? '1' : '0');
+    const volumeState = usePlayerVolume.getState();
+    url.searchParams.set('pipVolume', String(volumeState.volume));
+    url.searchParams.set('pipMuted', volumeState.muted ? '1' : '0');
+    url.searchParams.set('pipLastAudible', String(volumeState.lastAudible || volumeState.volume));
     const ratio = data.width > 0 && data.height > 0
       ? data.width / data.height
       : (portrait ? 9 / 16 : 16 / 9);
@@ -1558,6 +1912,8 @@ export default function Drama() {
       playing: !!video && !video.paused && !video.ended,
       rate: prefs.rate,
       danmakuOn: prefs.danmakuOn,
+      quality,
+      effectiveQuality,
     };
     try {
       void bridge.goPipReport(JSON.stringify(payload));
@@ -1566,19 +1922,30 @@ export default function Drama() {
     }
   };
 
-  const applyMainPrefsFromPip = (rateValue?: number, danmakuValue?: boolean) => {
-    if (
-      typeof rateValue !== 'number'
-      || !Number.isFinite(rateValue)
-      || typeof danmakuValue !== 'boolean'
-    ) return;
-    const nextRate = Math.min(3, Math.max(0.5, rateValue));
+  const applyMainPrefsFromPip = (rateValue?: number, danmakuValue?: boolean, qualityValue?: string, effectiveValue?: string) => {
+    const hasRate = typeof rateValue === 'number' && Number.isFinite(rateValue);
+    const hasDanmaku = typeof danmakuValue === 'boolean';
+    const hasQuality = typeof qualityValue === 'string';
+    if (!hasRate && !hasDanmaku && !hasQuality) return;
+    const nextRate = hasRate ? Math.min(3, Math.max(0.5, rateValue as number)) : undefined;
     const prefs = readDramaPlayerPrefs();
-    if (Math.abs(prefs.rate - nextRate) > 0.001 || prefs.danmakuOn !== danmakuValue) {
-      patchDramaPlayerPrefs({ rate: nextRate, danmakuOn: danmakuValue });
+    const patch: { rate?: number; danmakuOn?: boolean } = {};
+    if (nextRate !== undefined && Math.abs(prefs.rate - nextRate) > 0.001) patch.rate = nextRate;
+    if (hasDanmaku && prefs.danmakuOn !== danmakuValue) patch.danmakuOn = danmakuValue;
+    if (Object.keys(patch).length) {
+      patchDramaPlayerPrefs(patch);
       window.dispatchEvent(new CustomEvent('fanqie:player-prefs', {
-        detail: { rate: nextRate, danmakuOn: danmakuValue },
+        detail: { ...patch, rate: patch.rate ?? rateValue, danmakuOn: patch.danmakuOn ?? danmakuValue },
       }));
+    }
+    if (hasQuality) {
+      const nextQuality = qualityValue as string;
+      if (nextQuality !== quality) {
+        // 独立窗口改了画质：主播放器同集换源并保持进度（pendingSeek 在 stream 切换里接住）。
+        pendingSeekRef.current = videoRef.current?.currentTime || 0;
+        changeQuality(nextQuality);
+      }
+      void effectiveValue;
     }
   };
 
@@ -1593,7 +1960,7 @@ export default function Drama() {
     if (!raw || typeof raw !== 'object') return;
     if (raw.type === 'closed') {
       const state = raw.state && typeof raw.state === 'object'
-        ? raw.state as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean }
+        ? raw.state as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string }
         : null;
       const wasMainPlay = pipCloseByMainPlayRef.current;
       pipCloseByMainPlayRef.current = false;
@@ -1602,7 +1969,7 @@ export default function Drama() {
       setNativePipActive(false);
       nativePipActiveRef.current = false;
       if (state) pipStateRef.current = state;
-      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn);
+      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
       if (!state?.videoId) return;
       const targetTime = Number(state.time) || 0;
       const targetSeries = String(state.seriesId || seriesId);
@@ -1622,12 +1989,14 @@ export default function Drama() {
       const el = videoRef.current;
       if (!el) return;
       if (targetTime > 0) el.currentTime = targetTime;
-      if (state.playing || wasMainPlay) void el.play().catch(() => undefined);
+      // 关闭时以独立窗口最后状态为准：它在播就续播，它已暂停就不播（wasMainPlay 为主窗点播后关窗的既有语义，单独处理）。
+      if (wasMainPlay) void el.play().catch(() => undefined);
+      else if (state.playing) void el.play().catch(() => undefined);
       return;
     }
-    const state = raw as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean };
+    const state = raw as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string };
     pipStateRef.current = state;
-    applyMainPrefsFromPip(state.rate, state.danmakuOn);
+    applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
     if (!nativePipActiveRef.current || !state.videoId) return;
     const pending = pipPendingTargetRef.current;
     if (pending && Date.now() - pending.at < 15000) {
@@ -1667,9 +2036,9 @@ export default function Drama() {
   const pipCommandRef = useRef<(payload: string) => void>(() => undefined);
   pipCommandRef.current = (payload: string) => {
     if (!pipMode) return;
-    let msg: { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean };
+    let msg: { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean; quality?: string; playing?: boolean };
     try {
-      msg = JSON.parse(payload) as { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean };
+      msg = JSON.parse(payload) as { type?: string; videoId?: string; seriesId?: string; time?: number; rate?: number; danmakuOn?: boolean; quality?: string; playing?: boolean };
     } catch {
       return;
     }
@@ -1683,6 +2052,19 @@ export default function Drama() {
       if (Object.keys(patch).length) {
         patchDramaPlayerPrefs(patch);
         window.dispatchEvent(new CustomEvent('fanqie:pip-prefs', { detail: patch }));
+      }
+      if (typeof msg.quality === 'string' && msg.quality !== quality) {
+        // 主窗体改画质时独立窗口同集换源并 seek 回当前进度（pendingSeek 在 onLoadedMetadata 接住）
+        const el = videoRef.current?.getVideoElement?.() ?? null;
+        pendingSeekRef.current = el && Number.isFinite(el.currentTime) ? el.currentTime : (videoRef.current?.currentTime || 0);
+        changeQuality(msg.quality);
+      }
+      if (typeof msg.playing === 'boolean') {
+        const el = videoRef.current;
+        if (el) {
+          if (msg.playing && el.paused) void el.play().catch(() => undefined);
+          if (!msg.playing && !el.paused) el.pause();
+        }
       }
       return;
     }
@@ -1732,15 +2114,23 @@ export default function Drama() {
     );
   }, [seriesId, pipMode]);
 
+  // 独立窗口（?pip=1）卸载时没有主窗体再关，直接结束本窗播放（与主窗体卸载关原生窗口的清理区分）。
   useEffect(() => {
-    if (pipMode) return undefined;
-    return () => {
-      if (nativePipActiveRef.current) {
-        nativePipActiveRef.current = false;
-        (window as unknown as { goPipClose?: () => void }).goPipClose?.();
-      }
-    };
+    if (!pipMode) return undefined;
+    return () => { videoRef.current?.pause(); };
   }, [pipMode]);
+
+  // 新开窗的 appState 可能还没水合：先用主窗带来的音量参数对齐 store，再让各链路同步（不广播、不回声）。
+  useEffect(() => {
+    if (!pipMode || !pipBoot) return;
+    if (pipBoot.volume == null && pipBoot.muted == null) return;
+    const current = usePlayerVolume.getState();
+    applyBootVolume({
+      volume: pipBoot.volume ?? current.volume,
+      muted: pipBoot.muted ?? current.muted,
+      lastAudible: pipBoot.lastAudible ?? pipBoot.volume ?? current.lastAudible,
+    });
+  }, [pipMode, pipBoot]);
 
   // 画中画窗口意外关闭（崩溃、系统关窗）时主窗体的 active 状态自愈，并按最后进度恢复。
   useEffect(() => {
@@ -1784,8 +2174,11 @@ export default function Drama() {
     persistWatch(v.currentTime, true);
   };
 
-  // 切清晰度：同一集换一条带 q 的流，实际换源与进度恢复由 streamSrc effect 统一处理。
+  // 切清晰度：同一集换一条带 q 的流，实际换源与进度恢复由 streamSrc effect 统一处理。换源前把当前进度记进 pendingSeek。
   const changeQuality = useCallback((next: string) => {
+    const cur = videoRef.current;
+    const curTime = cur?.getVideoElement?.()?.currentTime ?? cur?.currentTime ?? 0;
+    if (cur && Number.isFinite(curTime) && pendingSeekRef.current == null) pendingSeekRef.current = curTime;
     qualityFallbackRef.current = '';
     setVideoError('');
     setStreamChoice({
@@ -1794,7 +2187,13 @@ export default function Drama() {
     });
     setQuality(next);
     writeQuality(next);
-  }, [data?.videoId, resolutions]);
+    // 同步给独立画中画窗口：它那边同集换源并 seek 回当前进度。
+    if (!pipMode && nativePipBridge) {
+      (window as unknown as { goPipCommand?: (payload: string) => void }).goPipCommand?.(
+        JSON.stringify({ type: 'prefs', quality: next }),
+      );
+    }
+  }, [data?.videoId, resolutions, pipMode, nativePipBridge]);
 
   // 进度每 3 秒落一次盘，别给 localStorage 添麻烦。
   // 同时按实际播放墙钟累计观看时长，发送评论时回传 watch_duration。
@@ -2020,10 +2419,12 @@ export default function Drama() {
   }, [data?.seriesId, data?.videoId, data?.title, data?.index, data?.cover]);
 
   // 播放器区域滚轮切集。控制条、Popover、滑块上的滚轮留给控件自己。
+  // 短剧模式（最窄宽度）改用上下拖拽切集，窄屏不再依赖滚轮。
   useEffect(() => {
     const el = playerRef.current;
     if (!el || !data) return;
     const onWheel = (event: WheelEvent) => {
+      if (narrowMode) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('.drama-controls, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input')) return;
       if (Math.abs(event.deltaY) < 8) return;
@@ -2035,10 +2436,97 @@ export default function Drama() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [data, switchEpisodeByStep]);
+  }, [data, switchEpisodeByStep, narrowMode]);
 
-  // 触摸端上下滑，同样给 550ms 防抖；付费集不跳。
+  // 短剧模式拖拽切集（Pointer，鼠标/触屏共用）：上拉下一集、下滑上一集。
+  // 控件内起点不接管；已认定拖拽后 suppressClickRef 吞 click/dblclick；一次只切一集。
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  // 已认定竖直拖拽后，吞掉紧随其后的 click/dblclick，避免误暂停或误进全屏
+  const suppressClickRef = useRef(false);
+
+  const cancelDrag = useCallback(() => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setDragging(false);
+    setDragOffsetY(0);
+  }, []);
+
+  // 拉宽或弹窗打开时取消进行中的拖拽，避免画面卡在偏移位。
+  useEffect(() => {
+    if (!narrowMode || episodesOpen || mobileMoreOpen || mobileInfoOpen || commentOpen || switchOpen || narrationOpen || downloadMode) cancelDrag();
+  }, [narrowMode, episodesOpen, mobileMoreOpen, mobileInfoOpen, commentOpen, switchOpen, narrationOpen, downloadMode, cancelDrag]);
+
+  const onPlayerPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    // 新一轮指针交互开始：上一下拖拽留下的「吞 click」标记到此作废，不会吃掉正常点击
+    suppressClickRef.current = false;
+    if (!narrowMode || pipMode || episodesOpen || mobileMoreOpen || mobileInfoOpen || commentOpen || switchOpen || narrationOpen || downloadMode) return;
+    if (switching || preparing) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    // 控制条、进度条、选集面板、右侧切集条、弹幕输入、按钮、滑块：起点在控件内不接管。
+    if (target?.closest('.drama-controls, .drama-controls-progress, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, .drama-inplayer-eps, .drama-comment-row, .drama-mobile-dock, .drama-mobile-top, .drama-mobile-rail, button, input, textarea, select, a')) return;
+    if (dragRef.current) return;
+    wakeChrome();
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+    };
+    // 捕获后后续 move/up 都回到播放器，拖出画面再松手也不会丢事件
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  };
+
+  const onPlayerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.active) {
+      if (!dramaDragIsVerticalIntent(dy, dx)) return;
+      drag.active = true;
+      setDragging(true);
+    }
+    const host = playerRef.current;
+    const hostHeight = host?.clientHeight || 0;
+    setDragOffsetY(dramaDragFollowOffset(dy, hostHeight));
+    window.dispatchEvent(new Event('drama-controls-wake'));
+  };
+
+  const finishDrag = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const wasActive = drag.active;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (wasActive) suppressClickRef.current = true;
+    dragRef.current = null;
+    setDragging(false);
+    setDragOffsetY(0);
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+    if (cancelled || !wasActive) return;
+    window.dispatchEvent(new Event('drama-controls-wake'));
+    const direction = dramaDragDirection(dy, dx);
+    if (!direction) return;
+    const now = Date.now();
+    if (now - gestureLock.current < GESTURE_LOCK_MS) return;
+    gestureLock.current = now;
+    switchEpisodeByStep(direction === 'next' ? 1 : -1);
+  };
+
+  const onPlayerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => finishDrag(event, false);
+  const onPlayerPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => finishDrag(event, true);
+
+  // 宽屏触摸上下滑（防抖 550ms）；窄屏由 Pointer 拖拽接管，此处跳过避免重复切集。
   const onPlayerTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (narrowMode || dragRef.current) { touchStart.current = null; return; }
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input')) {
       touchStart.current = null;
@@ -2049,6 +2537,7 @@ export default function Drama() {
   };
 
   const onPlayerTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (narrowMode || dragRef.current) { touchStart.current = null; return; }
     const start = touchStart.current;
     touchStart.current = null;
     if (!start) return;
@@ -2071,31 +2560,34 @@ export default function Drama() {
   // MouseEvent.detail 是点击次数，第二下（detail=2）直接忽略，不重复切。
   const pausedBeforeClick = useRef<boolean | null>(null);
   const onPlayerClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (narrowMode && dragRef.current?.active) return;
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     if (event.detail > 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input, .ant-slider')) {
       return;
     }
-    // 拖拽选字、双击选词也会走到这里，用选区挡一下
+    // 选字/双击选词也会走到这里，用选区挡一下
     const selection = window.getSelection();
     if (selection && selection.toString().trim()) return;
 
     const video = videoRef.current;
     if (!video) return;
-    // 记下这一下之前的播放状态：万一接着来了第二下（双击），要还原成点之前的样子，
-    // 而不是再 toggle 一次——toggle 两次回到原点靠的是状态没被外部改动，不可靠。
+    // 记下点前状态，供双击还原（原逻辑保留）
     pausedBeforeClick.current = video.paused;
     if (video.paused) void video.play().catch(() => undefined);
     else video.pause();
   };
 
   const onPlayerDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (narrowMode && dragRef.current?.active) return;
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input, .ant-slider')) {
       return;
     }
     event.preventDefault();
-    // 把单击那一下切掉的播放状态还原到点之前
+    // 还原单击切掉的播放状态
     const video = videoRef.current;
     const before = pausedBeforeClick.current;
     if (video && before !== null) {
@@ -2190,11 +2682,9 @@ export default function Drama() {
     }
   };
 
-  const selectedDownloadEpisodes = data
-    ? data.episodes
-      .filter((episode) => !episode.needUnlock && downloadSelected.has(episode.videoId))
-      .sort((a, b) => a.index - b.index)
-    : [];
+  // 只含当前浏览季的勾选集；切季后批量下载只带当前季（切季本身不切播放）
+  const selectedDownloadEpisodes = [...downloadableSelectedEpisodes(browsingEpisodes, downloadSelected, browsingSeasonId)]
+    .sort((a, b) => a.index - b.index);
 
   const enterDownloadMode = () => {
     if (!data) return;
@@ -2203,16 +2693,22 @@ export default function Drama() {
     setEpisodesOpen(true);
     setRightCardOpen(false);
     setShortcutTipsOpen(false);
-    if (!downloading && !alreadyOpen) {
-      setDownloadSelected(new Set(
-        data.episodes
-          .filter((episode) => (
-            episode.index >= data.index
-            && !episode.needUnlock
-            && !downloaded.has(episode.videoId)
-          ))
-          .map((episode) => episode.videoId),
-      ));
+    if (!panelJobActive && !alreadyOpen) {
+      const seasonId = browsingSeasonId || seriesKey;
+      const sourceEpisodes = browsingEpisodes.length
+        ? browsingEpisodes
+        : (seasonId === currentSeriesId ? data.episodes : []);
+      const fromIndex = seasonId === currentSeriesId ? data.index : 1;
+      const picked = selectAllForSeason(
+        sourceEpisodes.filter((episode) => episode.index >= fromIndex),
+        seasonId,
+        panelCachedIds,
+      );
+      setDownloadSelected((current) => {
+        const next = clearSelectionForSeason(current, seasonId);
+        picked.forEach((key) => next.add(key));
+        return next;
+      });
     }
   };
 
@@ -2222,17 +2718,58 @@ export default function Drama() {
   };
 
   const toggleDownloadEpisode = (videoId: string) => {
-    if (downloading || downloaded.has(videoId)) return;
-    setDownloadSelected((current) => {
-      const next = new Set(current);
-      if (next.has(videoId)) next.delete(videoId);
-      else next.add(videoId);
-      return next;
-    });
+    if (panelJobActive || panelCachedIds.has(videoId)) return;
+    setDownloadSelected((current) => toggleDownloadSelection(current, browsingSeasonId, videoId));
+  };
+
+  // 切浏览季：只拉该季分集列表，不切播放；点具体集才切季（见面板 onClick）
+  const browseEpisodeSeason = (targetSeriesId: string) => {
+    const id = String(targetSeriesId || '').trim();
+    if (!id || id === browsingSeasonId) return;
+    setEpisodePanelSeasonId(id);
+    setEpisodePanelSeasonError('');
+    if (id === currentSeriesId) {
+      if (data?.episodes?.length) {
+        void refreshDownloaded(data.episodes.map((e) => e.videoId)).catch(() => undefined);
+      }
+      return;
+    }
+    const cached = episodePanelSeasonsData[id];
+    if (cached) {
+      if (cached.episodes.length) {
+        const jobQuality = useDramaDownloads.getState().jobs[id]?.quality;
+        void refreshDownloaded(cached.episodes.map((e) => e.videoId), jobQuality).catch(() => undefined);
+      }
+      return;
+    }
+    setEpisodePanelSeasonLoadingId(id);
+    api
+      .dramaPlay(id, '', readQuality())
+      .then((res) => {
+        const season: EpisodeSeason = {
+          seriesId: res.seriesId || id,
+          label: dramaSeasonLabel(res.title || ''),
+          title: res.title || id,
+          cover: res.cover || '',
+          episodes: res.episodes || [],
+          episodeCount: res.episodeCount || res.episodes?.length || 0,
+        };
+        setEpisodePanelSeasonsData((prev) => (prev[id] ? prev : { ...prev, [id]: season }));
+        const jobQuality = useDramaDownloads.getState().jobs[id]?.quality;
+        void refreshDownloaded(season.episodes.map((e) => e.videoId), jobQuality).catch(() => undefined);
+      })
+      .catch(() => {
+        if (browsingSeasonIdRef.current === id) {
+          setEpisodePanelSeasonError('这一季的分集暂时拉不出来，换回当前季或稍后再试');
+        }
+      })
+      .finally(() => {
+        setEpisodePanelSeasonLoadingId((prev) => (prev === id ? '' : prev));
+      });
   };
 
   const stopDownloads = () => {
-    if (seriesKey) stopDownloadTask(seriesKey);
+    if (browsingSeasonId) stopDownloadTask(browsingSeasonId);
   };
 
   const changeDownloadQuality = (next: string) => {
@@ -2242,19 +2779,26 @@ export default function Drama() {
       || next
       || data.defaultResolution
       || '';
-    void refreshDownloaded(data.episodes.map((episode) => episode.videoId), qualityNext)
+    const ids = browsingEpisodes.map((episode) => episode.videoId);
+    if (!ids.length) return;
+    void refreshDownloaded(ids, qualityNext)
       .catch(() => undefined);
   };
 
   const startDownloads = async () => {
-    if (!data || downloading || selectedDownloadEpisodes.length === 0) return;
+    if (!data || panelJobActive || selectedDownloadEpisodes.length === 0) return;
     const episodes = selectedDownloadEpisodes;
+    // 任务绑浏览季的剧 id：下载页点开回到那一季，而不是当前播放季
+    const targetSeriesId = browsingSeasonId || seriesKey;
+    const targetTitle = browsingSeasonData?.title || data.title;
+    const targetCover = browsingSeasonId === currentSeriesId ? data.cover : (browsingSeasonData?.cover || '');
+    const targetEpisodeCount = browsingSeasonData?.episodeCount || episodes.length;
     const qualityForDownload = preferredDownloadQuality;
     await startDownloadTask({
-      seriesId: seriesKey,
-      title: data.title,
-      cover: data.cover,
-      episodeCount: data.episodeCount || data.episodes.length,
+      seriesId: targetSeriesId,
+      title: targetTitle,
+      cover: targetCover,
+      episodeCount: targetEpisodeCount,
       quality: qualityForDownload,
       episodes: episodes.map((episode) => ({
         videoId: episode.videoId,
@@ -2263,9 +2807,22 @@ export default function Drama() {
       })),
     });
     await refreshDownloaded(
-      data.episodes.map((episode) => episode.videoId),
+      episodes.map((episode) => episode.videoId),
       qualityForDownload,
     ).catch(() => undefined);
+  };
+
+  const playBrowsedEpisode = (episodeVideoId: string) => {
+    setEpisodesOpen(false);
+    setShortcutTipsOpen(false);
+    if (!episodeVideoId) return;
+    if (browsingSeasonId === currentSeriesId) {
+      if (episodeVideoId !== data?.videoId) playEpisode(episodeVideoId);
+      return;
+    }
+    // 别季一集：切到该季后按所点 videoId 起播
+    pendingNavEpisodeRef.current = episodeVideoId;
+    nav(`/drama/${encodeURIComponent(browsingSeasonId)}`);
   };
 
   // 播完自动下一集（付费集不自动跳，让用户自己点）
@@ -2418,11 +2975,11 @@ export default function Drama() {
       && !rightAdaptationIds.has(item.seriesId))
     .slice(0, 10);
   // 页面全宽（≥960）：左简介栏默认完整展开；右探索栏点开时把左栏挤走并压紧主区，关闭后左栏回来。
-  // 播放器全屏时左右侧栏由控制条「简 / 探」钮控制，默认跟随竖屏/横屏。
-  const exploreExpanded = fullscreen ? fullRightVisible : (autoExplore ? !wideExploreClosed : rightCardOpen);
-  const leftPanelExpanded = fullscreen ? fullLeftVisible : (!autoExplore || wideExploreClosed);
+  // 播放器全屏（含短剧模式）时左右侧栏由控制条「简 / 探」钮控制，默认跟随竖屏/横屏。
+  const exploreExpanded = isFullscreen ? fullRightVisible : (autoExplore ? !wideExploreClosed : rightCardOpen);
+  const leftPanelExpanded = isFullscreen ? fullLeftVisible : (!autoExplore || wideExploreClosed);
   const videoAspect = data?.width && data?.height ? data.width / data.height : 9 / 16;
-  const centeredLeftPan = theater && portrait && !fullscreen && !exploreExpanded;
+  const centeredLeftPan = theater && portrait && !isFullscreen && !exploreExpanded;
   const closeLeftView = useCallback(() => {
     setLeftViewOpen(false);
     setLeftViewShift(0);
@@ -2456,7 +3013,7 @@ export default function Drama() {
   useEffect(() => {
     setLeftViewOpen(false);
     setLeftViewShift(0);
-  }, [seriesId, fullscreen, portrait, exploreExpanded]);
+  }, [seriesId, isFullscreen, portrait, exploreExpanded]);
   useEffect(() => {
     if (!leftViewOpen) return undefined;
     const onResize = () => {
@@ -2684,23 +3241,23 @@ export default function Drama() {
     ? (novelChapterNo > 0 ? `本集原著 · 第 ${novelChapterNo} 章` : '本集原著')
     : '查看原著';
 
-  const downloadOverall = downloadJob
-    ? Math.min(100, Math.round(downloadJob.overall || (
-      ((downloadJob.done + downloadJob.failed + downloadJob.skipped)
-        + (downloading && downloadJob.percent > 0 && downloadJob.percent < 100
-          ? downloadJob.percent / 100
+  const downloadOverall = panelDownloadJobBySeason
+    ? Math.min(100, Math.round(panelDownloadJobBySeason.overall || (
+      ((panelDownloadJobBySeason.done + panelDownloadJobBySeason.failed + panelDownloadJobBySeason.skipped)
+        + (isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason.percent > 0 && panelDownloadJobBySeason.percent < 100
+          ? panelDownloadJobBySeason.percent / 100
           : 0))
-      / Math.max(1, downloadJob.total) * 100
+      / Math.max(1, panelDownloadJobBySeason.total) * 100
     )))
     : 0;
   const downloadStageText = (() => {
-    if (!downloadJob) return '';
-    if (downloadJob.state === 'queued') return '排队中';
-    if (downloadJob.state === 'paused') return '已暂停';
-    if (downloadJob.state === 'canceled') return '已停止';
-    if (downloadJob.state === 'error') return '下载失败';
-    if (downloadJob.state === 'done') return downloadJob.failed > 0 ? '部分完成' : '已完成';
-    switch (downloadJob.stage) {
+    if (!panelDownloadJobBySeason) return '';
+    if (panelDownloadJobBySeason.state === 'queued') return '排队中';
+    if (panelDownloadJobBySeason.state === 'paused') return '已暂停';
+    if (panelDownloadJobBySeason.state === 'canceled') return '已停止';
+    if (panelDownloadJobBySeason.state === 'error') return '下载失败';
+    if (panelDownloadJobBySeason.state === 'done') return panelDownloadJobBySeason.failed > 0 ? '部分完成' : '已完成';
+    switch (panelDownloadJobBySeason.stage) {
       case 'h264': return '转码 H.264';
       case 'checking': return '检查缓存';
       case 'waiting_transcode': return '等待准备';
@@ -2709,9 +3266,10 @@ export default function Drama() {
       default: return '下载中';
     }
   })();
-  const downloadRateText = downloading && downloadJob
-    ? taskSpeedText(downloadJob.speedBps, downloadJob.etaSec)
+  const downloadRateText = isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason
+    ? taskSpeedText(panelDownloadJobBySeason.speedBps, panelDownloadJobBySeason.etaSec)
     : '';
+  const panelQualityJob = panelDownloadJobBySeason ?? downloadJob;
   const downloadQualityOptions = (() => {
     const options: { value: string; label: string }[] = [];
     const seen = new Set<string>();
@@ -2725,7 +3283,7 @@ export default function Drama() {
       add(item.label, item.label);
     });
     DRAMA_QUALITY_OPTIONS.forEach((item) => add(item.value, item.label));
-    if (downloadJob?.quality) add(downloadJob.quality, downloadJob.quality);
+    if (panelQualityJob?.quality) add(panelQualityJob.quality, panelQualityJob.quality);
     return options;
   })();
   const prepPercent = wasmProgress != null
@@ -2823,25 +3381,50 @@ export default function Drama() {
         <span>
           {downloadMode
             ? `已选 ${selectedDownloadEpisodes.length} 集`
-            : `看到 ${drama.index} / ${totalEpisodes}`}
+            : browsingSeasonId === currentSeriesId
+              ? `看到 ${drama.index} / ${totalEpisodes}`
+              : `第 ${seasonLabelFor(browsingSeason || { label: '' }, browsingSeasonIndex)} · 共 ${browsingSeasonData?.episodeCount || browsingEpisodes.length} 集`}
         </span>
       </div>
+      {episodePanelSeasonList.length >= 2 && (
+        <SeasonScrollStrip activeKey={browsingSeasonId}>
+          {episodePanelSeasonList.map((season, seasonIndex) => {
+            const isBrowsing = season.seriesId === browsingSeasonId;
+            const isPlaying = season.seriesId === currentSeriesId;
+            const label = seasonLabelFor(season, seasonIndex);
+            return (
+              <button
+                key={season.seriesId}
+                type="button"
+                role="tab"
+                aria-selected={isBrowsing}
+                className={`drama-fs-season-chip${isBrowsing ? ' active' : ''}${isPlaying ? ' is-playing' : ''}`}
+                title={`${season.title}${isPlaying ? '（正在播放）' : ''}`}
+                onClick={() => browseEpisodeSeason(season.seriesId)}
+              >
+                {label}
+                {isPlaying && <span className="drama-fs-season-dot" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </SeasonScrollStrip>
+      )}
       {downloadMode && (
         <div className="drama-download-tools drama-sheet-download-tools">
           <div className="drama-download-status">
-            {downloadJob ? (
+            {panelDownloadJobBySeason ? (
               <span>
                 {downloadStageText}
                 {' · '}
-                <b>{downloadJob.done + downloadJob.skipped}/{downloadJob.total}</b> 集
-                {downloadJob.skipped ? ` · 跳过 ${downloadJob.skipped}` : ''}
+                <b>{panelDownloadJobBySeason.done + panelDownloadJobBySeason.skipped}/{panelDownloadJobBySeason.total}</b> 集
+                {panelDownloadJobBySeason.skipped ? ` · 跳过 ${panelDownloadJobBySeason.skipped}` : ''}
               </span>
             ) : (
               <span>已选 <b>{selectedDownloadEpisodes.length}</b> 集</span>
             )}
             {downloadProgress && (
               <span>
-                {downloadJob?.failed ? `失败 ${downloadJob.failed} 集` : `${downloadOverall}%`}
+                {panelDownloadJobBySeason?.failed ? `失败 ${panelDownloadJobBySeason.failed} 集` : `${downloadOverall}%`}
               </span>
             )}
           </div>
@@ -2853,62 +3436,63 @@ export default function Drama() {
           {downloadRateText && (
             <div className="drama-download-rate">
               {downloadRateText}
-              {downloadJob?.quality ? ` · ${downloadJob.quality}` : ''}
+              {panelDownloadJobBySeason?.quality ? ` · ${panelDownloadJobBySeason.quality}` : ''}
             </div>
           )}
-          {downloadJob && !downloading && downloadJob.state !== 'done' && downloadJob.message && (
-            <div className="drama-download-note">{downloadJob.message}</div>
+          {panelDownloadJobBySeason && !isDramaJobActive(panelDownloadJobBySeason) && panelDownloadJobBySeason.state !== 'done' && panelDownloadJobBySeason.message && (
+            <div className="drama-download-note">{panelDownloadJobBySeason.message}</div>
           )}
           <div className="drama-download-actions">
-            {downloading ? (
+            {isDramaJobActive(panelDownloadJobBySeason) ? (
               <>
                 <button type="button" className="danger" onClick={stopDownloads}>停止后续</button>
                 <button type="button" onClick={() => nav('/downloads')}>下载页</button>
               </>
             ) : (
               <>
-                {downloadJob && (downloadJob.state !== 'done' || downloadJob.failed > 0 || downloadJob.failedIds.length > 0) && (
+                {panelDownloadJobBySeason && (panelDownloadJobBySeason.state !== 'done' || panelDownloadJobBySeason.failed > 0 || panelDownloadJobBySeason.failedIds.length > 0) && (
                   <button
                     type="button"
                     className="primary"
-                    onClick={() => resumeDownloadTask(seriesKey)}
+                    onClick={() => resumeDownloadTask(browsingSeasonId)}
                   >
-                    {downloadJob.failed > 0 || downloadJob.failedIds.length > 0
+                    {panelDownloadJobBySeason.failed > 0 || panelDownloadJobBySeason.failedIds.length > 0
                       ? '重试失败'
-                      : downloadJob.state === 'paused'
+                      : panelDownloadJobBySeason.state === 'paused'
                         ? '继续下载'
                         : '恢复下载'}
                   </button>
                 )}
-                {downloadJob && (
+                {panelDownloadJobBySeason && (
                   <button type="button" onClick={() => nav('/downloads')}>下载页</button>
                 )}
-                {downloadJob && (
-                  <button type="button" onClick={() => removeDownloadTask(seriesKey)}>移除任务</button>
+                {panelDownloadJobBySeason && (
+                  <button type="button" onClick={() => removeDownloadTask(browsingSeasonId)}>移除任务</button>
                 )}
                 <button
                   type="button"
-                  onClick={() => setDownloadSelected(new Set(
-                    drama.episodes
-                      .filter((episode) => !episode.needUnlock && !downloaded.has(episode.videoId))
-                      .map((episode) => episode.videoId),
-                  ))}
+                  onClick={() => setDownloadSelected((current) => {
+                    const picked = selectAllForSeason(browsingEpisodes, browsingSeasonId, panelCachedIds);
+                    const next = clearSelectionForSeason(current, browsingSeasonId);
+                    picked.forEach((key) => next.add(key));
+                    return next;
+                  })}
                 >
                   全选
                 </button>
-                <button type="button" onClick={() => setDownloadSelected(new Set())}>清空</button>
+                <button type="button" onClick={() => setDownloadSelected((current) => clearSelectionForSeason(current, browsingSeasonId))}>清空</button>
                 <button
                   type="button"
                   className="primary"
                   disabled={selectedDownloadEpisodes.length === 0}
                   onClick={() => void startDownloads()}
                 >
-                  {downloadJob ? '下载所选' : '开始下载'}
+                  {panelDownloadJobBySeason ? '下载所选' : '开始下载'}
                 </button>
               </>
             )}
           </div>
-          {!downloading && (
+          {!isDramaJobActive(panelDownloadJobBySeason) && (
             <label className="drama-download-quality" title="离线保存所选清晰度的原始片源，不重新转码">
               <span>下载清晰度</span>
               <select
@@ -2925,53 +3509,71 @@ export default function Drama() {
         </div>
       )}
       <div className="drama-fs-grid" aria-label={downloadMode ? '选择要下载的剧集' : '剧集列表'}>
-        {drama.episodes.map((ep) => {
-          const selected = downloadMode && downloadSelected.has(ep.videoId);
-          const cached = downloaded.has(ep.videoId);
+        {episodePanelSeasonLoadingId === browsingSeasonId && browsingSeasonId !== currentSeriesId ? (
+          <div className="drama-fs-grid-note" role="status">正在拉这一季的分集…</div>
+        ) : browsingEpisodes.length ? browsingEpisodes.map((ep) => {
+          const isPlayingEp = browsingSeasonId === currentSeriesId && ep.videoId === drama.videoId;
+          const epState = downloadEpisodeState(ep.videoId, {
+            cached: panelCachedIds,
+            failedIds: panelDownloadJobBySeason?.failedIds,
+            downloadingIds: panelDownloadingIds,
+          });
+          const selected = downloadMode && downloadSelected.has(downloadSelectionKey(browsingSeasonId, ep.videoId));
+          const cached = epState === 'cached';
           return (
             <button
-              key={ep.videoId}
-              ref={ep.index === drama.index ? fsActiveEpRef : undefined}
+              key={`${browsingSeasonId}:${ep.videoId}`}
+              ref={isPlayingEp ? fsActiveEpRef : undefined}
               type="button"
               className={
                 'drama-fs-ep'
-                + (ep.index === drama.index ? ' active' : '')
-                + (ep.index < drama.index ? ' watched' : '')
+                + (isPlayingEp ? ' active' : '')
+                + (!isPlayingEp && browsingSeasonId === currentSeriesId && ep.index < drama.index ? ' watched' : '')
                 + (ep.needUnlock ? ' locked' : '')
                 + (selected ? ' selected' : '')
                 + (cached ? ' downloaded' : '')
+                + (epState === 'failed' ? ' ep-failed' : '')
+                + (epState === 'downloading' ? ' ep-downloading' : '')
               }
               disabled={ep.needUnlock}
               title={
                 ep.needUnlock
                   ? '这一集要解锁才能看'
-                  : downloadMode
-                    ? (cached ? '已下载到应用数据目录' : selected ? '取消选择这一集' : '选择这一集下载')
-                    : cached
-                      ? '已下载到应用数据目录'
-                      : `第 ${ep.index} 集`
+                  : cached
+                    ? '已下载到应用数据目录'
+                    : epState === 'failed'
+                      ? '这一集下载失败，可重试'
+                      : epState === 'downloading'
+                        ? '正在下载这一集'
+                        : downloadMode
+                          ? (selected ? '取消选择这一集' : '选择这一集下载')
+                          : `第 ${ep.index} 集`
               }
-              aria-label={`第 ${ep.index} 集${ep.index === drama.index ? '，正在播放' : ''}${cached ? '，已下载' : ''}`}
-              aria-current={ep.index === drama.index ? 'true' : undefined}
+              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}`}
+              aria-current={isPlayingEp ? 'true' : undefined}
               aria-pressed={downloadMode ? selected : undefined}
               onClick={() => {
                 if (downloadMode) {
                   toggleDownloadEpisode(ep.videoId);
                   return;
                 }
-                setEpisodesOpen(false);
-                setShortcutTipsOpen(false);
-                if (ep.videoId !== drama.videoId) playEpisode(ep.videoId);
+                playBrowsedEpisode(ep.videoId);
               }}
             >
-              {ep.index === drama.index && (
+              {isPlayingEp && (
                 <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
               )}
               {ep.index}
               {cached && <span className="drama-fs-ep-cache" aria-hidden="true" />}
+              {epState === 'failed' && !cached && <span className="drama-fs-ep-failed-dot" aria-hidden="true" />}
+              {epState === 'downloading' && !cached && <span className="drama-fs-ep-downloading-dot" aria-hidden="true" />}
             </button>
           );
-        })}
+        }) : (
+          <div className="drama-fs-grid-note" role="status">
+            {episodePanelSeasonError || '这一季暂时没有分集信息'}
+          </div>
+        )}
       </div>
       <footer className="drama-fs-foot">
         <button
@@ -3019,6 +3621,11 @@ export default function Drama() {
               busy={switching || preparing}
               initialRate={pipBoot?.rate ?? undefined}
               initialDanmakuOn={pipBoot?.danmakuOn ?? undefined}
+              resolutions={resolutions}
+              quality={quality}
+              effectiveQuality={effectiveQuality || data.defaultResolution || ''}
+              onQualityChange={changeQuality}
+              onPlayingReport={() => { pipReportRef.current(); }}
               onPrefsChange={() => {
                 pipReportRef.current();
               }}
@@ -3188,7 +3795,7 @@ export default function Drama() {
                   if (!leftViewOpen) openLeftView();
                   return;
                 }
-                if (fullscreen || !autoExplore || wideExploreClosed) return;
+                if (isFullscreen || !autoExplore || wideExploreClosed) return;
                 setWideExploreClosed(true);
               }}
               onPointerEnter={wakeFullscreenSide}
@@ -3210,7 +3817,7 @@ export default function Drama() {
                         if (!leftViewOpen) openLeftView();
                         return;
                       }
-                      if (fullscreen || !autoExplore || wideExploreClosed) return;
+                      if (isFullscreen || !autoExplore || wideExploreClosed) return;
                       setWideExploreClosed(true);
                     }}
                   >
@@ -3264,13 +3871,22 @@ export default function Drama() {
             <div
               key="player"
               ref={playerRef}
-              className={`drama-player${portrait ? ' portrait' : ''}${fullscreen ? ' fullscreen' : ''}${episodesOpen ? ' episodes-open' : ''}`}
+              className={`drama-player${portrait ? ' portrait' : ''}${isFullscreen ? ' fullscreen' : ''}${episodesOpen ? ' episodes-open' : ''}${dragging ? ' is-dragging' : ''}${narrowMode ? ' narrow-mode' : ''}`}
+              onPointerDown={onPlayerPointerDown}
+              onPointerMove={onPlayerPointerMove}
+              onPointerUp={onPlayerPointerUp}
+              onPointerCancel={onPlayerPointerCancel}
               onTouchStart={onPlayerTouchStart}
               onTouchEnd={onPlayerTouchEnd}
               onClick={onPlayerClick}
               onDoubleClick={onPlayerDoubleClick}
             >
-              <div ref={stageRef} className="drama-media-stage" />
+              <div
+                className="drama-drag-offset"
+                style={dragOffsetY !== 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
+              >
+                <div ref={stageRef} className="drama-media-stage" />
+              </div>
               {episodeIntro && (
                 <div
                   key={episodeIntro.key}
@@ -3285,8 +3901,8 @@ export default function Drama() {
                 videoRef={videoRef}
                 data={data}
                 portrait={portrait}
-                playerFullscreen={fullscreen && !inPageFullscreen}
-                inPageFullscreen={fullscreen && inPageFullscreen}
+                playerFullscreen={isPlayerFullscreen}
+                inPageFullscreen={isInPageFullscreen}
                 busy={switching || preparing}
                 resolutions={resolutions}
                 quality={quality}
@@ -3328,8 +3944,8 @@ onCommentOpenChange={setDanmakuRowOpen}
                 }}
                 leftSideVisible={fullLeftVisible}
                 rightSideVisible={fullRightVisible}
-                onToggleLeftSide={fullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
-                onToggleRightSide={fullscreen ? () => setFullRightVisible((value) => !value) : undefined}
+                onToggleLeftSide={isFullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
+                onToggleRightSide={isFullscreen ? () => setFullRightVisible((value) => !value) : undefined}
                 pipActive={nativePipBridge ? nativePipActive : undefined}
                 onTogglePip={nativePipBridge ? toggleNativePip : undefined}
                 onPlaybackPrefsChange={nativePipBridge && nativePipActive ? (patch) => {
@@ -3551,9 +4167,17 @@ onCommentOpenChange={setDanmakuRowOpen}
                   <button
                     type="button"
                     className="drama-mobile-fs"
-                    title="全屏"
-                    aria-label="全屏"
-                    onClick={togglePlayerFullscreen}
+                    title={narrowMode && isInPageFullscreen ? '退出全屏' : '全屏'}
+                    aria-label={narrowMode && isInPageFullscreen ? '退出全屏' : '全屏'}
+                    aria-pressed={narrowMode ? isInPageFullscreen : isPlayerFullscreen}
+                    onClick={() => {
+                      // 窄屏（短剧模式）只有这颗全屏钮可达：它跟着合成状态走，已全屏时点就是退出，不另开一套状态
+                      if (narrowMode) {
+                        toggleInPageFullscreen();
+                        return;
+                      }
+                      togglePlayerFullscreen();
+                    }}
                   >
                     <ExpandIcon />
                   </button>
@@ -3698,7 +4322,7 @@ onCommentOpenChange={setDanmakuRowOpen}
         </div>
       )}
 
-      {data && !theater && (fullscreen || portrait) && episodesOpen && (
+      {data && !theater && (isFullscreen || portrait) && episodesOpen && (
         <>
           <div
             className="drama-fs-backdrop"
@@ -3872,7 +4496,7 @@ onCommentOpenChange={setDanmakuRowOpen}
             onKeyDown={(event) => {
               if (exploreExpanded || (event.key !== 'Enter' && event.key !== ' ')) return;
               event.preventDefault();
-              if (autoExplore && !fullscreen) setWideExploreClosed(false);
+              if (autoExplore && !isFullscreen) setWideExploreClosed(false);
               else setRightCardOpen(true);
               setEpisodesOpen(false);
               setShortcutTipsOpen(false);
@@ -3880,7 +4504,7 @@ onCommentOpenChange={setDanmakuRowOpen}
             }}
             onClick={() => {
               if (exploreExpanded) return;
-              if (autoExplore && !fullscreen) setWideExploreClosed(false);
+              if (autoExplore && !isFullscreen) setWideExploreClosed(false);
               else setRightCardOpen(true);
               setEpisodesOpen(false);
               setShortcutTipsOpen(false);
@@ -3906,7 +4530,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                     className="drama-rc-close"
                     aria-label="关闭更多短剧"
                     onClick={() => {
-                      if (fullscreen) setFullRightVisible(false);
+                      if (isFullscreen) setFullRightVisible(false);
                       else if (autoExplore) setWideExploreClosed(true);
                       else setRightCardOpen(false);
                     }}
@@ -4115,7 +4739,7 @@ onCommentOpenChange={setDanmakuRowOpen}
           antdTheme={antdDramaTheme}
         />
       )}
-      {data && theater && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
+      {data && theater && !isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
         <>
           <button
             type="button"

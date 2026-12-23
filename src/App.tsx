@@ -3,10 +3,12 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import LoginModal from './components/LoginModal';
 import MiniPlayer from './components/MiniPlayer';
+import DramaInPagePip, { DRAMA_INPAGE_PIP_CSS } from './components/DramaInPagePip';
 import AppBackground from './components/AppBackground';
 import AppFullscreenHotspot from './components/AppFullscreenHotspot';
 import AppBackHotspot from './components/AppBackHotspot';
 import AppHistoryBridge from './components/AppHistoryBridge';
+import { initPipVolumeSync } from './services/pipVolumeSync';
 import * as api from './services/api';
 
 const Home = lazy(() => import('./pages/Home'));
@@ -32,6 +34,10 @@ export default function App() {
   const backgroundLocation = (
     location.state as { backgroundLocation?: typeof location } | null
   )?.backgroundLocation;
+
+  // 音量跨窗同步只装一次：单一事实源在 playerVolume store，这里负责「只有本地发起才广播 + 收端不回写」。
+  // 主窗与原生独立窗口各自是独立 realm，各装一次，页内浮窗/文档画中画与主窗同一 store 不需要额外同步。
+  useEffect(() => initPipVolumeSync(), []);
 
   // F11 是应用级快捷键：首页、书架、短剧、设置、阅读器都应能进出全屏
   useEffect(() => {
@@ -108,6 +114,8 @@ export default function App() {
           <Route path="/audio/:audioId" element={<Page><AudioNarrationPage /></Page>} />
         </Routes>
       )}
+      <style>{DRAMA_INPAGE_PIP_CSS}</style>
+      <DramaInPagePip />
       <MiniPlayer />
       <LoginModal />
     </>

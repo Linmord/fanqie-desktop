@@ -720,11 +720,19 @@
   /* 选集抽屉挂在画布层、覆盖整窗（全屏），从底部上滑 */
   .drama-page .drama-fs-drawer.theater-sheet {
     width: 100%;
+    margin-left: auto;
+    margin-right: auto;
     height: 100%;
     max-height: none;
     padding: 34px 18px calc(16px + env(safe-area-inset-bottom, 0px));
     border: 0;
     border-radius: 0;
+  }
+
+  /* 竖屏：抽屉宽度与播放器同一表达式（min(100%, 100dvh * 9 / 16)），
+     窗口比 9:16 更高时抽屉跟着画布收窄，不再比画布宽出两侧背景 */
+  .drama-page.theater-mode.portrait-mode .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    width: min(100%, calc(100dvh * 9 / 16));
   }
 
   .drama-page .drama-fs-drawer.theater-sheet .drama-fs-grid {
@@ -764,6 +772,9 @@
     pointer-events: none;
     transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0.2s;
   }
+
+  /* 短剧模式：右侧切集条跟 chrome 一起隐现，这里不再做任何保留/复位覆盖，
+     drama-theater.css 里的 `.chrome-hidden .drama-ep-rail` 规则在窄屏同样生效。 */
 
   .drama-main.chrome-hidden .drama-mobile-top > *,
   .drama-main.chrome-hidden .drama-mobile-rail > *,
