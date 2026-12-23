@@ -3,50 +3,52 @@ import { useEffect, useRef, type RefObject } from 'react';
 /**
  * 加速度滚动纯函数 + DOM 挂接：速度 → 增量加成、松手惯性衰减。
  *
- * 公式：倍率 = 1 + clamp((|速度|−150)/(2000−150), 0, 1)^1.6 × 6（范围 1×–7×）；
- * - 慢速区（<150px/s）严格 1×，微调/慢滚原样；
- * - 幂曲线（1.6 次）让中速过渡柔和、高速段陡增，甩得明显快；
+ * 公式：倍率 = 1 + clamp((|速度|−100)/(1500−100), 0, 1)^2.0 × 11（范围 1×–12×）；
+ * - 慢速区（<100px/s）严格 1×，微调/慢滚原样；
+ * - 幂曲线（2.0 次）让中速过渡柔和、高速段陡增，甩得明显快；
  * - 滚轮速度用「事件间隔的瞬时速度 + EMA 状态累积」估，不依赖单帧窗口；
- *   连续加速会逐步逼近上限 7×，停顿 ≥180ms 自动回落重新起步。
- * 拖动松手惯性：≥250px/s 才进惯性，入口速度上限 6000px/s，半衰 140ms（每帧 ×0.5^(dt/140)），
- * 低于 50px/s 即停，单帧步长封顶 120px（防一帧跳屏）。
+ *   连续加速会逐步逼近上限 12×（第二拍即可到 10× 以上），停顿 ≥180ms 自动回落重新起步。
+ * 拖动松手惯性：≥250px/s 才进惯性，入口速度上限 9000px/s，半衰 190ms（每帧 ×0.5^(dt/190)），
+ * 低于 50px/s 即停，单帧步长封顶 200px（防一帧跳屏）。
+ * 本轮（Item 46）在 7× 档基础上再抬一档：门槛 150→100、满速 2000→1500、幂次 1.6→2.0、上限 7×→12×，
+ * 惯性 6000→9000px/s、半衰 140→190ms、单帧 120→200px；慢速区与触控板放行规则不变。
  * 纯函数集中于此便于单测（tests/velocity.test.mjs），DOM 接线只做引用与节流。
  * 小说滚动（.reader-body）与漫画上下条（.comic-strip）共用同一档曲线，不碰翻页/左右模式。
  * 加速仍经原生 scrollTop 写入，onScroll/懒加载/进度记录路径不变。
  */
 export const ACCEL = {
-  /** 慢速区上限 px/s：低于此速度严格 1×；依据：慢拨单格间隔通常 >180ms，会被 WHEEL_IDLE_RESET_MS 重置为 1×，150 只用来吃掉手抖级速度 */
-  SLOW_PX_S: 150,
-  /** 满加速速度 px/s：达到即倍率上限；依据：鼠标滚轮一格 100px、50ms 间隔即 2000px/s（约 20 格/秒的快拨），此时顶到 7× */
-  FULL_PX_S: 2000,
-  /** 倍率上限（7×）：视觉上要明显快于原生，同时低于「一事件一屏」的失控感 */
-  MAX_MULT: 7,
+  /** 慢速区上限 px/s：低于此速度严格 1×；依据：慢拨单格间隔通常 >180ms，已被 WHEEL_IDLE_RESET_MS 重置为 1×，100 只用来吃掉手抖级速度与极慢拨 */
+  SLOW_PX_S: 100,
+  /** 满加速速度 px/s：达到即倍率上限；依据：鼠标一格 100px、67ms 间隔（约 15 格/秒）即 1500px/s，此档已算「明显在快拨」，再往上无梯度可分辨 */
+  FULL_PX_S: 1500,
+  /** 倍率上限（12×）：手测 7× 仍不够快；12× 让连续快拨一次顶到约 1.2 屏/事件，仍留出单帧保险丝余量，不到「一事件飞好几屏」的失控感 */
+  MAX_MULT: 12,
   /** 倍率下限：慢速区恒为 1 */
   MIN_MULT: 1,
-  /** 曲线幂次（>1）：中速段缓升、高速段陡升，避免稍微滚快就猛跳 */
-  CURVE_POWER: 1.6,
+  /** 曲线幂次：2.0 让低速段缓升（400px/s 约 1.5×、800px/s 约 3.8×），只有真快拨（≥1200px/s）才陡升到 8×–12×，避免稍微滚快就猛跳 */
+  CURVE_POWER: 2.0,
   /** 拖动尾速估速窗口 ms：取最近 120ms 首尾位移斜率 */
   WINDOW_MS: 120,
   /** 松手前最后一次移动必须在此 ms 内，否则尾速不可信 */
   MOMENTUM_IDLE_MS: 90,
   /** 松手进惯性门槛 px/s：慢速松开精确停住，真甩动才续滑 */
   MOMENTUM_MIN_PX_S: 250,
-  /** 惯性入口速度上限 px/s：随甩动幅度增大，但封顶防止瞬移 */
-  MOMENTUM_MAX_PX_S: 6000,
-  /** 惯性指数衰减半衰期 ms：140ms 比旧 110ms 滑得更远，仍平滑不跳帧 */
-  MOMENTUM_HALF_LIFE_MS: 140,
-  /** 惯性最长动画毫秒：兜底避免长尾 */
-  MAX_MOMENTUM_MS: 1400,
+  /** 惯性入口速度上限 px/s：随甩动幅度增大，但封顶防止瞬移；9000px/s * 0.274 ≈ 2460px，够「一甩一屏多」 */
+  MOMENTUM_MAX_PX_S: 9000,
+  /** 惯性指数衰减半衰期 ms：190ms（旧 140ms）让长尾更明显，仍平滑不跳帧（60fps 每帧 ×0.94） */
+  MOMENTUM_HALF_LIFE_MS: 190,
+  /** 惯性最长动画毫秒：1800ms 兜底；9000px/s 衰减到 STOP 约需 1430ms，留余量不提前截断长尾 */
+  MAX_MOMENTUM_MS: 1800,
   /** 惯性速度下限 px/s：低于此值硬停，避免蠕动收尾 */
   STOP_PX_S: 50,
-  /** 一帧惯性最多走 px：单帧保险丝，防切后台回来一帧跳屏 */
-  MAX_FRAME_STEP_PX: 120,
+  /** 一帧惯性最多走 px：单帧保险丝，防切后台回来一帧跳屏；200 仍小于半屏，正常 60fps 下 9000px/s 只走 150px，不触发 */
+  MAX_FRAME_STEP_PX: 200,
   /** 滚轮相邻事件最小间隔 ms：防 0 间隔除零 */
   WHEEL_MIN_GAP_MS: 8,
   /** 滚轮停顿重置 ms：超过此间隔视为新一轮手势，当前事件从 1× 起步 */
   WHEEL_IDLE_RESET_MS: 180,
-  /** 滚轮速度 EMA 系数：连续事件按此权重向瞬时速度收敛（可累积到上限） */
-  WHEEL_VEL_ALPHA: 0.55,
+  /** 滚轮速度 EMA 系数：连续事件按此权重向瞬时速度收敛（可累积到上限）；0.6 让第二拍就到瞬时速度的 60%（快拨即顶 10× 以上），慢拨仍靠 180ms 停顿重置回 1× */
+  WHEEL_VEL_ALPHA: 0.6,
   /** 滚轮瞬时速度上限 px/s：防异常时间戳造成天量速度 */
   WHEEL_MAX_VEL_PX_S: 8000,
   /** 触控板判别：事件间隔 ≤28ms 视为细密流（鼠标滚轮物理档位间隔通常 ≥40ms） */
@@ -125,8 +127,8 @@ export function pruneSamples(samples: readonly Sample[], now: number, cfg = ACCE
   return win.length > 40 ? win.slice(-40) : win; // 封顶 40 防无限增长，120ms 窗口内足够
 }
 
-/** 惯性一帧的速度衰减：指数衰减，半衰 140ms。给定 dtMs 返回新速度。 */
-export function decayVelocity(velPxS: number, dtMs: number, cfg = ACCEL) { // 半衰 140ms 指数衰减
+/** 惯性一帧的速度衰减：指数衰减，半衰 190ms。给定 dtMs 返回新速度。 */
+export function decayVelocity(velPxS: number, dtMs: number, cfg = ACCEL) { // 半衰 190ms 指数衰减
   const v = safeNum(velPxS);
   if (v === 0) return 0;
   const dt = Math.max(0, safeNum(dtMs));
@@ -140,7 +142,7 @@ export function decayVelocity(velPxS: number, dtMs: number, cfg = ACCEL) { // �
  * 这里只做衰减与单帧步长封顶。
  * 返回 {step, nextVel, stopped}
  */
-export function momentumStep(velPxS: number, dtMs: number, cfg = ACCEL) { // 惯性一帧：衰减后步长封顶 120px
+export function momentumStep(velPxS: number, dtMs: number, cfg = ACCEL) { // 惯性一帧：衰减后步长封顶 200px
   const dt = clamp(safeNum(dtMs), 0, 50); // 单帧 dt 钳 50ms，切后台回来不跳跃
   const v = safeNum(velPxS);
   if (Math.abs(v) < cfg.STOP_PX_S) {
@@ -160,7 +162,7 @@ export function momentumStep(velPxS: number, dtMs: number, cfg = ACCEL) { // 惯
  * 松手该不该进惯性：速度够大才进；太小直接停（慢速微调精确收尾）。
  * 返回可用进入惯性的速度（钳到 [MOMENTUM_MIN, MOMENTUM_MAX]），不够则 0。
  */
-export function momentumEntryVelocity(velPxS: number, eventsAgoMs = 0, cfg = ACCEL) { // 松手门槛：≥250px/s 且末次移动 ≤90ms
+export function momentumEntryVelocity(velPxS: number, eventsAgoMs = 0, cfg = ACCEL) { // 松手门槛：≥250px/s 且末次移动 ≤90ms，入口钳 9000px/s
   const v = safeNum(velPxS);
   if (Math.abs(v) < cfg.MOMENTUM_MIN_PX_S) return 0; // 慢速松手不进惯性，精确停
   if (eventsAgoMs > cfg.MOMENTUM_IDLE_MS) return 0; // 末次移动太久远，尾速不可信
@@ -241,7 +243,7 @@ export function isTrackpadGesture(history: readonly WheelTick[], current: WheelT
 interface WheelAccelState { vel: number; lastAt: number; ticks: WheelTick[] }
 
 /**
- * 滚轮加速度接线：按事件间隔估瞬时速度并 EMA 累积到 7× 上限，慢速/停顿严格 1×；
+ * 滚轮加速度接线：按事件间隔估瞬时速度并 EMA 累积到 12× 上限，慢速/停顿严格 1×；
  * rAF 合并一帧内多次事件后写入 scrollTop（结果钳到容器范围）。
  * 触控板连续小增量（间隔 ≤28ms 且增量 ≤60px）放行原生平滑滚动，不参与加速累积。
  * - 只接管非 Ctrl/Meta 的滚轮（Ctrl 是缩放，交给 useReaderZoom）；
