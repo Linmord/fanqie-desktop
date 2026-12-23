@@ -3972,7 +3972,7 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   margin-bottom: 0;
 }
 
-/* ---------- 播放器右侧切集条：上一集 / 下一集常驻，原选集钮换横竖屏 ---------- */
+/* ---------- 播放器右侧切集条：上一集 / 下一集 / 切屏，随控制条显隐，原选集钮换横竖屏 ---------- */
 .drama-ep-rail-btn.drama-ep-rail-mode {
   margin-top: 8px;
   background: rgba(22, 22, 25, 0.86);
@@ -4891,23 +4891,14 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
 .drama-page.theater-mode .drama-player .drama-ep-rail {
   transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease;
 }
-@media (min-width: 761px) {
-  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player .drama-ep-rail,
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen):has(.drama-controls:not(.show)) .drama-ep-rail {
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transform: translate(8px, -50%);
-  }
-}
-/* 页内全屏/短剧模式：右侧切集条常驻；底部控制条仍自动隐藏。
-   选集打开时不渲染本条；弹幕层 pointer-events:none 不挡点击。 */
-.drama-page.theater-mode .drama-player .drama-ep-rail.is-always-visible {
-  opacity: 1 !important;
-  visibility: visible !important;
-  pointer-events: auto !important;
-  transform: translateY(-50%) !important;
-  z-index: 6;
+/* 不常驻：chrome 收起，或全屏下控制条未 show 时，切集条跟控制条一起淡出、不吃点击。
+   这两条故意不放进 @media：窄屏（≤760px 短剧模式）走的是同一套字段。 */
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player .drama-ep-rail,
+.drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen):has(.drama-controls:not(.show)) .drama-ep-rail {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(8px, -50%);
 }
 .drama-page.theater-mode .drama-player.is-dragging .drama-drag-offset {
   transition: none !important;
@@ -4916,9 +4907,9 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
 .drama-page.theater-mode .drama-player:not(.is-dragging) .drama-drag-offset {
   transition: transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
-/* 短剧模式（窄屏）右侧还有互动栏（收藏/评论/点赞/下载，宽约 56px），
-   切集条让开一列，两条竖排不重叠、各自可点。 */
-.drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail.is-always-visible {
+/* 短剧模式（窄屏）右侧还有互动栏（收藏/评论/点赞/下载，宽约 52px）：
+   两者现在只在唤醒时同一段时间里可见，切集条让开一列，竖排不互相压住。 */
+.drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail {
   right: 62px;
 }
 @media (prefers-reduced-motion: reduce) {
