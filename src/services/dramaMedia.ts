@@ -119,7 +119,6 @@ export class DramaPipPlayerImpl implements DramaPipPlayer {
   private rate = 1;
   private destroyed = false;
   private loadSeq = 0;
-  private blobUrl = '';
 
   constructor(onProgress: (percent: number | null) => void) {
     const signals = this.signals;
@@ -207,8 +206,6 @@ export class DramaPipPlayerImpl implements DramaPipPlayer {
     this.signals.abort();
     try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch { /* ignore */ }
     this.video.remove();
-    try { if (this.blobUrl) URL.revokeObjectURL(this.blobUrl); } catch { /* ignore */ }
-    this.blobUrl = '';
   }
 
   private listeners = new Map<string, Set<() => void>>();
