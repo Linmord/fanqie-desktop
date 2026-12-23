@@ -615,6 +615,13 @@ export default function Drama() {
   const pipSnapshot = useDramaPip((s) => s.snapshot);
   const pipSeq = useDramaPip((s) => s.seq);
 
+  // 页内浮窗还挂着 A 剧时进入 B 剧：A 的浮窗已因 onDramaPage 被静默隐藏销毁，store 必须同步作废。
+  // 否则 mode 仍停在 inpage/savedView 残留，B 离开短剧页时收窗被挡住，之后还会拿 A 的旧快照重新起播。
+  useEffect(() => {
+    if (!seriesId) return;
+    useDramaPip.getState().reconcileInPagePipForSeries(seriesId);
+  }, [seriesId]);
+
   const buildPipSnapshot = useCallback((playingOverride?: boolean): DramaPipSnapshot | null => {
     if (!data) return null;
     const prefs = readDramaPlayerPrefs();

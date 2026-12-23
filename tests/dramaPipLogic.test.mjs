@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applyRemotePipQuality,
   buildPipSnapshotLabel,
   clampPipRate,
   clampPipRect,
@@ -16,6 +17,7 @@ import {
   pipAspectRatio,
   resizePipFromCorner,
   shouldApplyVolumeEnvelope,
+  shouldResetInPagePipForSeries,
   volumeEnvelopeFromState,
 } from '../src/services/dramaPipLogic.ts';
 import { volumeStateFromStored } from '../src/services/playerVolumeLogic.ts';
@@ -211,4 +213,27 @@ test('窄小视口里切到竖屏比例也不低于最小尺寸、不越界', ()
   assert.ok(out.left >= 0 && out.top >= 0);
   assert.ok(out.left + out.width <= viewport.width + 1 && out.top + out.height <= viewport.height + 1, JSON.stringify(out));
   assert.ok(Math.abs(out.width / out.height - 9 / 16) < 0.02);
+});
+
+test('页内浮窗换剧清理条件：只有 inpage 且归属别的剧才作废', () => {
+  assert.equal(shouldResetInPagePipForSeries('inpage', { seriesId: 'A' }, 'B'), true);
+  assert.equal(shouldResetInPagePipForSeries('inpage', { seriesId: 'A' }, 'A'), false);
+  assert.equal(shouldResetInPagePipForSeries('inpage', null, 'B'), false);
+  assert.equal(shouldResetInPagePipForSeries('main', { seriesId: 'A' }, 'B'), false);
+  assert.equal(shouldResetInPagePipForSeries('native', { seriesId: 'A' }, 'B'), false);
+  assert.equal(shouldResetInPagePipForSeries('inpage', { seriesId: 'A' }, ''), false);
+});
+
+test('画中画画质回调经 ref 取最新值，首次渲染的旧闭包不会再生效', () => {
+  const calls = [];
+  const ref = { current: (quality) => calls.push(`old:${quality}`) };
+  assert.equal(applyRemotePipQuality(ref, '720p'), true);
+  // 换集后父组件传入新的 onQualityChange：ref.current 更新，effect 里仍是同一个 ref 对象
+  ref.current = (quality) => calls.push(`new:${quality}`);
+  assert.equal(applyRemotePipQuality(ref, '1080p'), true);
+  assert.deepEqual(calls, ['old:720p', 'new:1080p']);
+  // 非法入参 / 回调缺失都不调用
+  assert.equal(applyRemotePipQuality(ref, undefined), false);
+  assert.equal(applyRemotePipQuality({ current: null }, '720p'), false);
+  assert.equal(calls.length, 2);
 });
