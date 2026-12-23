@@ -94,6 +94,8 @@ import {
   downloadSelectionKey,
   episodePanelSeasons,
   seasonLabelFor,
+  seasonScrollHint,
+  seasonScrollStep,
   selectAllForSeason,
   toggleDownloadSelection,
   type EpisodeSeason,
@@ -285,6 +287,91 @@ function RcHScroll({
         aria-label={`${label}向右`}
         tabIndex={-1}
         disabled={!canRight}
+        onClick={() => step(1)}
+      >
+        <RightOutlined />
+      </button>
+    </div>
+  );
+}
+
+/** 选集面板的季条：不再露出横向滚动条，改成左右两侧的 ‹ › 指示器。
+ *  · 只有该方向还有没显示的季时才显示指示器（够宽时两侧都不出现、也不占位）
+ *  · 点一下翻一屏，仍能选到每一季；切季逻辑不在这里，只负责滚动 */
+function SeasonScrollStrip({
+  children,
+  activeKey = '',
+}: {
+  children: ReactNode;
+  activeKey?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [hint, setHint] = useState({ canLeft: false, canRight: false });
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = seasonScrollHint(el.scrollLeft, el.clientWidth, el.scrollWidth);
+    // 值没变就不换对象，避免 effect 每次重跑时白刷一轮
+    setHint((prev) => (prev.canLeft === next.canLeft && prev.canRight === next.canRight ? prev : next));
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+    };
+  }, [update, children]);
+  // 浏览季变了：把当前季胶囊滚进可见区，指示器跟着重算（切季不切播放，行为不变）
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const chip = el.querySelector('.drama-fs-season-chip.active') as HTMLElement | null;
+    if (!chip) return;
+    const chipRect = chip.getBoundingClientRect();
+    const barRect = el.getBoundingClientRect();
+    const pad = 8;
+    if (chipRect.left < barRect.left + pad) {
+      el.scrollLeft -= barRect.left + pad - chipRect.left;
+    } else if (chipRect.right > barRect.right - pad) {
+      el.scrollLeft += chipRect.right - barRect.right + pad;
+    }
+    update();
+  }, [activeKey, update]);
+  const step = (dir: number) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * seasonScrollStep(el.clientWidth), behavior: 'smooth' });
+  };
+  return (
+    <div className="drama-fs-season-nav">
+      <button
+        type="button"
+        className={`drama-fs-season-arrow is-left${hint.canLeft ? ' is-available' : ''}`}
+        aria-label="往前看更早的季"
+        title="往前看更早的季"
+        tabIndex={-1}
+        disabled={!hint.canLeft}
+        onClick={() => step(-1)}
+      >
+        <LeftOutlined />
+      </button>
+      <div ref={ref} className="drama-fs-season-bar" role="tablist" aria-label="选择季">
+        {children}
+      </div>
+      <button
+        type="button"
+        className={`drama-fs-season-arrow is-right${hint.canRight ? ' is-available' : ''}`}
+        aria-label="往后看更晚的季"
+        title="往后看更晚的季"
+        tabIndex={-1}
+        disabled={!hint.canRight}
         onClick={() => step(1)}
       >
         <RightOutlined />
@@ -2974,7 +3061,7 @@ export default function Drama() {
         </span>
       </div>
       {episodePanelSeasonList.length >= 2 && (
-        <div className="drama-fs-season-bar" role="tablist" aria-label="选择季">
+        <SeasonScrollStrip activeKey={browsingSeasonId}>
           {episodePanelSeasonList.map((season, seasonIndex) => {
             const isBrowsing = season.seriesId === browsingSeasonId;
             const isPlaying = season.seriesId === currentSeriesId;
@@ -2994,7 +3081,7 @@ export default function Drama() {
               </button>
             );
           })}
-        </div>
+        </SeasonScrollStrip>
       )}
       {downloadMode && (
         <div className="drama-download-tools drama-sheet-download-tools">

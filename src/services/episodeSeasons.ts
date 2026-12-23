@@ -120,6 +120,29 @@ export function clearSelectionForSeason(
   return out;
 }
 
+/** 季条横向滚动的可用方向：只有该方向还藏着没显示的季时才亮左右指示器。
+ *  edge 是「到头了」的容差（亚像素/圆角缩放），避免指示器闪烁。 */
+export function seasonScrollHint(
+  scrollLeft: number,
+  clientWidth: number,
+  scrollWidth: number,
+  edge = 4,
+): { canLeft: boolean; canRight: boolean } {
+  const left = Number.isFinite(scrollLeft) ? Math.max(0, scrollLeft) : 0;
+  const client = Number.isFinite(clientWidth) ? Math.max(0, clientWidth) : 0;
+  const total = Number.isFinite(scrollWidth) ? Math.max(0, scrollWidth) : 0;
+  return {
+    canLeft: left > edge,
+    canRight: left + client < total - edge,
+  };
+}
+
+/** 点一下左右指示器滚多远：约一屏的 72%，至少一个胶囊宽，别一格一格挪。 */
+export function seasonScrollStep(clientWidth: number, min = 120): number {
+  const client = Number.isFinite(clientWidth) ? Math.max(0, clientWidth) : 0;
+  return Math.max(min, Math.round(client * 0.72));
+}
+
 export type DownloadEpisodeState = 'cached' | 'failed' | 'downloading' | 'idle';
 
 export function downloadEpisodeState(

@@ -2114,17 +2114,91 @@
   cursor: not-allowed;
 }
 
-/* 系列剧季切换：只在 ≥2 季时渲染，胶囊横排可滚 */
-.drama-fs-season-bar {
+/* 系列剧季切换：只在 ≥2 季时渲染，胶囊横排；不再露出横向滚动条，
+   改用两侧 ‹ › 指示器（全装得下时两侧都不出现，也不占位） */
+.drama-fs-season-nav {
+  position: relative;
   display: flex;
   flex: none;
-  gap: 8px;
+  align-items: center;
   width: 100%;
   max-width: 980px;
+  min-width: 0;
   margin: 0 auto 10px;
-  padding-bottom: 2px;
+}
+
+.drama-fs-season-bar {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 2px 2px;
   overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.drama-fs-season-bar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 两侧指示器：绝对定位不占位，只在对应方向还有未显示的季时才可点 */
+.drama-fs-season-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 26px;
+  margin-top: -14px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(12, 13, 19, 0.86);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition: opacity 0.16s ease, background-color 0.16s ease;
+}
+
+.drama-fs-season-arrow.is-left {
+  left: 0;
+}
+
+.drama-fs-season-arrow.is-right {
+  right: 0;
+}
+
+.drama-fs-season-arrow.is-available {
+  opacity: 0.92;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.drama-fs-season-arrow.is-available:hover {
+  opacity: 1;
+  background: rgba(30, 32, 42, 0.96);
+}
+
+.drama-fs-season-arrow > svg {
+  width: 1em;
+  height: 1em;
 }
 
 .drama-fs-season-chip {
