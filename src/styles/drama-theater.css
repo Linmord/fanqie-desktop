@@ -4900,6 +4900,27 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
     transform: translate(8px, -50%);
   }
 }
+/* 页内全屏/短剧模式：右侧切集条常驻；底部控制条仍自动隐藏。
+   选集打开时不渲染本条；弹幕层 pointer-events:none 不挡点击。 */
+.drama-page.theater-mode .drama-player .drama-ep-rail.is-always-visible {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transform: translateY(-50%) !important;
+  z-index: 6;
+}
+.drama-page.theater-mode .drama-player.is-dragging .drama-drag-offset {
+  transition: none !important;
+  will-change: transform;
+}
+.drama-page.theater-mode .drama-player:not(.is-dragging) .drama-drag-offset {
+  transition: transform 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+/* 短剧模式（窄屏）右侧还有互动栏（收藏/评论/点赞/下载，宽约 56px），
+   切集条让开一列，两条竖排不重叠、各自可点。 */
+.drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail.is-always-visible {
+  right: 62px;
+}
 @media (prefers-reduced-motion: reduce) {
   .drama-page.theater-mode .drama-player .drama-ep-rail {
     transition: none;
@@ -4929,7 +4950,7 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
   }
 }
 
-/* ---------- 播放器页右上角热区：进播放器全屏 / 退出全屏 ---------- */
+/* ---------- 播放器页右上角热区：进播放器全屏 / 退出全屏（全屏时由 index.css 统一隐藏） ---------- */
 .drama-fs-hotzone {
   position: fixed;
   top: 0;

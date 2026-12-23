@@ -201,6 +201,18 @@
   touch-action: manipulation;
 }
 
+/* 短剧模式拖拽切集：手势交给 Pointer 事件。
+   只锁画面层：选集面板/弹幕输入/控制条在 drag-offset 之外，仍可正常滚动。 */
+.drama-player.narrow-mode .drama-drag-offset {
+  touch-action: none;
+}
+
+.drama-drag-offset {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
 .drama-media-stage {
   position: absolute;
   top: 50%;

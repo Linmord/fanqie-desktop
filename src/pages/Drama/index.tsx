@@ -96,11 +96,20 @@ import type {
 } from '@/types';
 import { imageSrc } from '@/utils/image';
 import { humanizeError, toastError, toastOk } from '@/utils/toast';
+import {
+  DRAMA_NARROW_MAX_WIDTH,
+  dramaDragDirection,
+  dramaDragFollowOffset,
+  dramaDragIsVerticalIntent,
+  dramaRailStaysVisible,
+  isDramaNarrowWidth,
+  resolveDramaFullscreen,
+} from '@/services/dramaNarrowMode';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
-const SWIPE_MIN_PX = 42;
+const SWIPE_MIN_PX = 42; // 宽屏触摸门槛；窄屏拖拽见 dramaNarrowMode
 
 function bindAudiobookMediaSession() {
   try {
@@ -358,10 +367,25 @@ export default function Drama() {
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [shortcutTipsOpen, setShortcutTipsOpen] = useState(false);
   const [autoNext, setAutoNext] = useState(() => readDramaPlayerPrefs().autoNext);
-  // 全屏布局：播放器铺满整个播放页。页内全屏只改这一层；播放器全屏还会同时进入窗体全屏。
+  // 全屏布局：页内全屏只铺满播放页；播放器全屏还切窗体全屏。
+  // 最窄宽度自动全屏只合成 effective*，不改手动位，拉宽即恢复。
   const [fullscreen, setFullscreen] = useState(false);
   const [inPageFullscreen, setInPageFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [narrowMode, setNarrowMode] = useState<boolean>(() => (
+    typeof window !== 'undefined' && isDramaNarrowWidth(window.innerWidth)
+  ));
+  // 短剧模式下手动退出后抑制本次自动合成；拉宽复位。
+  const [narrowAutoSuppressed, setNarrowAutoSuppressed] = useState(false);
+  const effectiveFullscreen = resolveDramaFullscreen({
+    manualFullscreen: fullscreen,
+    manualInPageFullscreen: inPageFullscreen,
+    narrowMode: narrowMode && !narrowAutoSuppressed,
+  });
+  const isFullscreen = effectiveFullscreen.fullscreen;
+  const isInPageFullscreen = effectiveFullscreen.inPageFullscreen;
+  const isPlayerFullscreen = effectiveFullscreen.playerFullscreen;
+  const railStaysVisible = dramaRailStaysVisible(effectiveFullscreen);
   // 播放器全屏内的左右侧栏：竖屏视频默认展开两侧，横屏默认关闭；由控制条「简 / 探」钮切换
   const [fullLeftVisible, setFullLeftVisible] = useState(false);
   const [fullRightVisible, setFullRightVisible] = useState(false);
@@ -721,11 +745,19 @@ export default function Drama() {
     void enterPlayerFullscreen();
   }, [fullscreen, inPageFullscreen, enterPlayerFullscreen, exitPlayerFullscreen]);
 
-  // 页内全屏：只让播放器铺满播放页，不切换窗体全屏。
+  // 页内全屏：只铺满播放页，不切窗体全屏。
+  // 短剧模式下点「退出页内全屏」抑制本次自动合成；手动全屏与自动态同源。
   const toggleInPageFullscreen = useCallback(() => {
     if (fullscreen && inPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
+      if (narrowMode) setNarrowAutoSuppressed(true);
+      return;
+    }
+    if (!fullscreen && narrowMode && isInPageFullscreen) {
+      setFullscreen(false);
+      setInPageFullscreen(false);
+      setNarrowAutoSuppressed(true);
       return;
     }
     if (fullscreen) {
@@ -734,22 +766,41 @@ export default function Drama() {
     }
     setInPageFullscreen(true);
     setFullscreen(true);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen]);
+    setNarrowAutoSuppressed(false);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
 
   const exitCurrentFullscreen = useCallback(() => {
-    if (!fullscreen) return;
+    if (narrowMode && isInPageFullscreen && !fullscreen) {
+      setNarrowAutoSuppressed(true);
+      return;
+    }
+    if (!fullscreen && !isFullscreen) return;
     if (inPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
+      if (narrowMode) setNarrowAutoSuppressed(true);
       return;
     }
     void exitPlayerFullscreen(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
 
   // 播放页右上角热区：只负责应用窗口的窗体全屏 / 退出窗体全屏。
   const toggleWindowFullscreen = () => {
     void api.toggleFullScreen().catch(() => undefined);
   };
+
+  // 最窄宽度→短剧模式：监听 760px 断点；初始最窄直接命中，拉宽恢复手动布局。
+  useEffect(() => {
+    const media = window.matchMedia(`(max-width: ${DRAMA_NARROW_MAX_WIDTH}px)`);
+    const sync = () => {
+      const next = media.matches;
+      setNarrowMode(next);
+      if (!next) setNarrowAutoSuppressed(false);
+    };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => () => {
     const session = fullscreenSessionRef.current;
@@ -768,8 +819,9 @@ export default function Drama() {
   }, []);
 
   // 全屏/选集/移动端浮层时按 Esc 逐层关闭，再退出播放器全屏；不碰应用窗口全屏。
+  // 短剧模式下 effective 全屏也算一层，Esc 退出后抑制自动合成（见 toggleInPageFullscreen）。
   useEffect(() => {
-    if (!fullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
+    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
       if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
@@ -801,37 +853,37 @@ export default function Drama() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [episodesOpen, fullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
+  }, [episodesOpen, isFullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
 
   // 退出全屏且不在竖屏模式时收起选集面板；竖屏窗口内仍保留。
   useEffect(() => {
-    if (!fullscreen && !portrait) {
+    if (!isFullscreen && !portrait) {
       setEpisodesOpen(false);
       setShortcutTipsOpen(false);
     }
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
   // 进入全屏或切换横竖屏时，侧栏默认跟随视频方向：竖屏两侧都开，横屏两侧都收
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!isFullscreen) return;
     setFullLeftVisible(portrait);
     setFullRightVisible(portrait);
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
-  // 全屏、选集抽屉或移动端浮层打开时隐藏全局热区，避免压住播放器自己的按钮；
+  // 全屏（含短剧模式自动全屏）、选集抽屉或移动端浮层打开时隐藏全局热区，避免压住播放器自己的按钮；
   // 普通剧场页保留左上角返回热区（右上全屏热区由 CSS 在剧场页隐藏，播放器自带全屏钮）。
   useEffect(() => {
-    if (!fullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode) return undefined;
+    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode) return undefined;
     document.body.classList.add('drama-immersive');
     return () => document.body.classList.remove('drama-immersive');
-  }, [downloadMode, episodesOpen, fullscreen, mobileInfoOpen, mobileMoreOpen]);
+  }, [downloadMode, episodesOpen, isFullscreen, mobileInfoOpen, mobileMoreOpen]);
 
-  // 播放器全屏 / 页内全屏时整屏画面盖住全局侧栏；单独标记，窄窗下也不能让侧栏折叠浮层穿透上来
+  // 播放器全屏 / 页内全屏（含短剧模式）时整屏画面盖住全局侧栏；单独标记，窄窗下也不能让侧栏折叠浮层穿透上来
   useEffect(() => {
-    if (!fullscreen) return undefined;
+    if (!isFullscreen) return undefined;
     document.body.classList.add('drama-fullscreen');
     return () => document.body.classList.remove('drama-fullscreen');
-  }, [fullscreen]);
+  }, [isFullscreen]);
 
   // 离开剧场（横屏 / 全屏 / 下载管理）时收起移动端浮层
   useEffect(() => {
@@ -873,7 +925,7 @@ export default function Drama() {
 
   // 点击弹出的探索卡没有遮罩：点页面其它位置时顺手收回，别的功能照常可点
   useEffect(() => {
-    if (!rightCardOpen || (autoExplore && !fullscreen)) return undefined;
+    if (!rightCardOpen || (autoExplore && !isFullscreen)) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest('.drama-right-card')) return;
@@ -881,7 +933,7 @@ export default function Drama() {
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [rightCardOpen, autoExplore, fullscreen]);
+  }, [rightCardOpen, autoExplore, isFullscreen]);
 
   useEffect(() => {
     const videoId = data?.videoId || '';
@@ -963,6 +1015,7 @@ export default function Drama() {
       chromeTimerRef.current = undefined;
       return;
     }
+    // chrome 隐藏只收底部浮层；全屏时右侧切集条由 CSS 常驻。
     chromeTimerRef.current = window.setTimeout(() => setChromeHidden(true), 3600);
   }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
 
@@ -974,12 +1027,12 @@ export default function Drama() {
     setChromeHidden(true);
   }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
 
-  // 全屏侧栏内移动/操作也算唤醒：同时重置页面 chrome 与控制条计时，避免侧栏用到一半跟着控制栏隐藏
+  // 全屏侧栏操作也唤醒 chrome 与控制条计时
   const wakeFullscreenSide = useCallback(() => {
-    if (!fullscreen) return;
+    if (!isFullscreen) return;
     wakeChrome();
     window.dispatchEvent(new Event('drama-controls-wake'));
-  }, [fullscreen, wakeChrome]);
+  }, [isFullscreen, wakeChrome]);
 
   // 播放页同样响应背景的指针动效：光斑跟随指针，封面底图轻微视差
   useEffect(() => {
@@ -1042,6 +1095,8 @@ export default function Drama() {
     return undefined;
   }, [theater, data?.videoId, wakeChrome]);
 
+
+
   // 用户主动打开再关掉浮层时亮出控制条；若面板是因切集而关闭，则保持沉浸不调起进度条
   useEffect(() => {
     const anyOpen = episodesOpen || mobileMoreOpen || mobileInfoOpen || playerPanelOpen;
@@ -1056,30 +1111,30 @@ export default function Drama() {
     return undefined;
   }, [episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen, switching, preparing, wakeChrome]);
 
-  // 进入全屏 / 全屏内切换横竖屏时立刻亮出控制栏和侧栏（不等鼠标移动）；
+  // 进入全屏（含短剧模式自动全屏）/ 全屏内切换横竖屏时立刻亮出控制栏和侧栏（不等鼠标移动）；
   // 用 ref 存最新的 wakeChrome，避免打开/关闭选集面板改变了回调身份又把控制条唤醒
   const wakeChromeRef = useRef(wakeChrome);
   wakeChromeRef.current = wakeChrome;
   useEffect(() => {
-    if (!fullscreen) return undefined;
+    if (!isFullscreen) return undefined;
     wakeChromeRef.current();
     window.dispatchEvent(new Event('drama-controls-wake'));
     return undefined;
-  }, [fullscreen, portrait]);
+  }, [isFullscreen, portrait]);
 
   // 全屏横屏下简/探是浮层抽屉：点击抽屉和简/探开关以外的区域收起，避免挡住播放器后无法关闭
   useEffect(() => {
-    if (!fullscreen || portrait || !(fullLeftVisible || fullRightVisible)) return undefined;
+    if (!isFullscreen || portrait || !(fullLeftVisible || fullRightVisible)) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (target.closest('.drama-left-group, .drama-right-card, .drama-controls-top, .drama-inplayer-eps')) return;
+      if (target.closest('.drama-left-group, .drama-right-card, .drama-controls-top, .drama-inplayer-eps, .drama-player')) return;
       setFullLeftVisible(false);
       setFullRightVisible(false);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [fullscreen, portrait, fullLeftVisible, fullRightVisible]);
+  }, [isFullscreen, portrait, fullLeftVisible, fullRightVisible]);
 
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
@@ -2020,10 +2075,12 @@ export default function Drama() {
   }, [data?.seriesId, data?.videoId, data?.title, data?.index, data?.cover]);
 
   // 播放器区域滚轮切集。控制条、Popover、滑块上的滚轮留给控件自己。
+  // 短剧模式（最窄宽度）改用上下拖拽切集，窄屏不再依赖滚轮。
   useEffect(() => {
     const el = playerRef.current;
     if (!el || !data) return;
     const onWheel = (event: WheelEvent) => {
+      if (narrowMode) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('.drama-controls, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input')) return;
       if (Math.abs(event.deltaY) < 8) return;
@@ -2035,10 +2092,97 @@ export default function Drama() {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [data, switchEpisodeByStep]);
+  }, [data, switchEpisodeByStep, narrowMode]);
 
-  // 触摸端上下滑，同样给 550ms 防抖；付费集不跳。
+  // 短剧模式拖拽切集（Pointer，鼠标/触屏共用）：上拉下一集、下滑上一集。
+  // 控件内起点不接管；已认定拖拽后 suppressClickRef 吞 click/dblclick；一次只切一集。
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+  } | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  // 已认定竖直拖拽后，吞掉紧随其后的 click/dblclick，避免误暂停或误进全屏
+  const suppressClickRef = useRef(false);
+
+  const cancelDrag = useCallback(() => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setDragging(false);
+    setDragOffsetY(0);
+  }, []);
+
+  // 拉宽或弹窗打开时取消进行中的拖拽，避免画面卡在偏移位。
+  useEffect(() => {
+    if (!narrowMode || episodesOpen || mobileMoreOpen || mobileInfoOpen || commentOpen || switchOpen || narrationOpen || downloadMode) cancelDrag();
+  }, [narrowMode, episodesOpen, mobileMoreOpen, mobileInfoOpen, commentOpen, switchOpen, narrationOpen, downloadMode, cancelDrag]);
+
+  const onPlayerPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    // 新一轮指针交互开始：上一下拖拽留下的「吞 click」标记到此作废，不会吃掉正常点击
+    suppressClickRef.current = false;
+    if (!narrowMode || pipMode || episodesOpen || mobileMoreOpen || mobileInfoOpen || commentOpen || switchOpen || narrationOpen || downloadMode) return;
+    if (switching || preparing) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    // 控制条、进度条、选集面板、右侧切集条、弹幕输入、按钮、滑块：起点在控件内不接管。
+    if (target?.closest('.drama-controls, .drama-controls-progress, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, .drama-inplayer-eps, .drama-comment-row, .drama-mobile-dock, .drama-mobile-top, .drama-mobile-rail, button, input, textarea, select, a')) return;
+    if (dragRef.current) return;
+    wakeChrome();
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+    };
+    // 捕获后后续 move/up 都回到播放器，拖出画面再松手也不会丢事件
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  };
+
+  const onPlayerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.active) {
+      if (!dramaDragIsVerticalIntent(dy, dx)) return;
+      drag.active = true;
+      setDragging(true);
+    }
+    const host = playerRef.current;
+    const hostHeight = host?.clientHeight || 0;
+    setDragOffsetY(dramaDragFollowOffset(dy, hostHeight));
+    window.dispatchEvent(new Event('drama-controls-wake'));
+  };
+
+  const finishDrag = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const wasActive = drag.active;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (wasActive) suppressClickRef.current = true;
+    dragRef.current = null;
+    setDragging(false);
+    setDragOffsetY(0);
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+    if (cancelled || !wasActive) return;
+    window.dispatchEvent(new Event('drama-controls-wake'));
+    const direction = dramaDragDirection(dy, dx);
+    if (!direction) return;
+    const now = Date.now();
+    if (now - gestureLock.current < GESTURE_LOCK_MS) return;
+    gestureLock.current = now;
+    switchEpisodeByStep(direction === 'next' ? 1 : -1);
+  };
+
+  const onPlayerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => finishDrag(event, false);
+  const onPlayerPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => finishDrag(event, true);
+
+  // 宽屏触摸上下滑（防抖 550ms）；窄屏由 Pointer 拖拽接管，此处跳过避免重复切集。
   const onPlayerTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (narrowMode || dragRef.current) { touchStart.current = null; return; }
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .ant-slider, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input')) {
       touchStart.current = null;
@@ -2049,6 +2193,7 @@ export default function Drama() {
   };
 
   const onPlayerTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (narrowMode || dragRef.current) { touchStart.current = null; return; }
     const start = touchStart.current;
     touchStart.current = null;
     if (!start) return;
@@ -2071,31 +2216,34 @@ export default function Drama() {
   // MouseEvent.detail 是点击次数，第二下（detail=2）直接忽略，不重复切。
   const pausedBeforeClick = useRef<boolean | null>(null);
   const onPlayerClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (narrowMode && dragRef.current?.active) return;
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     if (event.detail > 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input, .ant-slider')) {
       return;
     }
-    // 拖拽选字、双击选词也会走到这里，用选区挡一下
+    // 选字/双击选词也会走到这里，用选区挡一下
     const selection = window.getSelection();
     if (selection && selection.toString().trim()) return;
 
     const video = videoRef.current;
     if (!video) return;
-    // 记下这一下之前的播放状态：万一接着来了第二下（双击），要还原成点之前的样子，
-    // 而不是再 toggle 一次——toggle 两次回到原点靠的是状态没被外部改动，不可靠。
+    // 记下点前状态，供双击还原（原逻辑保留）
     pausedBeforeClick.current = video.paused;
     if (video.paused) void video.play().catch(() => undefined);
     else video.pause();
   };
 
   const onPlayerDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (narrowMode && dragRef.current?.active) return;
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input, .ant-slider')) {
       return;
     }
     event.preventDefault();
-    // 把单击那一下切掉的播放状态还原到点之前
+    // 还原单击切掉的播放状态
     const video = videoRef.current;
     const before = pausedBeforeClick.current;
     if (video && before !== null) {
@@ -2418,11 +2566,11 @@ export default function Drama() {
       && !rightAdaptationIds.has(item.seriesId))
     .slice(0, 10);
   // 页面全宽（≥960）：左简介栏默认完整展开；右探索栏点开时把左栏挤走并压紧主区，关闭后左栏回来。
-  // 播放器全屏时左右侧栏由控制条「简 / 探」钮控制，默认跟随竖屏/横屏。
-  const exploreExpanded = fullscreen ? fullRightVisible : (autoExplore ? !wideExploreClosed : rightCardOpen);
-  const leftPanelExpanded = fullscreen ? fullLeftVisible : (!autoExplore || wideExploreClosed);
+  // 播放器全屏（含短剧模式）时左右侧栏由控制条「简 / 探」钮控制，默认跟随竖屏/横屏。
+  const exploreExpanded = isFullscreen ? fullRightVisible : (autoExplore ? !wideExploreClosed : rightCardOpen);
+  const leftPanelExpanded = isFullscreen ? fullLeftVisible : (!autoExplore || wideExploreClosed);
   const videoAspect = data?.width && data?.height ? data.width / data.height : 9 / 16;
-  const centeredLeftPan = theater && portrait && !fullscreen && !exploreExpanded;
+  const centeredLeftPan = theater && portrait && !isFullscreen && !exploreExpanded;
   const closeLeftView = useCallback(() => {
     setLeftViewOpen(false);
     setLeftViewShift(0);
@@ -2456,7 +2604,7 @@ export default function Drama() {
   useEffect(() => {
     setLeftViewOpen(false);
     setLeftViewShift(0);
-  }, [seriesId, fullscreen, portrait, exploreExpanded]);
+  }, [seriesId, isFullscreen, portrait, exploreExpanded]);
   useEffect(() => {
     if (!leftViewOpen) return undefined;
     const onResize = () => {
@@ -3188,7 +3336,7 @@ export default function Drama() {
                   if (!leftViewOpen) openLeftView();
                   return;
                 }
-                if (fullscreen || !autoExplore || wideExploreClosed) return;
+                if (isFullscreen || !autoExplore || wideExploreClosed) return;
                 setWideExploreClosed(true);
               }}
               onPointerEnter={wakeFullscreenSide}
@@ -3210,7 +3358,7 @@ export default function Drama() {
                         if (!leftViewOpen) openLeftView();
                         return;
                       }
-                      if (fullscreen || !autoExplore || wideExploreClosed) return;
+                      if (isFullscreen || !autoExplore || wideExploreClosed) return;
                       setWideExploreClosed(true);
                     }}
                   >
@@ -3264,13 +3412,22 @@ export default function Drama() {
             <div
               key="player"
               ref={playerRef}
-              className={`drama-player${portrait ? ' portrait' : ''}${fullscreen ? ' fullscreen' : ''}${episodesOpen ? ' episodes-open' : ''}`}
+              className={`drama-player${portrait ? ' portrait' : ''}${isFullscreen ? ' fullscreen' : ''}${episodesOpen ? ' episodes-open' : ''}${dragging ? ' is-dragging' : ''}${narrowMode ? ' narrow-mode' : ''}`}
+              onPointerDown={onPlayerPointerDown}
+              onPointerMove={onPlayerPointerMove}
+              onPointerUp={onPlayerPointerUp}
+              onPointerCancel={onPlayerPointerCancel}
               onTouchStart={onPlayerTouchStart}
               onTouchEnd={onPlayerTouchEnd}
               onClick={onPlayerClick}
               onDoubleClick={onPlayerDoubleClick}
             >
-              <div ref={stageRef} className="drama-media-stage" />
+              <div
+                className="drama-drag-offset"
+                style={dragOffsetY !== 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
+              >
+                <div ref={stageRef} className="drama-media-stage" />
+              </div>
               {episodeIntro && (
                 <div
                   key={episodeIntro.key}
@@ -3285,8 +3442,8 @@ export default function Drama() {
                 videoRef={videoRef}
                 data={data}
                 portrait={portrait}
-                playerFullscreen={fullscreen && !inPageFullscreen}
-                inPageFullscreen={fullscreen && inPageFullscreen}
+                playerFullscreen={isPlayerFullscreen}
+                inPageFullscreen={isInPageFullscreen}
                 busy={switching || preparing}
                 resolutions={resolutions}
                 quality={quality}
@@ -3328,8 +3485,8 @@ onCommentOpenChange={setDanmakuRowOpen}
                 }}
                 leftSideVisible={fullLeftVisible}
                 rightSideVisible={fullRightVisible}
-                onToggleLeftSide={fullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
-                onToggleRightSide={fullscreen ? () => setFullRightVisible((value) => !value) : undefined}
+                onToggleLeftSide={isFullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
+                onToggleRightSide={isFullscreen ? () => setFullRightVisible((value) => !value) : undefined}
                 pipActive={nativePipBridge ? nativePipActive : undefined}
                 onTogglePip={nativePipBridge ? toggleNativePip : undefined}
                 onPlaybackPrefsChange={nativePipBridge && nativePipActive ? (patch) => {
@@ -3354,7 +3511,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                 </div>
               )}
               {!episodesOpen && (
-                <div className="drama-ep-rail" role="group" aria-label="切换剧集与横竖屏">
+                <div className={`drama-ep-rail${railStaysVisible ? ' is-always-visible' : ''}`} role="group" aria-label="切换剧集与横竖屏">
                   <button
                     type="button"
                     className="drama-ep-rail-btn"
@@ -3551,9 +3708,17 @@ onCommentOpenChange={setDanmakuRowOpen}
                   <button
                     type="button"
                     className="drama-mobile-fs"
-                    title="全屏"
-                    aria-label="全屏"
-                    onClick={togglePlayerFullscreen}
+                    title={narrowMode && isInPageFullscreen ? '退出全屏' : '全屏'}
+                    aria-label={narrowMode && isInPageFullscreen ? '退出全屏' : '全屏'}
+                    aria-pressed={narrowMode ? isInPageFullscreen : isPlayerFullscreen}
+                    onClick={() => {
+                      // 窄屏（短剧模式）只有这颗全屏钮可达：它跟着合成状态走，已全屏时点就是退出，不另开一套状态
+                      if (narrowMode) {
+                        toggleInPageFullscreen();
+                        return;
+                      }
+                      togglePlayerFullscreen();
+                    }}
                   >
                     <ExpandIcon />
                   </button>
@@ -3698,7 +3863,7 @@ onCommentOpenChange={setDanmakuRowOpen}
         </div>
       )}
 
-      {data && !theater && (fullscreen || portrait) && episodesOpen && (
+      {data && !theater && (isFullscreen || portrait) && episodesOpen && (
         <>
           <div
             className="drama-fs-backdrop"
@@ -3872,7 +4037,7 @@ onCommentOpenChange={setDanmakuRowOpen}
             onKeyDown={(event) => {
               if (exploreExpanded || (event.key !== 'Enter' && event.key !== ' ')) return;
               event.preventDefault();
-              if (autoExplore && !fullscreen) setWideExploreClosed(false);
+              if (autoExplore && !isFullscreen) setWideExploreClosed(false);
               else setRightCardOpen(true);
               setEpisodesOpen(false);
               setShortcutTipsOpen(false);
@@ -3880,7 +4045,7 @@ onCommentOpenChange={setDanmakuRowOpen}
             }}
             onClick={() => {
               if (exploreExpanded) return;
-              if (autoExplore && !fullscreen) setWideExploreClosed(false);
+              if (autoExplore && !isFullscreen) setWideExploreClosed(false);
               else setRightCardOpen(true);
               setEpisodesOpen(false);
               setShortcutTipsOpen(false);
@@ -3906,7 +4071,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                     className="drama-rc-close"
                     aria-label="关闭更多短剧"
                     onClick={() => {
-                      if (fullscreen) setFullRightVisible(false);
+                      if (isFullscreen) setFullRightVisible(false);
                       else if (autoExplore) setWideExploreClosed(true);
                       else setRightCardOpen(false);
                     }}
@@ -4115,7 +4280,7 @@ onCommentOpenChange={setDanmakuRowOpen}
           antdTheme={antdDramaTheme}
         />
       )}
-      {data && theater && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
+      {data && theater && !isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
         <>
           <button
             type="button"
