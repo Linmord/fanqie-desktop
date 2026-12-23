@@ -3,6 +3,27 @@ import { needsDramaH264Transcode } from './dramaTranscode';
 
 export { nativeHevcPlaybackSupported } from './dramaTranscode';
 
+export interface DramaPipPlayer {
+  /** 当前播放位置，秒（与 DramaMediaElement 一致，方便页内浮窗直接读取） */
+  currentTime: number;
+  duration: number;
+  paused: boolean;
+  ended: boolean;
+  volume: number;
+  muted: boolean;
+  play(): Promise<void>;
+  pause(): void;
+  load(): void;
+  seek(sec: number): void;
+  setVolume(v: number): void;
+  setMuted(m: boolean): void;
+  setRate(r: number): void;
+  dispose(): void;
+  detachVideo(): void;
+  on(event: string, listener: () => void): void;
+  clearListeners(): void;
+}
+
 export interface DramaMediaHandlers {
   onLoadedMetadata?: () => void;
   onCanPlay?: () => void;
@@ -14,6 +35,7 @@ export interface DramaMediaHandlers {
   onTranscodeProgress?: (percent: number | null) => void;
 }
 
+/** 外层可以把自己的 <video> 元素借给浮窗：传 host 后 DramaInPagePip 直接 appendChild 同一元素续播。 */
 export interface DramaMediaElement {
   currentTime: number;
   readonly duration: number;
@@ -32,6 +54,9 @@ export interface DramaMediaElement {
   closest(selector: string): Element | null;
   getVideoElement?(): HTMLVideoElement | null;
   setVideoPresentationHost?(host: HTMLElement | null): void;
+  moveToHost?(host: HTMLElement | null): void;
+  /** 页内浮窗专用：按快照在新 host 里重建一个独立播放器（不与主 player 共用元素，避免双画面）。 */
+  createPipPlayer?(source: string, host: HTMLElement): DramaPipPlayer | null;
 }
 
 type DramaSlideDirection = 'up' | 'down';
@@ -86,6 +111,124 @@ function dramaTarget(url: URL): { id: string; quality: string } | null {
   id = id.replace(/\.mp4$/i, '');
   if (!id) return null;
   return { id, quality: url.searchParams.get('q') || '' };
+}
+
+export class DramaPipPlayerImpl implements DramaPipPlayer {
+  private readonly video: HTMLVideoElement;
+  private readonly signals = new AbortController();
+  private rate = 1;
+  private destroyed = false;
+  private loadSeq = 0;
+  private blobUrl = '';
+
+  constructor(onProgress: (percent: number | null) => void) {
+    const signals = this.signals;
+    const video = document.createElement('video');
+    video.className = 'drama-video';
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.controls = false;
+    video.style.width = '100%';
+    video.style.height = '100%';
+    video.style.display = 'block';
+    video.style.background = 'transparent';
+    if (typeof window !== 'undefined' && 'documentPictureInPicture' in window) {
+      video.disablePictureInPicture = true;
+    }
+    this.video = video;
+    const signal = signals.signal;
+    video.addEventListener('playing', () => this.emit('playing'), { signal });
+    video.addEventListener('play', () => this.emit('played'), { signal });
+    video.addEventListener('pause', () => this.emit('paused'), { signal });
+    video.addEventListener('ended', () => this.emit('ended'), { signal });
+    video.addEventListener('seeking', () => this.emit('seeking'), { signal });
+    video.addEventListener('seeked', () => this.emit('seeked'), { signal });
+    video.addEventListener('volumechange', () => this.emit('volumeChange'), { signal });
+    video.addEventListener('error', () => { this.emitError(); }, { signal });
+    void onProgress;
+  }
+
+  get currentTime(): number {
+    const v = this.video.currentTime;
+    return Number.isFinite(v) ? v : 0;
+  }
+  get duration(): number {
+    const d = this.video.duration;
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  }
+  get paused(): boolean { return this.video.paused; }
+  get ended(): boolean { return this.video.ended; }
+  get volume(): number { return this.video.volume; }
+  get muted(): boolean { return this.video.muted; }
+
+  play(): Promise<void> {
+    const p = this.video.play();
+    return p.catch((err: unknown) => {
+      if (isAbortError(err)) return undefined;
+      if (err && typeof err === 'object' && (err as { name?: string }).name === 'NotAllowedError') return undefined;
+      throw err;
+    });
+  }
+  pause(): void { try { this.video.pause(); } catch { /* ignore */ } }
+  load(): void { /* 浮窗播放器由 loadSource 驱动 */ }
+  seek(sec: number): void { try { this.video.currentTime = Math.max(0, sec); } catch { /* ignore */ } }
+  setVolume(v: number): void { try { this.video.volume = clampVolume(v); } catch { /* ignore */ } }
+  setMuted(m: boolean): void { try { this.video.muted = !!m; } catch { /* ignore */ } }
+  setRate(r: number): void { this.rate = clampRate(r); try { this.video.playbackRate = this.rate; } catch { /* ignore */ } }
+
+  /** 浮窗专用：直接用原生 source 起播，不走 worker 转码链路之外的逻辑。 */
+  loadSource(source: string): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.video.src = source;
+    this.video.load();
+    return this.waitMetadata(seq);
+  }
+
+  getVideoElement(): HTMLVideoElement { return this.video; }
+
+  /** 供上层把原生 video 迁回主播放器舞台时调用 */
+  detachVideo(): void {
+    try { this.video.pause(); } catch { /* ignore */ }
+    this.video.remove();
+  }
+
+  dispose(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.signals.abort();
+    try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch { /* ignore */ }
+    this.video.remove();
+    try { if (this.blobUrl) URL.revokeObjectURL(this.blobUrl); } catch { /* ignore */ }
+    this.blobUrl = '';
+  }
+
+  private listeners = new Map<string, Set<() => void>>();
+  on(event: string, listener: () => void): void {
+    let set = this.listeners.get(event);
+    if (!set) { set = new Set(); this.listeners.set(event, set); }
+    set.add(listener);
+  }
+  clearListeners(): void { this.listeners.clear(); }
+  private emit(type: string): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const fn of [...set]) { try { fn(); } catch { /* ignore */ } }
+  }
+  private emitError(): void { this.emit('error'); }
+  private waitMetadata(seq: number): Promise<void> {
+    const video = this.video;
+    if (video.error) return Promise.reject(new Error(`video error ${video.error.code}`));
+    if (video.readyState >= 1 && video.videoWidth > 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const abort = new AbortController();
+      const cleanup = () => { abort.abort(); window.clearTimeout(timer); };
+      const finish = (err?: Error) => { cleanup(); if (err) reject(err); else if (!this.destroyed && seq === this.loadSeq) resolve(); else reject(new DOMException('Aborted', 'AbortError')); };
+      const timer = window.setTimeout(() => finish(new Error('video metadata timeout')), 30000);
+      const signal = abort.signal;
+      video.addEventListener('loadedmetadata', () => finish(), { once: true, signal });
+      video.addEventListener('error', () => finish(new Error(`video error ${video.error?.code || 0}`)), { once: true, signal });
+    });
+  }
 }
 
 class NativeVideoPlayer {
@@ -615,7 +758,8 @@ export class DramaMediaController implements DramaMediaElement {
     return this.player?.video ?? null;
   }
 
-  /** 把当前 video 挂到画中画窗口（host）或还原回播放器舞台（null）。 */
+  /** 把当前 video 挂到画中画窗口（host）或还原回播放器舞台（null）。
+   * DOM PiP 已改由 DramaControls 自己维护展示宿主，这里保留给兼容：只切换 controls 与布局。 */
   setVideoPresentationHost(host: HTMLElement | null): void {
     this.externalHost = host;
     const target = host || this.stage;
@@ -629,6 +773,22 @@ export class DramaMediaController implements DramaMediaElement {
     video.controls = !!host;
     if (host && wasPlaying && video.paused) void video.play().catch(() => undefined);
     if (!host) this.layout();
+  }
+
+  /** 页内浮窗 / DOM PiP 直接复用同一 <video> 元素。 */
+  moveToHost(host: HTMLElement | null): void {
+    this.setVideoPresentationHost(host);
+  }
+
+  /** 页内浮窗独立播放器：新建一个 NativeVideoPlayer 挂到浮窗 host，元素不与主播放器共用。 */
+  createPipPlayer(source: string, host: HTMLElement): DramaPipPlayer | null {
+    if (!host) return null;
+    // 用一个轻量包装：把 loadSource 的结果接到 DramaPipPlayer 接口上
+    const impl = new DramaPipPlayerImpl(() => undefined);
+    const video = impl.getVideoElement();
+    host.appendChild(video);
+    void impl.loadSource(source).catch(() => undefined);
+    return impl;
   }
 
   attach(host: HTMLElement, stage: HTMLElement) {
