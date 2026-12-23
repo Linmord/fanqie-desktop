@@ -174,13 +174,22 @@ export class DramaPipPlayerImpl implements DramaPipPlayer {
   seek(sec: number): void { try { this.video.currentTime = Math.max(0, sec); } catch { /* ignore */ } }
   setVolume(v: number): void { try { this.video.volume = clampVolume(v); } catch { /* ignore */ } }
   setMuted(m: boolean): void { try { this.video.muted = !!m; } catch { /* ignore */ } }
-  setRate(r: number): void { this.rate = clampRate(r); try { this.video.playbackRate = this.rate; } catch { /* ignore */ } }
+  setRate(r: number): void {
+    this.rate = clampRate(r);
+    try {
+      // defaultPlaybackRate 一并设上：load() 会按规范把 playbackRate 重置回 default，
+      // 只设 playbackRate 的话换源/重建后倍速就丢回 1x。
+      this.video.defaultPlaybackRate = this.rate;
+      this.video.playbackRate = this.rate;
+    } catch { /* ignore */ }
+  }
 
   /** 浮窗专用：直接用原生 source 起播，不走 worker 转码链路之外的逻辑。 */
   loadSource(source: string): Promise<void> {
     const seq = ++this.loadSeq;
     this.video.src = source;
     this.video.load();
+    this.setRate(this.rate);
     return this.waitMetadata(seq);
   }
 

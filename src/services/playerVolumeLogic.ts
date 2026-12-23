@@ -22,10 +22,12 @@ export function volumeStateFromStored(
   const rawVolume = typeof volume === 'number' ? clampPlayerVolume(volume, 1) : 1;
   const rawLast = typeof lastAudible === 'number' ? clampPlayerVolume(lastAudible, 1) : 0;
   const silent = muted === true || rawVolume <= 0;
+  // 静音时存的是 volume=0，恢复可听音量要取 lastAudible，否则会跳回 100%
+  const audible = rawVolume > 0 ? rawVolume : rawLast > 0 ? rawLast : 1;
   return {
-    volume: rawVolume > 0 ? rawVolume : 1,
+    volume: audible,
     muted: silent,
-    lastAudible: rawVolume > 0 ? rawVolume : rawLast > 0 ? rawLast : 1,
+    lastAudible: audible,
   };
 }
 
