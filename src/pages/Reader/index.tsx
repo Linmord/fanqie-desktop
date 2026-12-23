@@ -38,6 +38,8 @@ import { useAutoRead } from '@/components/Reader/useAutoRead';
 import { autoReadPauseReasons } from '@/components/Reader/autoReadEngine';
 import AutoReadProgressBar from '@/components/Reader/AutoReadProgressBar';
 import { useDragScroll } from '@/components/Reader/useDragScroll';
+import { useAccelWheel } from '@/components/Reader/velocity';
+// 加速度滚动接线：拖动走 useDragScroll 尾速惯性，离散滚轮走 useAccelWheel，共用 velocity.ts 曲线
 import { resolveReaderPointerHit } from '@/components/Reader/pointerHit';
 import { readerSideZoneAt } from '@/components/Reader/pointerGeometry';
 import { nextReaderBackLayer } from '@/components/Reader/backPriority';
@@ -1887,6 +1889,7 @@ export default function Reader() {
   const autoReadHandle = isComic ? comicAutoRead : novelAutoRead;
 
   // 用户手动滚动/拖动只重置本页周期，不关闭自动阅读；菜单暂停由 autoSuspended 负责。
+  // 刻意不监听 pointerup：惯性滑行期间不重置周期，避免进度条跳回右端。
   useEffect(() => {
     if (!autoRun) return;
     const host = isComic
@@ -2013,9 +2016,12 @@ export default function Reader() {
   // 自动阅读要有内容可走：漫画得有页、小说得有正文。没内容时把开关灰掉
   const autoDisabled = isComic ? comicPages.length === 0 : segments.length === 0;
 
-  // 鼠标按住拖动：上下模式漫画和小说滚动模式都适用
+  // 鼠标按住拖动 + 滚轮加速度：上下模式漫画和小说滚动模式都适用，松手带尾速惯性、慢速精确停
+  // （只碰滚动容器、已钳到 scroll 范围；触摸放行原生；翻页与左右模式不挂）
   useDragScroll(bodyRef, !isComic && !paged, segments.length);
   useDragScroll(comicBodyRef, isComic && comicMode === 'vertical', comicPages.length);
+  useAccelWheel(bodyRef, !isComic && !paged, segments.length); // 小说滚动模式（.reader-body）
+  useAccelWheel(comicBodyRef, isComic && comicMode === 'vertical', comicPages.length); // 漫画上下模式（.comic-strip）
 
   // 底部导航：漫画按「页」滑（整条连读），小说按「章」滑
   const navSliderMax = isComic ? Math.max(0, comicPages.length - 1) : Math.max(0, chapters.length - 1);
