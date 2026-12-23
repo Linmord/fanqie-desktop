@@ -765,6 +765,13 @@
     transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0.2s;
   }
 
+  /* 短剧模式：chrome 隐藏不收右侧切集条 */
+  .drama-page.theater-mode .drama-main.chrome-hidden .drama-player .drama-ep-rail.is-always-visible {
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
   .drama-main.chrome-hidden .drama-mobile-top > *,
   .drama-main.chrome-hidden .drama-mobile-rail > *,
   .drama-main.chrome-hidden .drama-mobile-info > *,
