@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { CaretRightOutlined, CloseOutlined, PauseOutlined } from '@ant-design/icons';
 import AudioVolumeControl from '@/components/AudioVolumeControl';
 import { DanmakuLayer, useDramaDanmaku, type DanmakuClock } from '@/components/DramaDanmaku';
 import { dramaStreamUrl } from '@/services/dramaQuality';
+import { buildPipQualityOptions } from '@/services/dramaPipStyles';
 import { DramaPipPlayerImpl } from '@/services/dramaMedia';
 import {
   patchDramaPlayerPrefs,
@@ -19,6 +20,7 @@ import {
   isCurrentPipSeq,
   pipAspectRatio,
   resizePipFromCorner,
+  shouldRenderInPagePip,
   type PipCornerRect,
   type DramaPipSnapshot,
 } from '@/services/dramaPipLogic';
@@ -51,9 +53,8 @@ function sourceKeyOf(snap: DramaPipSnapshot): string {
   return `${snap.videoId}|${snap.quality}|${snap.effectiveQuality}`;
 }
 
-/** 页内画中画：离开短剧播放页后，浮在右下角继续播（YouTube 式）。一个浮窗即一个 <video> 独立播放器。 */
+/** 页内画中画：离开短剧播放页时收成浮窗继续播（浏览器模式点画中画按钮已改走原生视频 PiP）。一个浮窗即一个 <video> 独立播放器。 */
 export default function DramaInPagePip() {
-  const loc = useLocation();
   const nav = useNavigate();
   const mode = useDramaPip((s) => s.mode);
   const seq = useDramaPip((s) => s.seq);
@@ -71,6 +72,8 @@ export default function DramaInPagePip() {
   /** 已加载的源标识（集 + 清晰度）：切清晰度时原地换源，不重建元素、不产生第二条音轨 */
   const loadedSourceRef = useRef('');
   const rateRef = useRef(1);
+  /** 快照进度回写节流：浮窗每秒最多写一次 store，交棒时进度不落后 */
+  const lastSnapWriteRef = useRef(0);
   /** video 宿主节点：用 state 承接回调 ref，避免「先渲染 null 再 setRect」的时序让 video 永远建不出来（黑屏） */
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const hostRef = useCallback((node: HTMLDivElement | null) => { setHostEl(node); }, []);
@@ -92,8 +95,8 @@ export default function DramaInPagePip() {
   const moveRef = useRef<{ startX: number; startY: number; left: number; top: number; pointerId: number; moved: boolean } | null>(null);
   const suppressClickRef = useRef(false);
 
-  const onDramaPage = loc.pathname.startsWith('/drama/');
-  const visible = mode === 'inpage' && !!snapshot && !onDramaPage;
+  // 离开短剧播放页时收成页内浮窗（mode=inpage + 快照）；同一时刻只有这一份浮窗。
+  const visible = shouldRenderInPagePip(mode, snapshot);
   const snapshotRatio = pipAspectRatio({
     width: snapshot?.width,
     height: snapshot?.height,
@@ -186,6 +189,14 @@ export default function DramaInPagePip() {
       if (cancelled) return;
       setCur(video.currentTime || 0);
       setTotal(video.duration || 0);
+      // 浮窗是 inpage 期间的权威：把进度/播放态持续写回快照，播放页上点画中画按钮退出时
+      // 按它交棒（goBackToPlayer 直接读自己的播放器，不依赖这里）。
+      const nowMs = Date.now();
+      if (nowMs - lastSnapWriteRef.current < 1000) return;
+      lastSnapWriteRef.current = nowMs;
+      if (isCurrentPipSeq(mySeq, useDramaPip.getState().seq)) {
+        updateSnapshot({ time: video.currentTime || 0, playing: !video.paused });
+      }
     };
     const readRatio = () => {
       if (cancelled) return;
@@ -587,21 +598,18 @@ export default function DramaInPagePip() {
       </div>
       {qualityOpen && (
         <div className="drama-inpage-pip-quality-menu" role="group" aria-label="分辨率" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className={!snapshot.quality ? 'active' : ''}
-            onClick={(e) => { e.stopPropagation(); applyQuality(''); }}
-          >
-            自动{snapshot.effectiveQuality ? `（${snapshot.effectiveQuality}）` : ''}
-          </button>
-          {qualityOptions.map((label) => (
+          {buildPipQualityOptions(
+            qualityOptions.map((label) => ({ label })),
+            snapshot.quality,
+            snapshot.effectiveQuality || '',
+          ).map((option) => (
             <button
-              key={label}
+              key={option.value || 'auto'}
               type="button"
-              className={snapshot.quality && label.toLowerCase() === snapshot.quality.toLowerCase() ? 'active' : ''}
-              onClick={(e) => { e.stopPropagation(); applyQuality(label); }}
+              className={option.active ? 'active' : ''}
+              onClick={(e) => { e.stopPropagation(); applyQuality(option.value); }}
             >
-              {label}
+              {option.label}
             </button>
           ))}
           {!qualityOptions.length && (

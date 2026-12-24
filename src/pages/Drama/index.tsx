@@ -72,6 +72,12 @@ import {
 } from '@/services/dramaQuality';
 import { taskSpeedText } from '@/services/downloadMetrics';
 import { warmDramaCovers } from '@/services/dramaCoverCache';
+import { coverBackgroundSrc, coverSrc, cssUrlValue } from '@/services/coverCache';
+import {
+  pipEntryModeFor,
+  shouldEnterInPagePipOnLeave,
+  videoPipToggleAction,
+} from '@/services/dramaPipLogic';
 import {
   DramaMediaController,
   type DramaMediaElement,
@@ -427,6 +433,10 @@ export default function Drama() {
   const [nativePipActive, setNativePipActive] = useState(false);
   const nativePipActiveRef = useRef(false);
   nativePipActiveRef.current = nativePipActive;
+  // 浏览器模式原生视频 PiP（桌面壳 goPipOpen 窗口走 nativePipActive，两者分开：
+  // 原生视频 PiP 与主播放器共用同一个 <video>，换源时不能把主播放器 pause/销毁）。
+  const [videoPipActive, setVideoPipActive] = useState(false);
+  const videoPipActiveRef = useRef(false);
   const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string } | null>(null);
   const pipSyncFromPipRef = useRef(false);
   const pipPendingTargetRef = useRef<{ videoId: string; at: number; source: 'main' | 'pip' } | null>(null);
@@ -819,8 +829,8 @@ export default function Drama() {
 
   const enterInPagePip = useCallback(() => {
     if (pipMode) return;
-    // 原生画中画正在播时不叠页内浮窗，避免双播。
-    if (nativePipActiveRef.current) return;
+    // 原生画中画（桌面壳窗口 / 浏览器原生视频 PiP）正在播时不叠页内浮窗，避免双播。
+    if (nativePipActiveRef.current || videoPipActiveRef.current) return;
     const snap = buildPipSnapshot();
     if (!snap) return;
     // 先停掉主播放器，保证同一时刻只有一个真播放（不双播/双音轨）
@@ -833,12 +843,64 @@ export default function Drama() {
   // 离开短剧页（路由变化/卸载）时收成页内画中画；回到播放页时由浮窗的「回到播放页」接管恢复。
   const enterInPagePipRef = useRef(enterInPagePip);
   enterInPagePipRef.current = enterInPagePip;
-  // 只在真正离开播放页（本页卸载）时收成页内浮窗；原生窗口开关导致的依赖变化不能触发。
+
+  // 浏览器模式（无 goPipOpen 桥）点播放器「画中画」：走原生视频 PiP（浏览器/系统自带小窗，无标题栏）。
+  // 桌面壳（有 goPipOpen 桥）仍由外层优先走 toggleNativePip，不会走到这里。
+  const toggleBrowserPip = useCallback(() => {
+    if (pipMode) return;
+    // 历史返回时若页内浮窗还在覆盖层里，先按浮窗进度交棒回主播放器（保持页内浮窗退出时的交棒语义）。
+    if (useDramaPip.getState().mode === 'inpage') {
+      const snap = useDramaPip.getState().snapshot;
+      if (!snap) return;
+      videoRef.current?.pause();
+      useDramaPip.getState().backToMain({ ...snap });
+      inPagePipEnteredRef.current = false;
+      return;
+    }
+    const video = videoRef.current?.getVideoElement?.() ?? null;
+    const mode = pipEntryModeFor(window as unknown as { goPipOpen?: unknown }, video);
+    const active = !!video && document.pictureInPictureElement === video;
+    const action = videoPipToggleAction({ active: active || videoPipActiveRef.current, supported: mode === 'video' });
+    if (action === 'unsupported' || !video) {
+      toastError(new Error('当前浏览器不支持原生视频画中画；桌面版客户端可用无边框原生画中画窗口'));
+      return;
+    }
+    if (action === 'exit') {
+      if (typeof document.exitPictureInPicture !== 'function') {
+        videoPipActiveRef.current = false;
+        setVideoPipActive(false);
+        return;
+      }
+      void document.exitPictureInPicture().then(() => {
+        videoPipActiveRef.current = false;
+        setVideoPipActive(false);
+      }).catch(() => {
+        videoPipActiveRef.current = false;
+        setVideoPipActive(false);
+      });
+      return;
+    }
+    void video.requestPictureInPicture().then(() => {
+      videoPipActiveRef.current = true;
+      setVideoPipActive(true);
+    }).catch((err: unknown) => {
+      const name = (err as { name?: string })?.name;
+      if (name === 'AbortError' || name === 'NotAllowedError') return;
+      toastError(err, '打开画中画失败');
+    });
+  }, [pipMode]);
+
+  // 只在真正离开播放页（本页卸载）时收成页内浮窗；原生窗口/原生视频 PiP 开关导致的依赖变化不能触发。
   useEffect(() => () => {
-    if (inPagePipEnteredRef.current || nativePipActiveRef.current) return;
-    if (useDramaPip.getState().mode !== 'main') return;
+    if (!shouldEnterInPagePipOnLeave({
+      pipMode,
+      enteredInPage: inPagePipEnteredRef.current,
+      nativeWindowActive: nativePipActiveRef.current,
+      videoPipActive: videoPipActiveRef.current,
+      mode: useDramaPip.getState().mode,
+    })) return;
     enterInPagePipRef.current();
-  }, []);
+  }, [pipMode]);
 
   // 回到播放页且浮窗已经交棒（mode 回到 main）时，按快照恢复进度/播放态/全屏与切集。
   // 恢复条件看 store（savedView 只在进页内浮窗时写入），这样页面重新挂载（组件 ref 已重置）也能接住。
@@ -874,12 +936,19 @@ export default function Drama() {
     if (pipSnapshot.playing) void el.play().catch(() => undefined);
   }, [pipMode, pipModeState, pipSnapshot, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
 
+  // 浮窗交棒回 main（播放页上点画中画按钮退出 / 浮窗「关闭」）后复位标记：
+  // 否则在播放页上关闭浮窗（exitPip 清 savedView，恢复 effect 不会跑）后离开页面，收窗会被跳过。
+  useEffect(() => {
+    if (pipModeState === 'main') inPagePipEnteredRef.current = false;
+  }, [pipModeState]);
+
   // 主播放器在播时持续把最新快照写进 store，方便离开页面那一刻直接带走当前集/进度。
   useEffect(() => {
     if (pipMode || !data) return undefined;
     const tick = () => {
-      // 已进入浮窗后由浮窗自己维护快照，主播放器不再覆盖它（会冲掉浮窗的切集/进度）。
-      if (inPagePipEnteredRef.current) return;
+      // 快照只在主播放器是权威（mode === 'main'）时写：进入页内浮窗/原生窗口后由它们自己维护，
+      // 主播放器覆盖会冲掉浮窗的切集/进度；页面带着 inpage 状态重新挂载时 ref 标记已重置，必须看 store。
+      if (useDramaPip.getState().mode !== 'main') return;
       const snap = buildPipSnapshot();
       if (snap) useDramaPip.getState().setSnapshot(snap);
     };
@@ -2273,11 +2342,34 @@ export default function Drama() {
     try {
       v.load();
       if (nativePipActiveRef.current) v.pause();
+      else if (useDramaPip.getState().mode === 'inpage') v.pause();
       else void v.play().catch(() => undefined);
     } catch {
       /* 自动播放被拦时用户点一下播放键即可 */
     }
   }, [currentVideoId, mediaController, videoSrc]);
+
+  // 浏览器原生视频 PiP 的进出状态：跟随 <video> 的 enter/leave 事件，按钮 active 与图标同步；
+  // 用户在系统/浏览器小窗上点关闭时，主播放器仍在同一元素上，当前集/进度/播放态自然延续。
+  useEffect(() => {
+    if (pipMode) return undefined;
+    const video = videoRef.current?.getVideoElement?.() ?? null;
+    if (!video) return undefined;
+    const onEnter = () => {
+      videoPipActiveRef.current = true;
+      setVideoPipActive(true);
+    };
+    const onLeave = () => {
+      videoPipActiveRef.current = false;
+      setVideoPipActive(false);
+    };
+    video.addEventListener('enterpictureinpicture', onEnter);
+    video.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', onEnter);
+      video.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [pipMode, data?.videoId, videoSrc]);
 
   // 画中画窗口使用独立播放器：显示原生控制条（自动隐藏），并定时把进度/集数上报给主窗体。
   useEffect(() => {
@@ -2354,6 +2446,8 @@ export default function Drama() {
   const switchEpisodeByStep = useCallback(
     (dir: number) => {
       if (!data || switching) return false;
+      // 页内浮窗持有播放权时，主播放器的切集入口一律不动，避免主播放器换源起播造成双播。
+      if (useDramaPip.getState().mode === 'inpage') return false;
       const at = data.episodes.findIndex((e) => e.videoId === data.videoId);
       if (at < 0) return false;
       const target = data.episodes[at + dir];
@@ -2367,6 +2461,8 @@ export default function Drama() {
 
   mediaActionsRef.current = {
     play: () => {
+      // 页内浮窗持有播放权时不起播主播放器（避免与浮窗双播）
+      if (useDramaPip.getState().mode === 'inpage') return;
       const video = videoRef.current;
       if (video?.paused) void video.play().catch(() => undefined);
     },
@@ -2413,7 +2509,8 @@ export default function Drama() {
         title: data.title || '短剧',
         artist: `第${data.index}集`,
         album: '短剧',
-        artwork: data.cover ? [{ src: data.cover }] : [],
+        // 走网关 /cover-img 稳定地址：封面签名每集轮换，直接用原始 URL 等于每次都重新拉图
+        artwork: data.cover ? [{ src: coverSrc(data.cover) }] : [],
       });
     } catch {}
   }, [data?.seriesId, data?.videoId, data?.title, data?.index, data?.cover]);
@@ -2571,6 +2668,8 @@ export default function Drama() {
     const selection = window.getSelection();
     if (selection && selection.toString().trim()) return;
 
+    // 页内浮窗持有播放权时主播放器一律不动（单击画面/双击全屏都不碰它，避免双播）
+    if (useDramaPip.getState().mode === 'inpage') return;
     const video = videoRef.current;
     if (!video) return;
     // 记下点前状态，供双击还原（原逻辑保留）
@@ -2582,6 +2681,8 @@ export default function Drama() {
   const onPlayerDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (narrowMode && dragRef.current?.active) return;
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
+    // 页内浮窗持有播放权时不碰主播放器（单击已被挡，双击的还原逻辑一并跳过）
+    if (useDramaPip.getState().mode === 'inpage') return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.drama-controls, .ant-popover, .drama-player-mask, .drama-ep-rail, .drama-fs-drawer, .drama-fs-backdrop, button, input, .ant-slider')) {
       return;
@@ -3649,7 +3750,8 @@ export default function Drama() {
       ref={pageRef}
       className={`drama-page theater-mode ${portrait ? 'portrait-mode' : 'landscape-mode'}`}
       style={{
-        ...(data?.cover ? { '--theater-cover': `url("${data.cover}")` } : {}),
+        // 背景图用稳定 key 的网关缓存地址（带 ?src= 供首次回源），并转义后放进 CSS url()
+        ...(data?.cover ? { '--theater-cover': cssUrlValue(coverBackgroundSrc(data.cover)) } : {}),
         '--drama-video-ratio': String(videoAspect),
       } as CSSProperties}
     >
@@ -3903,7 +4005,6 @@ export default function Drama() {
                 portrait={portrait}
                 playerFullscreen={isPlayerFullscreen}
                 inPageFullscreen={isInPageFullscreen}
-                busy={switching || preparing}
                 resolutions={resolutions}
                 quality={quality}
                 effectiveQuality={effectiveQuality || data.defaultResolution || '当前片源'}
@@ -3946,8 +4047,9 @@ onCommentOpenChange={setDanmakuRowOpen}
                 rightSideVisible={fullRightVisible}
                 onToggleLeftSide={isFullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
                 onToggleRightSide={isFullscreen ? () => setFullRightVisible((value) => !value) : undefined}
-                pipActive={nativePipBridge ? nativePipActive : undefined}
-                onTogglePip={nativePipBridge ? toggleNativePip : undefined}
+                pipActive={nativePipBridge ? nativePipActive : (videoPipActive || pipModeState === 'inpage')}
+                pipOwnsPlayback={nativePipBridge ? nativePipActive : pipModeState === 'inpage'}
+                onTogglePip={nativePipBridge ? toggleNativePip : toggleBrowserPip}
                 onPlaybackPrefsChange={nativePipBridge && nativePipActive ? (patch) => {
                   (window as unknown as { goPipCommand?: (payload: string) => void }).goPipCommand?.(
                     JSON.stringify({ type: 'prefs', ...patch }),
