@@ -72,6 +72,7 @@ import {
 } from '@/services/dramaQuality';
 import { taskSpeedText } from '@/services/downloadMetrics';
 import { warmDramaCovers } from '@/services/dramaCoverCache';
+import { coverBackgroundSrc, coverSrc } from '@/services/coverCache';
 import {
   DramaMediaController,
   type DramaMediaElement,
@@ -2413,7 +2414,8 @@ export default function Drama() {
         title: data.title || '短剧',
         artist: `第${data.index}集`,
         album: '短剧',
-        artwork: data.cover ? [{ src: data.cover }] : [],
+        // 走网关 /cover-img 稳定地址：封面签名每集轮换，直接用原始 URL 等于每次都重新拉图
+        artwork: data.cover ? [{ src: coverSrc(data.cover) }] : [],
       });
     } catch {}
   }, [data?.seriesId, data?.videoId, data?.title, data?.index, data?.cover]);
@@ -3649,7 +3651,8 @@ export default function Drama() {
       ref={pageRef}
       className={`drama-page theater-mode ${portrait ? 'portrait-mode' : 'landscape-mode'}`}
       style={{
-        ...(data?.cover ? { '--theater-cover': `url("${data.cover}")` } : {}),
+        // 背景图用去签名的稳定地址：换集不再因为 x-expires 变了个新的 url()（否则会重拉并闪一下）
+        ...(data?.cover ? { '--theater-cover': `url("${coverBackgroundSrc(data.cover)}")` } : {}),
         '--drama-video-ratio': String(videoAspect),
       } as CSSProperties}
     >

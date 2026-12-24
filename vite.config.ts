@@ -32,6 +32,7 @@ export default defineConfig({
       '/drama-progress': 'http://127.0.0.1:8787',
       '/audio': 'http://127.0.0.1:8787',
       '/comic-img': 'http://127.0.0.1:8787',
+      '/cover-img': 'http://127.0.0.1:8787',
       '/heic-img': 'http://127.0.0.1:8787',
       '/offline-cover': 'http://127.0.0.1:8787',
       '/offline-img': 'http://127.0.0.1:8787',
