@@ -5,6 +5,7 @@ import {
   dramaNeedsH264ForCodec,
   dramaPlaybackFormatLabel,
   dramaStreamUrl,
+  dramaStreamVideoId,
   isDirectPlayableDramaCodec,
   isDramaHEVCCodec,
   isDramaVVCCodec,
@@ -14,6 +15,11 @@ import {
   resolutionHeight,
   resolveDramaDownloadQuality,
 } from '../src/services/dramaQuality.ts';
+import {
+  dramaCacheUploadUrl,
+  dramaPlaybackUrl,
+  dramaSourceUrl,
+} from '../src/services/dramaTranscode.ts';
 
 const list = [
   { label: '360p', width: 642, height: 360, bitrate: 222785, codec: 'bytevc1', default: false, url: '' },
@@ -106,17 +112,36 @@ test('补齐清晰度元数据不会改写已经起播的流档位', () => {
 
 test('分辨率元数据补齐前后同一集的流地址保持不变', () => {
   const locked = latchDramaStreamQuality({ videoId: '', quality: '' }, 'vid-1', [], '720p');
-  const before = dramaStreamUrl('vid-1', locked.quality, true);
-  assert.equal(before, '/drama-stream/vid-1?q=720p');
+  const before = dramaStreamUrl('vid-1', locked.quality, true, true);
+  assert.equal(before, '/drama-stream/vid-1?q=720p&hevc=1');
   const after = dramaStreamUrl(
     'vid-1',
     latchDramaStreamQuality(locked, 'vid-1', list, '720p').quality,
     true,
+    true,
   );
   assert.equal(after, before);
-  assert.equal(dramaStreamUrl('vid-1', '720p', false), '/drama-stream/vid-1');
-  assert.equal(dramaStreamUrl('vid-1', '', true), '/drama-stream/vid-1');
-  assert.equal(dramaStreamUrl('', '720p', true), '');
+  assert.equal(dramaStreamUrl('vid-1', '720p', true, false), '/drama-stream/vid-1?q=720p&hevc=0');
+  assert.equal(dramaStreamUrl('vid-1', '720p', true), '/drama-stream/vid-1?q=720p&hevc=0');
+  assert.equal(dramaStreamUrl('vid-1', '', true, true), '/drama-stream/vid-1?hevc=1');
+  assert.equal(dramaStreamUrl('vid-1', '', true, false), '/drama-stream/vid-1?hevc=0');
+  assert.equal(dramaStreamUrl('vid-1', '720p', false, true), '/drama-stream/vid-1');
+  assert.equal(dramaStreamUrl('', '720p', true, true), '');
+});
+
+test('流地址 hevc 契约与 HEAD 探测一致，source/cache 保持原规则', () => {
+  assert.equal(dramaPlaybackUrl('vid-1', '720p', true), '/drama-stream/vid-1?q=720p&hevc=1');
+  assert.equal(dramaPlaybackUrl('vid-1', '', false), '/drama-stream/vid-1?hevc=0');
+  assert.equal(dramaSourceUrl('vid-1', '720p'), '/drama-source/vid-1?q=720p');
+  assert.equal(dramaCacheUploadUrl('vid-1', '720p'), '/drama-cache/vid-1?q=720p');
+});
+
+test('从流地址取 videoId，避免相似 id 误判为同集', () => {
+  assert.equal(dramaStreamVideoId('/drama-stream/vid-1?q=720p&hevc=1'), 'vid-1');
+  assert.equal(dramaStreamVideoId('http://localhost/drama-stream/vid-10?hevc=0'), 'vid-10');
+  assert.equal(dramaStreamVideoId('/drama-stream/a%20b?q=480p&hevc=1'), 'a b');
+  assert.equal(dramaStreamVideoId('/drama-source/vid-1?q=720p'), '');
+  assert.equal(dramaStreamVideoId(''), '');
 });
 
 test('离线下载按片源编码决定是否立即转 H.264', () => {

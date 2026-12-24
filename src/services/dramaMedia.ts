@@ -91,6 +91,8 @@ function rawSourceUrl(url: URL): string {
   if (!isDramaStream(url)) return url.href;
   const raw = new URL(url.href);
   raw.pathname = raw.pathname.replace(/^\/drama-stream\//, '/drama-source/');
+  // /drama-source 保持原有 URL 规则，不带 /drama-stream 的 hevc 选档参数。
+  raw.searchParams.delete('hevc');
   return raw.href;
 }
 
@@ -324,7 +326,10 @@ class NativeVideoPlayer {
 
   setPlaybackRate(rate: number): void {
     try {
-      this.video.playbackRate = clampRate(rate);
+      const next = clampRate(rate);
+      // 原地复用同一个 <video> 换源时，load() 会按规范把 playbackRate 重置回 defaultPlaybackRate。
+      this.video.defaultPlaybackRate = next;
+      this.video.playbackRate = next;
     } catch {
       /* ignore */
     }
@@ -346,6 +351,9 @@ class NativeVideoPlayer {
 
   async load(source: string): Promise<void> {
     const seq = ++this.loadSeq;
+    // 取消上一轮还没结束的 metadata 等待，避免旧 loadedmetadata / 超时回调串到新源。
+    this.loadCancel?.();
+    this.loadCancel = null;
     this.workerCancel?.();
     this.workerCancel = null;
     try {
@@ -510,6 +518,9 @@ class NativeVideoPlayer {
       const cleanup = () => {
         if (this.workerCancel === cancel) this.workerCancel = null;
         this.abort.signal.removeEventListener('abort', onAbort);
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
         if (this.worker === worker) this.worker = null;
         try {
           worker.terminate();
@@ -528,8 +539,12 @@ class NativeVideoPlayer {
       const cancel = () => finish(new DOMException('Aborted', 'AbortError'));
       this.workerCancel = cancel;
       this.abort.signal.addEventListener('abort', onAbort, { once: true });
-      worker.onerror = (event) => finish(new Error(event.message || 'bvc2 worker failed'));
+      worker.onerror = (event) => {
+        if (settled) return;
+        finish(new Error(event.message || 'bvc2 worker failed'));
+      };
       worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+        if (settled || this.destroyed) return;
         const data = event.data;
         if (!data || data.id !== job) return;
         if (data.type === 'progress') {
@@ -598,11 +613,15 @@ class NativeVideoPlayer {
 
   private async handleVideoError(): Promise<void> {
     if (this.destroyed || !this.loaded || this.transcodeAttempted) return;
+    const seq = this.loadSeq;
     try {
       const url = new URL(this.source, window.location.href);
-      await this.useTranscodedSource(url, this.loadSeq);
+      await this.useTranscodedSource(url, seq);
+      if (this.destroyed || seq !== this.loadSeq) return;
       this.markLoaded();
     } catch {
+      // 旧集失败回调不能在新集已开始加载后误报 error。
+      if (this.destroyed || seq !== this.loadSeq) return;
       this.emit('error');
     }
   }
@@ -845,6 +864,7 @@ export class DramaMediaController implements DramaMediaElement {
       this.handlers.onPause?.();
     }
     const old = this.player;
+    const reusable = pipPlayer || this.reusablePlayer(old);
     this.player = null;
     if (old) void old.pause().catch(() => undefined);
     this.loading = true;
@@ -861,11 +881,19 @@ export class DramaMediaController implements DramaMediaElement {
     this.seekPromise = null;
     this.playPromise = null;
     this.handlers.onTranscodeProgress?.(null);
-    if (pipPlayer) {
-      void this.reloadInPlace(token, pipPlayer);
+    if (reusable) {
+      // 普通切集/换档与系统原生 PiP 一样原地复用同一个 <video>：
+      // 不再每次新建元素、滑屏 380ms 和延迟销毁旧节点。
+      void this.reloadInPlace(token, reusable);
       return;
     }
     void this.openSource(token, this.source);
+  }
+
+  private reusablePlayer(player: NativeVideoPlayer | null): NativeVideoPlayer | null {
+    if (!player || !this.stage || !this.players.has(player)) return null;
+    if (player.video.parentElement !== this.stage) return null;
+    return player;
   }
 
   private pictureInPicturePlayer(): NativeVideoPlayer | null {
@@ -887,11 +915,12 @@ export class DramaMediaController implements DramaMediaElement {
       return;
     }
     try {
-      player.clearListeners();
       this.player = player;
       this.players.add(player);
       this.revealedPlayers.add(player);
       this.playerDirections.set(player, this.slideDirection);
+      // 复用路径不需要滑屏过渡，直接把其他残留节点同步退场，保留当前 video 可见。
+      this.cleanupOldPlayers(player);
       const video = player.video;
       video.classList.remove(
         'drama-video-enter-up',
@@ -900,6 +929,7 @@ export class DramaMediaController implements DramaMediaElement {
         'drama-video-leave-down',
       );
       video.classList.add('drama-video-visible');
+      player.clearListeners();
       this.bindPlayerEvents(player, token);
       const loadTask = player.load(this.source);
       this.playerLoads.set(player, loadTask.then(() => undefined, () => undefined));
@@ -913,7 +943,8 @@ export class DramaMediaController implements DramaMediaElement {
       this.loading = false;
       this.syncDurationFromPlayer();
       this.applyVolume();
-      if (this.rateValue !== 1) player.setPlaybackRate(this.rateValue);
+      // 原地复用也要恢复倍速/音量/静音与现有画面比例（controller.ratio 由 layout 沿用）。
+      player.setPlaybackRate(this.rateValue);
       this.layout();
       this.emit('durationchange');
       this.emit('loadedmetadata');
@@ -1026,7 +1057,7 @@ export class DramaMediaController implements DramaMediaElement {
       this.loading = false;
       this.syncDurationFromPlayer();
       this.applyVolume();
-      if (this.rateValue !== 1) player.setPlaybackRate(this.rateValue);
+      player.setPlaybackRate(this.rateValue);
       this.layout();
       this.emit('durationchange');
       this.emit('loadedmetadata');

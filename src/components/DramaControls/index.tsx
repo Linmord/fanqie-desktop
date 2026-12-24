@@ -1179,7 +1179,7 @@ export default function DramaControls({
                     {autoIsCached && <i className="drama-res-cache">已缓存</i>}
                     <em>
                       {resolutions.length
-                        ? `最高 ${autoQuality}`
+                        ? `最高 ${autoQuality} · 优先秒开编码`
                         : qualityLoading
                           ? '正在获取…'
                           : '当前片源'}

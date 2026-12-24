@@ -64,6 +64,7 @@ import {
 import { parseDramaCommentPage, parseDramaTimePoint } from '@/services/dramaParse';
 import {
   dramaStreamUrl,
+  dramaStreamVideoId,
   latchDramaStreamQuality,
   pickDramaPlaybackQuality,
   pickDramaQuality,
@@ -82,6 +83,11 @@ import {
   DramaMediaController,
   type DramaMediaElement,
 } from '@/services/dramaMedia';
+import {
+  applyOptimisticEpisodeData,
+  isCurrentEpisodeSwitch,
+  mergeEpisodeMetadata,
+} from '@/services/dramaEpisodeSwitch';
 import {
   loadDramaAdaptations,
   type DramaAdaptation,
@@ -579,6 +585,11 @@ export default function Drama() {
   const pendingSeekRef = useRef<number | null>(null);
   const qualityFallbackRef = useRef('');
   const loadedStreamRef = useRef('');
+  // 切集请求序号：后发请求生效，先发但晚回的 dramaPlay 结果直接丢弃。
+  const playRequestSeqRef = useRef(0);
+  const pendingSwitchRef = useRef<{ seq: number; videoId: string } | null>(null);
+  // 乐观切集前已确认的剧集数据，RPC 失败时回退到它，避免多次连点回退到中间态。
+  const switchBaseDataRef = useRef<DramaPlay | null>(null);
   // 同一原著下的其他改编剧。优先后端探活后的完整列表（标题/集数/季数），
   // 探活还没回来时先用 video_cover_map 的封面占位，避免抽屉打开是空的。
   const currentSeriesId = data?.seriesId || seriesId;
@@ -1520,6 +1531,9 @@ export default function Drama() {
     }
     setLoading(true);
     setError('');
+    playRequestSeqRef.current += 1;
+    pendingSwitchRef.current = null;
+    switchBaseDataRef.current = null;
     setStreamChoice({ videoId: '', quality: '' });
     setQualityLoading(false);
     setQualityError('');
@@ -1812,6 +1826,15 @@ export default function Drama() {
   // 换集：重新要一次播放地址（每次地址都不同，过期也不怕）
   const playEpisode = useCallback(
     (videoId: string) => {
+      const current = dataRef.current;
+      if (!videoId || !current) return;
+      // 已经在目标集（含乐观切集已生效）时不再重复触发 load。
+      if (videoId === current.videoId) return;
+      const targetEpisode = (current.episodes || []).find((item) => item.videoId === videoId);
+      if (targetEpisode?.needUnlock) {
+        setError('这一集要解锁才能看');
+        return;
+      }
       const fromPip = pipSyncFromPipRef.current;
       if (fromPip) {
         pipSyncFromPipRef.current = false;
@@ -1823,56 +1846,70 @@ export default function Drama() {
       }
       const v = videoRef.current;
       if (v) persistWatch(v.currentTime, true);
-      const episodes = data?.episodes || [];
-      const fromPos = episodes.findIndex((item) => item.videoId === data?.videoId);
+      const episodes = current.episodes || [];
+      const fromPos = episodes.findIndex((item) => item.videoId === current.videoId);
       const toPos = episodes.findIndex((item) => item.videoId === videoId);
       const slideDirection = fromPos >= 0 && toPos >= 0 && toPos < fromPos ? 'down' : 'up';
       watchTick.current = 0;
-      setSwitching(true);
       // 切集属于沉浸观看过程：收起进度条/控制栏，等用户主动移动指针或按键再唤出
       quietOverlayRef.current = true;
       window.clearTimeout(chromeTimerRef.current);
       chromeTimerRef.current = undefined;
       setChromeHidden(true);
       setError('');
+      setVideoError('');
+      const requestSeq = ++playRequestSeqRef.current;
+      pendingSwitchRef.current = { seq: requestSeq, videoId };
+      if (!switchBaseDataRef.current) switchBaseDataRef.current = current;
+      const lockedQuality = effectiveQuality;
+      savedRef.current = null; // 换集不续播，从头放
+      setUseBackup(false);
+      setPreparing(true);
+      mediaController.setSlideDirection(slideDirection);
+      // 立即把播放目标切到目标集并触发 /drama-stream 加载，不再干等缓存查询与 dramaPlay RPC。
+      setStreamChoice({ videoId, quality: lockedQuality });
+      const optimistic = applyOptimisticEpisodeData(current, videoId, lockedQuality, online);
+      dataRef.current = optimistic;
+      setData(optimistic);
+      // 换源已立即发起，遮罩交给 preparing 与真实准备进度，不再被 WS RPC 拖住。
+      setSwitching(false);
+      const stillCurrent = () => (
+        requestSeq === playRequestSeqRef.current
+        && pendingSwitchRef.current?.seq === requestSeq
+        && isCurrentEpisodeSwitch(requestSeq, playRequestSeqRef.current, videoId, dataRef.current?.videoId || '')
+      );
       void (async () => {
         try {
           // 本地已有成品时直接换源，断网也能切集，不必再问网关要播放地址。
-          const checked = await api.dramaCached([videoId], effectiveQuality).catch(() => ({ items: [] }));
-          const episode = data?.episodes.find((item) => item.videoId === videoId);
+          const checked = await api.dramaCached([videoId], lockedQuality).catch(() => ({ items: [] }));
           const cached = checked.items.some((item) => item.videoId === videoId && item.cached);
-          if (episode && cached && data) {
-            savedRef.current = null;
-            setUseBackup(false);
-            setPreparing(true);
-            setStreamChoice({ videoId, quality: effectiveQuality });
-            mediaController.setSlideDirection(slideDirection);
-            setData({
-              ...data,
-              videoId,
-              index: episode.index,
-              playUrl: `/drama-stream/${videoId}`,
-              backupUrl: '',
-              expireAt: 0,
-              resolutions: [],
-              defaultResolution: '',
-            });
+          if (!stillCurrent()) return;
+          if (cached) {
+            switchBaseDataRef.current = null;
+            pendingSwitchRef.current = null;
             return;
           }
-          const res = await api.dramaPlay(seriesId, videoId, effectiveQuality);
-          savedRef.current = null; // 换集不续播，从头放
-          setUseBackup(false);
-          setPreparing(true);
-          mediaController.setSlideDirection(slideDirection);
-          setData(res);
+          const res = await api.dramaPlay(seriesId, videoId, lockedQuality);
+          if (!stillCurrent()) return;
+          switchBaseDataRef.current = null;
+          pendingSwitchRef.current = null;
+          // 只合并分集/清晰度元数据，保持当前 videoId 与锁定的流地址不变，不触发第二次 load。
+          setData((prev) => mergeEpisodeMetadata(prev, videoId, res));
         } catch (e) {
+          if (!stillCurrent()) return;
+          const base = switchBaseDataRef.current;
+          switchBaseDataRef.current = null;
+          pendingSwitchRef.current = null;
+          if (base) {
+            dataRef.current = base;
+            setData(base);
+          }
+          setPreparing(false);
           setError(humanizeError(e as Error, '换集失败'));
-        } finally {
-          setSwitching(false);
         }
       })();
     },
-    [data, effectiveQuality, mediaController, persistWatch, pipMode, seriesId],
+    [effectiveQuality, mediaController, online, persistWatch, pipMode, seriesId],
   );
 
   // 当前季播完：保存上一季进度，切到系列里的下一季第一集。
@@ -2331,7 +2368,7 @@ export default function Drama() {
     if (!v || !currentVideoId || !videoSrc) return;
     if (loadedStreamRef.current === videoSrc) return;
     const sameEpisode = !!loadedStreamRef.current &&
-      loadedStreamRef.current.includes(encodeURIComponent(currentVideoId));
+      dramaStreamVideoId(loadedStreamRef.current) === currentVideoId;
     if (sameEpisode && pendingSeekRef.current == null) {
       pendingSeekRef.current = v.currentTime;
     }
