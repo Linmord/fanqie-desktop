@@ -5,6 +5,7 @@ import {
   applyRemotePipQuality,
   buildPipSnapshotLabel,
   clampPipRate,
+  shouldRenderInPagePip,
   clampPipRect,
   defaultPipSize,
   fitPipRectToRatio,
@@ -15,9 +16,12 @@ import {
   nextVolumeStamp,
   parseVolumeEnvelope,
   pipAspectRatio,
+  pipEntryModeFor,
   resizePipFromCorner,
   shouldApplyVolumeEnvelope,
+  shouldEnterInPagePipOnLeave,
   shouldResetInPagePipForSeries,
+  videoPipToggleAction,
   volumeEnvelopeFromState,
 } from '../src/services/dramaPipLogic.ts';
 import { volumeStateFromStored } from '../src/services/playerVolumeLogic.ts';
@@ -222,6 +226,54 @@ test('页内浮窗换剧清理条件：只有 inpage 且归属别的剧才作废
   assert.equal(shouldResetInPagePipForSeries('main', { seriesId: 'A' }, 'B'), false);
   assert.equal(shouldResetInPagePipForSeries('native', { seriesId: 'A' }, 'B'), false);
   assert.equal(shouldResetInPagePipForSeries('inpage', { seriesId: 'A' }, ''), false);
+});
+
+test('页内浮窗显示条件：inpage + 有快照即可，播放页上点画中画也要浮出来', () => {
+  const snap = { seriesId: 'A', videoId: 'a-ep1' };
+  // 浏览器模式在播放页上点画中画：mode=inpage 且有快照 → 浮窗直接浮出来（不再要求离开播放页）
+  assert.equal(shouldRenderInPagePip('inpage', snap), true);
+  // 离开播放页自动收成页内浮窗：同样进入 inpage，照旧显示
+  assert.equal(shouldRenderInPagePip('inpage', snap), true);
+  // 没有快照 / 不是 inpage 就不显示（main、native 都不该出现浮窗）
+  assert.equal(shouldRenderInPagePip('inpage', null), false);
+  assert.equal(shouldRenderInPagePip('main', snap), false);
+  assert.equal(shouldRenderInPagePip('native', snap), false);
+  assert.equal(shouldRenderInPagePip('main', null), false);
+});
+
+test('画中画入口决策：有 goPipOpen 桥优先桌面壳窗口，否则有原生视频 PiP 能力走 video PiP', () => {
+  const videoWithPip = { requestPictureInPicture: () => undefined, disablePictureInPicture: false };
+  // 有桌面壳桥时，即使 video 也支持原生 PiP 仍走桌面壳无边框窗口
+  assert.equal(pipEntryModeFor({ goPipOpen: () => undefined }, videoWithPip), 'native-window');
+  // 无桥（浏览器模式）且 video 支持原生 PiP → 原生视频 PiP
+  assert.equal(pipEntryModeFor({}, videoWithPip), 'video');
+  // 不依赖 documentPictureInPicture：没有它也能走原生视频 PiP
+  assert.equal(pipEntryModeFor({}, videoWithPip), 'video');
+  // video 被禁用或浏览器不支持时明确 none（不再退回 document PiP）
+  assert.equal(pipEntryModeFor({}, { requestPictureInPicture: () => undefined, disablePictureInPicture: true }), 'none');
+  assert.equal(pipEntryModeFor({}, { requestPictureInPicture: undefined }), 'none');
+  assert.equal(pipEntryModeFor({}, null), 'none');
+  assert.equal(pipEntryModeFor(null, videoWithPip), 'none');
+});
+
+test('原生视频 PiP 开关决策：active 时退出，否则按支持情况进入或不支持', () => {
+  assert.equal(videoPipToggleAction({ active: true, supported: true }), 'exit');
+  assert.equal(videoPipToggleAction({ active: false, supported: true }), 'enter');
+  assert.equal(videoPipToggleAction({ active: false, supported: false }), 'unsupported');
+});
+
+test('离开播放页护栏：原生视频 PiP / 桌面壳窗口开着时不再叠页内浮窗（防双播）', () => {
+  const base = { pipMode: false, enteredInPage: false, nativeWindowActive: false, videoPipActive: false, mode: 'main' };
+  assert.equal(shouldEnterInPagePipOnLeave(base), true);
+  // 浏览器原生视频 PiP 正在播：主播放器 pause/不叠浮窗，避免双音轨
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, videoPipActive: true }), false);
+  // 桌面壳独立窗口正在播：同样跳过
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, nativeWindowActive: true }), false);
+  // 已在页内浮窗 / 桌面壳精简窗口模式 / store 已切到别的模式都不重复收窗
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, enteredInPage: true }), false);
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, pipMode: true }), false);
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, mode: 'inpage' }), false);
+  assert.equal(shouldEnterInPagePipOnLeave({ ...base, mode: 'native' }), false);
 });
 
 test('画中画画质回调经 ref 取最新值，首次渲染的旧闭包不会再生效', () => {

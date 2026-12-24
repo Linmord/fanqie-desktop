@@ -275,6 +275,58 @@ export function inPagePipSizeForViewport(opts: {
   };
 }
 
+/**
+ * 页内浮窗的显示条件：mode 为 inpage 且有快照即可。
+ * 浏览器模式在播放页上点画中画改走原生视频 PiP，
+ * 页内浮窗只承接「离开短剧播放页」的收窗（以及回到播放页时的恢复）。
+ */
+export function shouldRenderInPagePip(mode: PipMode, snapshot: DramaPipSnapshot | null): boolean {
+  return mode === 'inpage' && snapshot != null;
+}
+
+/** 浏览器模式点画中画走哪条路：有 Go 桥优先桌面壳无边框窗口；否则有原生视频 PiP 能力就用 video PiP。 */
+export type PipEntryMode = 'native-window' | 'video' | 'none';
+
+export function pipEntryModeFor(
+  win: { goPipOpen?: unknown } | null | undefined,
+  video: { requestPictureInPicture?: unknown; disablePictureInPicture?: boolean } | null | undefined,
+): PipEntryMode {
+  if (!win) return 'none';
+  if (typeof win.goPipOpen === 'function') return 'native-window';
+  if (
+    video
+    && typeof video.requestPictureInPicture === 'function'
+    && video.disablePictureInPicture !== true
+  ) {
+    return 'video';
+  }
+  return 'none';
+}
+
+/** 原生视频 PiP 的开关决策：已在 PiP 里再点就退出；否则按支持情况进入或如实提示不支持。 */
+export type VideoPipToggleAction = 'enter' | 'exit' | 'unsupported';
+
+export function videoPipToggleAction(opts: { active: boolean; supported: boolean }): VideoPipToggleAction {
+  if (opts.active) return 'exit';
+  return opts.supported ? 'enter' : 'unsupported';
+}
+
+/**
+ * 离开短剧播放页时是否需要收成页内浮窗。
+ * 原生视频 PiP / 桌面壳窗口正在播时，主播放器暂停且已有画中画接管，不再叠页内浮窗（防双播）。
+ */
+export function shouldEnterInPagePipOnLeave(opts: {
+  pipMode: boolean;
+  enteredInPage: boolean;
+  nativeWindowActive: boolean;
+  videoPipActive: boolean;
+  mode: PipMode;
+}): boolean {
+  if (opts.pipMode || opts.enteredInPage) return false;
+  if (opts.nativeWindowActive || opts.videoPipActive) return false;
+  return opts.mode === 'main';
+}
+
 export function buildPipSnapshotLabel(snap: Pick<DramaPipSnapshot, 'title' | 'index'>): string {
   const title = (snap.title || '短剧').trim() || '短剧';
   return snap.index > 0 ? `${title} · 第 ${snap.index} 集` : title;

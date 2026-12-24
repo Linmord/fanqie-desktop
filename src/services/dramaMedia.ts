@@ -131,9 +131,8 @@ export class DramaPipPlayerImpl implements DramaPipPlayer {
     video.style.height = '100%';
     video.style.display = 'block';
     video.style.background = 'transparent';
-    if (typeof window !== 'undefined' && 'documentPictureInPicture' in window) {
-      video.disablePictureInPicture = true;
-    }
+    // 允许浏览器原生视频画中画（浏览器模式用系统/浏览器自带的小窗）。
+    video.disablePictureInPicture = false;
     this.video = video;
     const signal = signals.signal;
     video.addEventListener('playing', () => this.emit('playing'), { signal });
@@ -262,10 +261,8 @@ class NativeVideoPlayer {
     video.playsInline = true;
     video.preload = 'auto';
     video.controls = false;
-    // 支持文档画中画时禁用原生视频 PiP，统一走带弹幕层的画中画窗口
-    if (typeof window !== 'undefined' && 'documentPictureInPicture' in window) {
-      video.disablePictureInPicture = true;
-    }
+    // 允许浏览器原生视频画中画：浏览器模式点画中画直接弹原生小窗，桌面壳仍走 goPipOpen 独立窗口。
+    video.disablePictureInPicture = false;
     video.style.width = '100%';
     video.style.height = '100%';
     video.style.display = 'block';
@@ -918,14 +915,6 @@ export class DramaMediaController implements DramaMediaElement {
       if (this.player?.video === pip) return this.player;
       for (const player of this.players) {
         if (player.video === pip) return player;
-      }
-    }
-    // 文档画中画窗口打开时（video 被挂到 PiP 文档），同样必须复用当前 video 续播
-    const docPip = (window as unknown as { documentPictureInPicture?: { window?: Window | null } }).documentPictureInPicture;
-    if (docPip?.window) {
-      if (this.player) return this.player;
-      for (const player of this.players) {
-        if (player.video.ownerDocument === docPip.window.document) return player;
       }
     }
     return null;
