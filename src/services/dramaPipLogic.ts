@@ -125,37 +125,6 @@ export interface PipCornerRect {
   height: number;
 }
 
-/** 四角缩放的默认尺寸：优先接近 16:9（或 9:16 竖屏），并按视口钳制。 */
-export function defaultPipSize(opts: {
-  viewportWidth: number;
-  viewportHeight: number;
-  ratio: number;
-  baseWidth?: number;
-  baseHeight?: number;
-}): { width: number; height: number } {
-  const vw = Math.max(320, Math.round(finiteNumber(opts.viewportWidth, 1280)));
-  const vh = Math.max(240, Math.round(finiteNumber(opts.viewportHeight, 720)));
-  const ratio = finiteNumber(opts.ratio, 16 / 9);
-  const safeRatio = ratio > 0 ? ratio : 16 / 9;
-  let width = Math.round(finiteNumber(opts.baseWidth, 0));
-  let height = Math.round(finiteNumber(opts.baseHeight, 0));
-  if (!(width > 0) || !(height > 0)) {
-    if (safeRatio >= 1) {
-      width = Math.round(Math.min(vw * 0.36, 480) || 360);
-      height = Math.round(width / safeRatio);
-    } else {
-      height = Math.round(Math.min(vh * 0.58, 560) || 480);
-      width = Math.round(height * safeRatio);
-    }
-  }
-  const clamped = clampPipRect(
-    { left: 0, top: 0, width, height },
-    { width: vw, height: vh },
-    { minWidth: 168, minHeight: 96 },
-  );
-  return { width: Math.round(clamped.width), height: Math.round(clamped.height) };
-}
-
 /**
  * 四角拖动缩放：固定宽高比（视频比例），以对角为锚点，按拖动点计算新尺寸，
  * 再钳到最小/最大尺寸与视口。用纯函数方便单测。

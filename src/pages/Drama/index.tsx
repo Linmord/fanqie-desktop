@@ -72,7 +72,7 @@ import {
 } from '@/services/dramaQuality';
 import { taskSpeedText } from '@/services/downloadMetrics';
 import { warmDramaCovers } from '@/services/dramaCoverCache';
-import { coverBackgroundSrc, coverSrc } from '@/services/coverCache';
+import { coverBackgroundSrc, coverSrc, cssUrlValue } from '@/services/coverCache';
 import {
   pipEntryModeFor,
   shouldEnterInPagePipOnLeave,
@@ -3750,8 +3750,8 @@ export default function Drama() {
       ref={pageRef}
       className={`drama-page theater-mode ${portrait ? 'portrait-mode' : 'landscape-mode'}`}
       style={{
-        // 背景图用去签名的稳定地址：换集不再因为 x-expires 变了个新的 url()（否则会重拉并闪一下）
-        ...(data?.cover ? { '--theater-cover': `url("${coverBackgroundSrc(data.cover)}")` } : {}),
+        // 背景图用稳定 key 的网关缓存地址（带 ?src= 供首次回源），并转义后放进 CSS url()
+        ...(data?.cover ? { '--theater-cover': cssUrlValue(coverBackgroundSrc(data.cover)) } : {}),
         '--drama-video-ratio': String(videoAspect),
       } as CSSProperties}
     >

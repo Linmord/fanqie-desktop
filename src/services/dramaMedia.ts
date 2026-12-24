@@ -35,7 +35,6 @@ export interface DramaMediaHandlers {
   onTranscodeProgress?: (percent: number | null) => void;
 }
 
-/** 外层可以把自己的 <video> 元素借给浮窗：传 host 后 DramaInPagePip 直接 appendChild 同一元素续播。 */
 export interface DramaMediaElement {
   currentTime: number;
   readonly duration: number;
@@ -53,10 +52,6 @@ export interface DramaMediaElement {
   removeEventListener(type: string, listener: () => void): void;
   closest(selector: string): Element | null;
   getVideoElement?(): HTMLVideoElement | null;
-  setVideoPresentationHost?(host: HTMLElement | null): void;
-  moveToHost?(host: HTMLElement | null): void;
-  /** 页内浮窗专用：按快照在新 host 里重建一个独立播放器（不与主 player 共用元素，避免双画面）。 */
-  createPipPlayer?(source: string, host: HTMLElement): DramaPipPlayer | null;
 }
 
 type DramaSlideDirection = 'up' | 'down';
@@ -643,7 +638,6 @@ export class DramaMediaController implements DramaMediaElement {
   private players = new Set<NativeVideoPlayer>();
   private revealedPlayers = new WeakSet<NativeVideoPlayer>();
   private playerDirections = new WeakMap<NativeVideoPlayer, DramaSlideDirection>();
-  private externalHost: HTMLElement | null = null;
   private slideDirection: DramaSlideDirection = 'up';
   private revealFallbackTimer: number | undefined;
   private cleanupTimer: number | undefined;
@@ -761,39 +755,6 @@ export class DramaMediaController implements DramaMediaElement {
     return this.player?.video ?? null;
   }
 
-  /** 把当前 video 挂到画中画窗口（host）或还原回播放器舞台（null）。
-   * DOM PiP 已改由 DramaControls 自己维护展示宿主，这里保留给兼容：只切换 controls 与布局。 */
-  setVideoPresentationHost(host: HTMLElement | null): void {
-    this.externalHost = host;
-    const target = host || this.stage;
-    const video = this.player?.video ?? null;
-    if (!target || !video) {
-      if (!host) this.layout();
-      return;
-    }
-    const wasPlaying = !video.paused;
-    if (video.parentElement !== target) target.appendChild(video);
-    video.controls = !!host;
-    if (host && wasPlaying && video.paused) void video.play().catch(() => undefined);
-    if (!host) this.layout();
-  }
-
-  /** 页内浮窗 / DOM PiP 直接复用同一 <video> 元素。 */
-  moveToHost(host: HTMLElement | null): void {
-    this.setVideoPresentationHost(host);
-  }
-
-  /** 页内浮窗独立播放器：新建一个 NativeVideoPlayer 挂到浮窗 host，元素不与主播放器共用。 */
-  createPipPlayer(source: string, host: HTMLElement): DramaPipPlayer | null {
-    if (!host) return null;
-    // 用一个轻量包装：把 loadSource 的结果接到 DramaPipPlayer 接口上
-    const impl = new DramaPipPlayerImpl(() => undefined);
-    const video = impl.getVideoElement();
-    host.appendChild(video);
-    void impl.loadSource(source).catch(() => undefined);
-    return impl;
-  }
-
   attach(host: HTMLElement, stage: HTMLElement) {
     this.host = host;
     this.stage = stage;
@@ -809,7 +770,6 @@ export class DramaMediaController implements DramaMediaElement {
     this.unload();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.externalHost = null;
     this.host = null;
     this.stage = null;
   }
@@ -1037,7 +997,7 @@ export class DramaMediaController implements DramaMediaElement {
       this.loading = false;
       return;
     }
-    const mount = this.externalHost || this.stage;
+    const mount = this.stage;
     try {
       let player: NativeVideoPlayer;
       player = new NativeVideoPlayer((percent) => {
@@ -1047,7 +1007,6 @@ export class DramaMediaController implements DramaMediaElement {
       this.playerDirections.set(player, direction);
       player.video.classList.add(direction === 'down' ? 'drama-video-enter-down' : 'drama-video-enter-up');
       this.players.add(player);
-      if (this.externalHost) player.video.controls = true;
       mount.appendChild(player.video);
       if (token !== this.token) {
         this.retirePlayer(player);
@@ -1129,7 +1088,7 @@ export class DramaMediaController implements DramaMediaElement {
       if (player === keep) continue;
       this.retirePlayer(player);
     }
-    const container = this.externalHost || this.stage;
+    const container = this.stage;
     if (!container) return;
     for (const child of Array.from(container.children)) {
       if (child !== keep.video && child.tagName === 'VIDEO') child.remove();

@@ -64,14 +64,23 @@ export function coverSrc(url: string): string {
 /**
  * 背景图 / mediaSession 要的是「一张稳定的图」：
  * CSS `url("…")` 里的地址必须是 key 稳定形态，不然每集都会重新拉图并闪一下。
- * 这里去掉可选的 src 提示 —— 命中缓存时网关不读它，纯净地址更省事也更好比对。
+ * 仍要带 `?src=<当前签名地址>`：网关首次未命中时只凭它回源，不带会 403；
+ * key 始终是去掉 query 的稳定地址，换签名不会换缓存键。
  */
 export function coverBackgroundSrc(url: string): string {
-  const text = String(url ?? '').trim();
-  if (!text) return '';
-  if (text.startsWith('/cover-img/') || text.startsWith('data:') || text.startsWith('blob:')) return text;
-  if (!isProxyableCover(text)) return text;
-  const key = stableCoverKey(text);
-  if (!key) return text;
-  return `/cover-img/${toBase64Url(key)}`;
+  return coverSrc(url);
+}
+
+/**
+ * 把地址安全地放进 CSS `url("…")`：转义反斜杠 / 双引号 / 括号，去掉换行，
+ * 避免上游畸形地址提前闭合 url() 逃逸出声明。
+ */
+export function cssUrlValue(url: string): string {
+  const escaped = String(url ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+    .replace(/[\r\n\f]/g, '');
+  return `url("${escaped}")`;
 }

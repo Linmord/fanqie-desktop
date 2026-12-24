@@ -7,7 +7,6 @@ import {
   clampPipRate,
   shouldRenderInPagePip,
   clampPipRect,
-  defaultPipSize,
   fitPipRectToRatio,
   inPagePipSizeForViewport,
   isCurrentPipSeq,
@@ -102,14 +101,6 @@ test('页内浮窗窄屏自动缩小，给右侧切集条留空', () => {
   // 400px 视口下 44% 是 176px，小于上限计算时的最小宽钳制，最终宽度可能落在最小宽附近，不超视口即可。
   assert.ok(portrait.width <= 400, `400px 窄屏竖屏浮窗宽 ${portrait.width} 应不超视口`);
   assert.ok(Math.abs(portrait.width / portrait.height - 9 / 16) < 0.05, `竖屏比例 ${portrait.width / portrait.height}`);
-});
-
-test('默认画中画尺寸按视口钳制', () => {
-  const small = defaultPipSize({ viewportWidth: 640, viewportHeight: 480, ratio: 21 / 9 });
-  assert.ok(small.width <= 640 && small.height <= 480);
-  const big = defaultPipSize({ viewportWidth: 1920, viewportHeight: 1080, ratio: 16 / 9 });
-  assert.equal(big.width, 480);
-  assert.equal(big.height, 270);
 });
 
 test('快照标签带剧名与集数', () => {
