@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   dramaAdaptationCategory,
   dramaSeasonLabelOf,
+  mergeDramaAdaptationSources,
   nextDramaSeason,
   splitDramaAdaptationLayout,
   visibleSeriesGroups,
@@ -148,14 +149,17 @@ test('visibleSeriesGroups 无原著系列时回退合集季分组，过滤当前
     ['s1'],
   );
 
-  // 原著改编有内容时优先用原著，不回退合集。
+  // 原著改编与合集季按组键合并：有部分小组时也不能丢掉无专辑/另一专辑的 fallback 组。
   const adaptation = splitDramaAdaptationLayout([
     item('n1', '原著改编第一季', 0, 'album-novel'),
     item('n2', '原著改编第二季', 1, 'album-novel'),
   ]);
   const preferred = visibleSeriesGroups(adaptation.series, albumLayout.series, 's3');
-  assert.equal(preferred.length, 1);
+  assert.equal(preferred.length, 2);
   assert.deepEqual(preferred[0].items.map((entry) => entry.seriesId), ['n1', 'n2']);
+  assert.equal(preferred[1].base, '算死仙');
+  assert.equal(preferred[1].items.length, 10);
+  assert.equal(preferred[1].latestSeason, '第十一季');
   // 原著组过滤后为空（只剩当前季与听书）时也会回退合集。
   const audioOnlyPreferred = [{
     ...adaptation.series[0],
@@ -189,4 +193,202 @@ test('合集季号只在 label 字段时同样能分组排序，并支持百/零
     ['l11', 'l12', 'l101', 'l200', 'l201'],
   );
   assert.equal(layout.series[0].latestSeason, '第两百零一季');
+});
+
+test('真实标题形态：中间季号、3D版、前缀数字逆生、无季号分宗/折桂', () => {
+  const mainRows = [
+    ['s1', '魏家逆子成首辅分宗篇', 4],
+    ['s2', '魏家逆子成首辅折桂篇', 8],
+    ['s3', '魏家逆子成首辅第三季：翰林篇', 10],
+    ['s4', '魏家逆子成首辅第四季：春袍篇', 12],
+    ['s5', '魏家逆子成首辅第五季：党争篇', 13],
+    ['s6', '魏家逆子成首辅第六季：魏党篇', 17],
+    ['s7', '魏家逆子成首辅第七季：姑苏篇', 19],
+    ['s8', '魏家逆子成首辅第八季：谋攻篇', 18],
+    ['s9', '魏家逆子成首辅第九季：始计篇', 22],
+    ['s10', '魏家逆子成首辅第十季：兵势篇', 29],
+    ['s11', '魏家逆子成首辅第十一季：半朝篇', 30],
+  ];
+  const mainItems = mainRows.map(([id, title, order]) => item(id, title, order, 'alb-main'));
+  const mainLayout = splitDramaAdaptationLayout(mainItems);
+  const main = mainLayout.series.find((group) => group.key === 'album:alb-main');
+  assert.ok(main);
+  assert.equal(main.title, '魏家逆子成首辅');
+  assert.equal(main.base, '魏家逆子成首辅');
+  assert.deepEqual(main.items.map((entry) => entry.seriesId), mainRows.map(([id]) => id));
+  assert.deepEqual(main.items.map((entry) => dramaSeasonLabelOf(entry)), [
+    '第一季', '第二季', '第三季', '第四季', '第五季', '第六季',
+    '第七季', '第八季', '第九季', '第十季', '第十一季',
+  ]);
+  assert.equal(main.latestSeason, '第十一季');
+
+  const yinsheng = splitDramaAdaptationLayout([
+    item('y1', '逆生1:魏家逆子成首辅紫衣居首', 0, 'album-y'),
+    item('y2', '逆生2:魏家逆子成首辅，紫衣居首', 1, 'album-y'),
+    item('y3', '逆生3魏家逆子成首辅紫衣居首', 2, 'album-y'),
+    item('y4', '逆生4:魏家逆子成首辅紫衣居首', 3, 'album-y'),
+    item('y5', '逆生5魏家逆子成首辅紫衣居首', 4, 'album-y'),
+    item('y6', '逆生6魏家逆子成首辅紫衣居首', 5, 'album-y'),
+  ]);
+  assert.equal(yinsheng.series.length, 1);
+  assert.equal(yinsheng.series[0].title, '逆生');
+  assert.deepEqual(
+    yinsheng.series[0].items.map((entry) => dramaSeasonLabelOf(entry)),
+    ['第一季', '第二季', '第三季', '第四季', '第五季', '第六季'],
+  );
+  assert.equal(yinsheng.series[0].latestSeason, '第六季');
+
+  const third = splitDramaAdaptationLayout([
+    item('d1', '魏家逆子成首辅3D版第一季', 0, 'album-3d'),
+    item('d2', '魏家逆子成首辅3D版第二季', 1, 'album-3d'),
+  ]);
+  assert.equal(third.series.length, 1);
+  assert.equal(third.series[0].title, '魏家逆子成首辅3D版');
+  assert.equal(third.series[0].latestSeason, '第二季');
+
+  const y2 = splitDramaAdaptationLayout([
+    item('z1', '逆生：魏家逆子成首辅', 0, 'album-z'),
+    item('z2', '逆生：魏家逆子成首辅第二季', 1, 'album-z'),
+  ]);
+  assert.equal(y2.series.length, 1);
+  assert.equal(y2.series[0].title, '逆生：魏家逆子成首辅');
+  assert.deepEqual(
+    y2.series[0].items.map((entry) => dramaSeasonLabelOf(entry)),
+    ['第一季', '第二季'],
+  );
+
+  // 3D版 里的 3 不是前缀季号；无专辑时仍按标题独立成其他改编。
+  const plain = splitDramaAdaptationLayout([item('x', '序列：吃神者3D版', 0)]);
+  assert.equal(plain.series.length, 0);
+  assert.deepEqual(plain.other.map((entry) => entry.seriesId), ['x']);
+});
+
+test('魏家逆子示例：合并专辑季与全量改编后 5 个系列组、9 部独立改编不重不漏', () => {
+  const mainSeasons = [
+    ['m1', '魏家逆子成首辅分宗篇', '第一季'],
+    ['m2', '魏家逆子成首辅折桂篇', '第二季'],
+    ['m3', '魏家逆子成首辅第三季：翰林篇', '第三季'],
+    ['m4', '魏家逆子成首辅第四季：春袍篇', '第四季'],
+    ['m5', '魏家逆子成首辅第五季：党争篇', '第五季'],
+    ['m6', '魏家逆子成首辅第六季：魏党篇', '第六季'],
+    ['m7', '魏家逆子成首辅第七季：姑苏篇', '第七季'],
+    ['m8', '魏家逆子成首辅第八季：谋攻篇', '第八季'],
+    ['m9', '魏家逆子成首辅第九季：始计篇', '第九季'],
+    ['m10', '魏家逆子成首辅第十季：兵势篇', '第十季'],
+    ['m11', '魏家逆子成首辅第十一季：半朝篇', '第十一季'],
+  ];
+  const mainAdaptations = mainSeasons.map(([id, title], index) => ({
+    ...item(id, title, [4, 8, 10, 12, 13, 17, 19, 18, 22, 29, 30][index], 'alb-main'),
+    cover: `adv-${id}`,
+  }));
+  const albumItems = mainSeasons.map(([id, title, label], index) => ({
+    ...item(id, title, index, 'alb-main'),
+    label,
+    cover: `album-${id}`,
+  }));
+  const mergedMain = mergeDramaAdaptationSources(mainAdaptations, albumItems);
+  const mergedMainLayout = splitDramaAdaptationLayout(mergedMain);
+  const mainGroup = mergedMainLayout.series.find((group) => group.key === 'album:alb-main');
+  assert.ok(mainGroup);
+  assert.deepEqual(mainGroup.items.map((entry) => entry.seriesId), mainSeasons.map(([id]) => id));
+  assert.deepEqual(mainGroup.items.map((entry) => entry.label), mainSeasons.map(([, , label]) => label));
+  assert.deepEqual(mainGroup.items.map((entry) => entry.order), mainSeasons.map((_, index) => index));
+  // 同 seriesId 用合集数据补 label/order，但保留改编数据的 cover。
+  assert.equal(mainGroup.items[0].cover, 'adv-m1');
+  assert.equal(mainGroup.items[3].cover, 'adv-m4');
+
+  const others = [
+    ...['1', '2', '3', '4', '5', '6'].map((n, index) => item(
+      `y${n}`,
+      `逆生${n}${n === '2' ? ':' : (n === '1' || n === '4' ? ':' : '')}魏家逆子成首辅${n === '2' ? '，' : ''}紫衣居首`,
+      index,
+      'alb-y',
+    )),
+    item('d1', '魏家逆子成首辅3D版第一季', 0, 'alb-3d'),
+    item('d2', '魏家逆子成首辅3D版第二季', 1, 'alb-3d'),
+    item('z1', '逆生：魏家逆子成首辅', 0, 'alb-z'),
+    item('z2', '逆生：魏家逆子成首辅第二季', 1, 'alb-z'),
+    item('g1', '魏家逆子成首辅，割袍后我权倾天下', 0, 'alb-single'),
+    ...[
+      '魏家孽种成首辅，全族跪求我认祖',
+      '魏家逆子成首辅，全族恭请我认祖',
+      '魏家逆子成首辅，全族悔求我归族',
+      '换命逆生，魏家逆子成首辅',
+      '魏家逆子成首辅',
+      '魏家逆子成首辅，全族求我归宗认祖',
+      '光耀门楣，魏家逆子成首辅',
+      '魏家逆子成首辅：从偏院到内阁',
+      '魏府双壁',
+    ].map((title, index) => item(`o${index + 1}`, title, index)),
+    { ...item('a1', '《逆子首辅》', 0), contentType: 1, videoPlatform: 0, dramaType: '真人讲书' },
+    { ...item('a2', '民间故事：《魏家萌宝很可爱》', 1), contentType: 1, videoPlatform: 0, dramaType: '真人讲书' },
+  ];
+  const seriesLayout = splitDramaAdaptationLayout(
+    mergeDramaAdaptationSources([...mainAdaptations, ...others], albumItems),
+  );
+  const albumLayout = splitDramaAdaptationLayout(albumItems);
+  const groups = visibleSeriesGroups(seriesLayout.series, albumLayout.series, 'm4');
+  assert.equal(groups.length, 5);
+
+  const byKey = new Map(groups.map((group) => [group.key, group]));
+  const mainVisible = byKey.get('album:alb-main');
+  assert.ok(mainVisible);
+  assert.equal(mainVisible.title, '魏家逆子成首辅');
+  assert.equal(mainVisible.items.length, 10);
+  assert.equal(mainVisible.latestSeason, '第十一季');
+  assert.deepEqual(mainVisible.items.map((entry) => entry.seriesId), [
+    'm1', 'm2', 'm3', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10', 'm11',
+  ]);
+  assert.equal(mainVisible.items.some((entry) => entry.seriesId === 'm4'), false);
+
+  const yGroup = byKey.get('album:alb-y');
+  assert.ok(yGroup);
+  assert.equal(yGroup.title, '逆生');
+  assert.equal(yGroup.items.length, 6);
+  assert.equal(yGroup.latestSeason, '第六季');
+  const dGroup = byKey.get('album:alb-3d');
+  assert.ok(dGroup);
+  assert.equal(dGroup.title, '魏家逆子成首辅3D版');
+  assert.equal(dGroup.items.length, 2);
+  const zGroup = byKey.get('album:alb-z');
+  assert.ok(zGroup);
+  assert.equal(zGroup.title, '逆生：魏家逆子成首辅');
+  assert.equal(zGroup.items.length, 2);
+  const singleGroup = byKey.get('album:alb-single');
+  assert.ok(singleGroup);
+  assert.equal(singleGroup.items.length, 1);
+
+  const seriesIds = new Set(groups.flatMap((group) => group.items.map((entry) => entry.seriesId)));
+  const otherPlayable = seriesLayout.other.filter(
+    (entry) => entry.seriesId !== 'm4' && entry.contentType !== 1 && entry.dramaType !== '真人讲书',
+  );
+  assert.equal(otherPlayable.length, 9);
+  assert.deepEqual(otherPlayable.map((entry) => entry.seriesId), ['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7', 'o8', 'o9']);
+  assert.equal(otherPlayable.some((entry) => seriesIds.has(entry.seriesId)), false);
+});
+
+test('visibleSeriesGroups 优先组只有 3D 小组时仍补全主专辑组，并用合集 label/order 保留改编 cover', () => {
+  const fallbackMain = splitDramaAdaptationLayout([
+    { ...item('a1', '魏家逆子成首辅分宗篇', 0, 'alb-main'), label: '第一季', cover: 'album-a1' },
+    { ...item('a2', '魏家逆子成首辅折桂篇', 1, 'alb-main'), label: '第二季', cover: 'album-a2' },
+    { ...item('a3', '魏家逆子成首辅第三季：翰林篇', 2, 'alb-main'), label: '第三季', cover: 'album-a3' },
+  ]);
+  const preferred = splitDramaAdaptationLayout([
+    { ...item('d1', '魏家逆子成首辅3D版第一季', 0, 'alb-3d'), cover: 'adv-d1' },
+    { ...item('d2', '魏家逆子成首辅3D版第二季', 1, 'alb-3d'), cover: 'adv-d2' },
+    // 与 fallback 同 album，模拟 preferred 条目的 label/order 尚未补全、cover 来自改编数据。
+    { ...item('a1', '魏家逆子成首辅分宗篇', 9, 'alb-main'), cover: 'adv-a1' },
+  ]);
+  const groups = visibleSeriesGroups(preferred.series, fallbackMain.series, 'none');
+  assert.equal(groups.length, 2);
+  const main = groups.find((group) => group.key === 'album:alb-main');
+  assert.ok(main);
+  assert.equal(main.items.length, 3);
+  assert.deepEqual(main.items.map((entry) => entry.seriesId), ['a1', 'a2', 'a3']);
+  assert.equal(main.items[0].cover, 'adv-a1');
+  assert.equal(main.items[0].label, '第一季');
+  assert.equal(main.items[0].order, 0);
+  assert.equal(main.items[1].cover, 'album-a2');
+  assert.equal(main.latestSeason, '第三季');
+  assert.equal(groups.some((group) => group.key === 'album:alb-3d'), true);
 });

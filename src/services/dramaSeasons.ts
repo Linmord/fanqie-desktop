@@ -1,6 +1,7 @@
 import type { DramaAdaptation } from './dramaAdaptations';
 import {
   dramaSeasonLabel,
+  dramaSeasonLabelOf,
   nextDramaSeason,
   type DramaAdaptationLayout,
 } from './dramaAdaptationGroups.ts';
@@ -211,7 +212,7 @@ export function selectEpisodePanelSeasons(
   if (!group) return [];
   return episodePanelSeasons(group.items.map((it) => ({
     seriesId: it.seriesId,
-    label: dramaSeasonLabel(it.title),
+    label: dramaSeasonLabelOf(it),
     title: it.title,
   })));
 }

@@ -109,6 +109,7 @@ import {
   dramaSeasonLabel,
   dramaSeasonLabelOf,
   isAudiobookAdaptation,
+  mergeDramaAdaptationSources,
   splitDramaAdaptationLayout,
   visibleSeriesGroups,
   type DramaAdaptationKind,
@@ -719,7 +720,10 @@ export default function Drama() {
   })));
   // 真正的下一季要按详情返回的稳定 seriesId 查；抽屉里的封面候选可能在列表还没探活完成时
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
-  const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
+  const seriesLayout = useMemo(
+    () => splitDramaAdaptationLayout(mergeDramaAdaptationSources(switchItems, albumSeasonItems)),
+    [switchItems, albumSeasonItems],
+  );
   // 无原著短剧（如《算死仙》）没有原著改编列表，用合集季列表分组兜底。
   const albumLayout = useMemo(() => splitDramaAdaptationLayout(albumSeasonItems), [albumSeasonItems]);
   // 下一季优先按合集季列表顺序取，不在合集里时回退原著改编剧的系列分组
@@ -3776,13 +3780,13 @@ export default function Drama() {
   // 右侧探索卡：同原著的其他改编 + 热播短剧推荐（首次展开时才去拉，不占首屏）
   // 探索栏与改编抽屉共用同一套分组：系列剧按季成组，其余进入其他改编
   const rightSeriesGroups = visibleSeriesGroups(
-    switchLayout.series,
+    seriesLayout.series,
     albumLayout.series,
     currentSeriesId,
   );
-  // 切换剧面板与探索栏共用同一口径：原著系列组过滤后为空时回退合集季分组。
+  // 切换剧面板与探索栏共用同一口径：原著系列组与合集季组按专辑/组键合并补全。
   const switchSeriesGroups = visibleSeriesGroups(
-    switchLayout.series,
+    seriesLayout.series,
     albumLayout.series,
     currentSeriesId,
   );
@@ -5382,7 +5386,7 @@ export default function Drama() {
               <section className="drama-switch-section">
                 <div className="drama-switch-section-title">系列剧</div>
                 {switchSeriesGroups.map((group) => (
-                  <section className="drama-switch-series" key={group.base}>
+                  <section className="drama-switch-series" key={group.key || group.base}>
                     <div className="drama-switch-series-head">
                       <div className="drama-switch-series-title">
                         <span className="drama-switch-series-prefix">系列剧 ·</span>
@@ -5592,7 +5596,7 @@ export default function Drama() {
                       <span>{rightSeriesGroups.length} 个系列</span>
                     </div>
                     {rightSeriesGroups.map((group) => (
-                      <div className="drama-rc-series" key={group.base}>
+                      <div className="drama-rc-series" key={group.key || group.base}>
                         <div className="drama-rc-series-head">
                           <div className="drama-rc-series-title">
                             <span className="drama-rc-series-prefix">系列</span>

@@ -299,3 +299,46 @@ test('当前剧不在 albumSeasonItems 列表中时不误用合集邻项跳转',
   );
   assert.equal(selectNextSeason(albumItems, layout, 'current')?.seriesId, 'next');
 });
+
+test('真实合集季响应：分宗篇/折桂篇等无季号标题使用后端 label/order，当前剧可续下一季', () => {
+  const rows = [
+    ['m1', '魏家逆子成首辅分宗篇', '第一季'],
+    ['m2', '魏家逆子成首辅折桂篇', '第二季'],
+    ['m3', '魏家逆子成首辅第三季：翰林篇', '第三季'],
+    ['m4', '魏家逆子成首辅第四季：春袍篇', '第四季'],
+    ['m5', '魏家逆子成首辅第五季：党争篇', '第五季'],
+    ['m6', '魏家逆子成首辅第六季：魏党篇', '第六季'],
+    ['m7', '魏家逆子成首辅第七季：姑苏篇', '第七季'],
+    ['m8', '魏家逆子成首辅第八季：谋攻篇', '第八季'],
+    ['m9', '魏家逆子成首辅第九季：始计篇', '第九季'],
+    ['m10', '魏家逆子成首辅第十季：兵势篇', '第十季'],
+    ['m11', '魏家逆子成首辅第十一季：半朝篇', '第十一季'],
+  ];
+  const parsed = parseDramaSeasonsResponse({
+    albumId: '7655951352136207384',
+    albumSerialCount: 12,
+    currentOrder: 4,
+    seasons: rows.map(([seriesId, title, label], order) => ({
+      seriesId,
+      title,
+      label,
+      order,
+      relatedAlbumId: '7655951352136207384',
+      episodeCount: 60,
+      contentType: 1004,
+      videoPlatform: 3,
+      dramaType: 'AI剧',
+    })),
+  });
+  const albumItems = toAlbumSeasonItems(parsed, 'm4');
+  assert.equal(albumItems.length, 11);
+  assert.deepEqual(albumItems.map((entry) => entry.label), rows.map(([, , label]) => label));
+  assert.deepEqual(albumItems.map((entry) => entry.order), rows.map((_, index) => index));
+  assert.deepEqual(albumItems.map((entry) => entry.title), rows.map(([, title]) => title));
+  const layout = layoutOf(albumItems);
+  assert.equal(layout.series.length, 1);
+  assert.equal(layout.series[0].title, '魏家逆子成首辅');
+  assert.equal(layout.series[0].latestSeason, '第十一季');
+  assert.equal(selectNextSeason(albumItems, layout, 'm4')?.seriesId, 'm5');
+  assert.equal(selectNextSeason(albumItems, layout, 'm11'), undefined);
+});
