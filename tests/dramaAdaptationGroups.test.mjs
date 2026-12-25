@@ -5,6 +5,7 @@ import {
   dramaAdaptationCategory,
   nextDramaSeason,
   splitDramaAdaptationLayout,
+  visibleSeriesGroups,
 } from '../src/services/dramaAdaptationGroups.ts';
 
 function item(seriesId, title, order, relatedAlbumId = '') {
@@ -103,4 +104,65 @@ test('同 album 的两季系列没有显式第一季时也能把无季号条目�
   ]);
   assert.deepEqual(layout.series[0].items.map((entry) => entry.seriesId), ['a1', 'a2']);
   assert.equal(nextDramaSeason(layout, 'a1')?.seriesId, 'a2');
+});
+
+test('visibleSeriesGroups 无原著系列时回退合集季分组，过滤当前季与听书并保持季序', () => {
+  const nums = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一'];
+  const albumItems = nums.map((num, index) => item(
+    `s${index + 1}`,
+    `算死仙第${num}季`,
+    index,
+    'album-suansixian',
+  ));
+  const albumLayout = splitDramaAdaptationLayout(albumItems);
+  assert.equal(albumLayout.series.length, 1);
+  assert.equal(albumLayout.series[0].items.length, 11);
+  assert.equal(albumLayout.series[0].latestSeason, '第十一季');
+  assert.deepEqual(
+    albumLayout.series[0].items.map((entry) => entry.seriesId),
+    nums.map((_, index) => `s${index + 1}`),
+  );
+
+  // 原著改编为空 → 用合集季分组兜底；过滤掉当前季，保留原有季序。
+  const fallback = visibleSeriesGroups([], albumLayout.series, 's3');
+  assert.equal(fallback.length, 1);
+  assert.deepEqual(
+    fallback[0].items.map((entry) => entry.seriesId),
+    ['s1', 's2', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11'],
+  );
+
+  // 听书条目同样被过滤；整组只剩当前季/听书时隐藏该组。
+  const withAudio = [{
+    ...albumLayout.series[0],
+    items: [
+      albumLayout.series[0].items[0],
+      { ...albumLayout.series[0].items[1], dramaType: '真人讲书' },
+    ],
+  }];
+  const filteredAudio = visibleSeriesGroups([], withAudio, 's1');
+  assert.deepEqual(filteredAudio, []);
+  assert.equal(visibleSeriesGroups([], withAudio, 'other').length, 1);
+  assert.deepEqual(
+    visibleSeriesGroups([], withAudio, 'other')[0].items.map((entry) => entry.seriesId),
+    ['s1'],
+  );
+
+  // 原著改编有内容时优先用原著，不回退合集。
+  const adaptation = splitDramaAdaptationLayout([
+    item('n1', '原著改编第一季', 0, 'album-novel'),
+    item('n2', '原著改编第二季', 1, 'album-novel'),
+  ]);
+  const preferred = visibleSeriesGroups(adaptation.series, albumLayout.series, 's3');
+  assert.equal(preferred.length, 1);
+  assert.deepEqual(preferred[0].items.map((entry) => entry.seriesId), ['n1', 'n2']);
+  // 原著组过滤后为空（只剩当前季与听书）时也会回退合集。
+  const audioOnlyPreferred = [{
+    ...adaptation.series[0],
+    items: [
+      adaptation.series[0].items[0],
+      { ...adaptation.series[0].items[1], dramaType: '真人讲书' },
+    ],
+  }];
+  const emptyPreferred = visibleSeriesGroups(audioOnlyPreferred, albumLayout.series, 'n1');
+  assert.equal(emptyPreferred[0].base, '算死仙');
 });

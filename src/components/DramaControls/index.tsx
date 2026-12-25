@@ -351,6 +351,8 @@ interface Props {
   seriesTitle?: string;
   /** 当前集在全剧时间轴上的起点秒数 */
   seriesEpisodeOffset?: number;
+  /** 当前集（引擎已解析出的）时长秒数，用于弹幕/进度 */
+  seriesEpisodeDuration?: number;
   /** 全剧总时长秒数 */
   seriesTotalDuration?: number;
   onSeriesSeek?: (sec: number) => void;
@@ -410,6 +412,7 @@ export default function DramaControls({
   seriesIndex,
   seriesTitle,
   seriesEpisodeOffset = 0,
+  seriesEpisodeDuration = 0,
   seriesTotalDuration,
   onSeriesSeek,
   playMode = 'episode',
@@ -472,7 +475,11 @@ export default function DramaControls({
   const displayTotal = seriesMode ? (seriesTotalDuration || total || 0) : (total || 0);
   const episodeDuration = Math.max(
     0,
-    Math.round(data.episodes.find((episode) => episode.videoId === displayVideoId)?.duration ?? 0),
+    Math.round(
+      (seriesMode && seriesEpisodeDuration > 0
+        ? seriesEpisodeDuration
+        : data.episodes.find((episode) => episode.videoId === displayVideoId)?.duration) ?? 0,
+    ),
   );
 
   useEffect(() => {
@@ -845,7 +852,8 @@ export default function DramaControls({
   const stepEpisode = (dir: number) => {
     const at = data.episodes.findIndex((e) => e.videoId === displayVideoId);
     const target = data.episodes[at + dir];
-    if (target && !target.needUnlock) onSwitch(target.videoId);
+    // 全剧模式下目标集未解锁也交给引擎 seekEpisode，由其暂停并弹解锁提示。
+    if (target && (!target.needUnlock || seriesMode)) onSwitch(target.videoId);
   };
 
   const clock = (seconds: number) => {

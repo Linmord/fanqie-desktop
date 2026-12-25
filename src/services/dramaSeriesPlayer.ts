@@ -59,6 +59,38 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * 全剧模式外部 video 的倍速同步：按 HTMLMediaElement 规范，load()/换源会把
+ * playbackRate 重置回 defaultPlaybackRate，所以两者必须一起设，并在每次重载后补一次。
+ * preferred 缺省时沿用 video 当前的 defaultPlaybackRate（仍无效则回退 playbackRate/1）。
+ */
+export function syncSeriesPlaybackRate(
+  video: Pick<HTMLVideoElement, 'playbackRate' | 'defaultPlaybackRate'>,
+  preferred?: number,
+): number {
+  const candidates = [
+    preferred,
+    video.defaultPlaybackRate,
+    video.playbackRate,
+    1,
+  ];
+  let raw = 1;
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      raw = value;
+      break;
+    }
+  }
+  const rate = Math.min(3, Math.max(0.5, raw));
+  try {
+    video.defaultPlaybackRate = rate;
+    video.playbackRate = rate;
+  } catch {
+    /* ignore */
+  }
+  return rate;
+}
+
 function rebuildTimeline(episodes: SeriesTimelineEpisode[]): SeriesTimeline {
   let acc = 0;
   const next = episodes.map((ep) => {
@@ -520,6 +552,8 @@ export interface DramaSeriesEngineOptions {
   /** 起始全剧全局秒数；默认 0 */
   startTime?: number;
   autoPlay?: boolean;
+  /** 全剧模式期望倍速（0.5~3）；换源/load 后由引擎重新应用 */
+  playbackRate?: number;
   baseUrl?: string;
   /** 流式转码 worker 的输入源地址（默认 /drama-source/<id>?q=） */
   sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
@@ -895,6 +929,7 @@ export class DramaSeriesEngine {
     } catch {
       /* ignore */
     }
+    syncSeriesPlaybackRate(this.video, this.options.playbackRate);
     await opened;
     if (this.disposed) return;
     this.setMediaDuration(this.timeline.totalDuration);
@@ -1885,6 +1920,7 @@ export class DramaSeriesEngine {
     this.kickRequested = false;
     this.failedError = null;
     this.gen += 1;
+    syncSeriesPlaybackRate(this.video, this.options.playbackRate);
     const gen = this.gen;
     this.abortFetch();
     this.bpPaused = false;

@@ -32,6 +32,7 @@ import {
   planSeriesSegmentRequest,
   seriesRetryDelayMs,
   shouldRecoverSeriesProducer,
+  syncSeriesPlaybackRate,
   updateTimelineForDuration,
 } from '../src/services/dramaSeriesPlayer.ts';
 
@@ -453,4 +454,30 @@ test('advanceSeriesFetchCursorTo 按后端实际窗口尾推进，避免关键�
   assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 4 }, 4, 4), {
     episodeIndex: 0, localStart: 8,
   });
+});
+
+test('syncSeriesPlaybackRate 同时写 defaultPlaybackRate 与 playbackRate，越界钳制并可在换源后恢复', () => {
+  const video = { playbackRate: 1, defaultPlaybackRate: 1 };
+  assert.equal(syncSeriesPlaybackRate(video, 1.5), 1.5);
+  assert.equal(video.defaultPlaybackRate, 1.5);
+  assert.equal(video.playbackRate, 1.5);
+
+  // 模拟 video.src= / load() 把 playbackRate 重置回 default（规范行为）后再次同步，应回到期望倍速。
+  video.playbackRate = video.defaultPlaybackRate;
+  assert.equal(syncSeriesPlaybackRate(video, 2), 2);
+  assert.equal(video.defaultPlaybackRate, 2);
+  assert.equal(video.playbackRate, 2);
+
+  // 未传 preferred 时优先沿用元素当前 defaultPlaybackRate；再不行回退 playbackRate。
+  video.playbackRate = 1;
+  assert.equal(syncSeriesPlaybackRate(video), 2);
+  assert.equal(video.playbackRate, 2);
+  assert.equal(syncSeriesPlaybackRate({ playbackRate: 1.25, defaultPlaybackRate: 0 }), 1.25);
+
+  // 越界与非法值钳制到 0.5~3 / 1，并保持两者一致。
+  assert.equal(syncSeriesPlaybackRate(video, 9), 3);
+  assert.equal(video.defaultPlaybackRate, 3);
+  assert.equal(video.playbackRate, 3);
+  assert.equal(syncSeriesPlaybackRate({ playbackRate: 1, defaultPlaybackRate: 1 }, 0.1), 0.5);
+  assert.equal(syncSeriesPlaybackRate({ playbackRate: 1, defaultPlaybackRate: 1 }, Number.NaN), 1);
 });

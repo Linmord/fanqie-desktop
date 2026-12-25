@@ -107,6 +107,7 @@ import {
   dramaSeasonLabel,
   isAudiobookAdaptation,
   splitDramaAdaptationLayout,
+  visibleSeriesGroups,
   type DramaAdaptationKind,
 } from '@/services/dramaAdaptationGroups';
 import {
@@ -693,6 +694,8 @@ export default function Drama() {
   // 真正的下一季要按详情返回的稳定 seriesId 查；抽屉里的封面候选可能在列表还没探活完成时
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
   const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
+  // 无原著短剧（如《算死仙》）没有原著改编列表，用合集季列表分组兜底。
+  const albumLayout = useMemo(() => splitDramaAdaptationLayout(albumSeasonItems), [albumSeasonItems]);
   // 下一季优先按合集季列表顺序取，不在合集里时回退原著改编剧的系列分组
   const nextSeason = useMemo(
     () => selectNextSeason(albumSeasonItems, seriesLayout, currentSeriesId),
@@ -924,25 +927,17 @@ export default function Drama() {
   const enterInPagePipRef = useRef(enterInPagePip);
   enterInPagePipRef.current = enterInPagePip;
 
-  // 浏览器模式（无 goPipOpen 桥）点播放器「画中画」：走原生视频 PiP（浏览器/系统自带小窗，无标题栏）。
-  // 桌面壳（有 goPipOpen 桥）仍由外层优先走 toggleNativePip，不会走到这里。
-  const toggleBrowserPip = useCallback(() => {
-    if (pipMode) return;
-    // 历史返回时若页内浮窗还在覆盖层里，先按浮窗进度交棒回主播放器（保持页内浮窗退出时的交棒语义）。
-    if (useDramaPip.getState().mode === 'inpage') {
-      const snap = useDramaPip.getState().snapshot;
-      if (!snap) return;
-      videoRef.current?.pause();
-      useDramaPip.getState().backToMain({ ...snap });
-      inPagePipEnteredRef.current = false;
-      return;
-    }
+  // 原生视频 PiP：分集模式与全剧模式共用同一个外部 <video>（getVideoElement），
+  // 全剧模式下画中画就是主引擎正在播的 MSE video，因此跨集连播与回到主页面的集/进度天然延续。
+  const toggleVideoPip = useCallback((unsupportedMessage: string, failureMessage: string) => {
     const video = videoRef.current?.getVideoElement?.() ?? null;
-    const mode = pipEntryModeFor(window as unknown as { goPipOpen?: unknown }, video);
+    const supported = !!video
+      && typeof video.requestPictureInPicture === 'function'
+      && video.disablePictureInPicture !== true;
     const active = !!video && document.pictureInPictureElement === video;
-    const action = videoPipToggleAction({ active: active || videoPipActiveRef.current, supported: mode === 'video' });
+    const action = videoPipToggleAction({ active: active || videoPipActiveRef.current, supported });
     if (action === 'unsupported' || !video) {
-      toastError(new Error('当前浏览器不支持原生视频画中画；桌面版客户端可用无边框原生画中画窗口'));
+      toastError(new Error(unsupportedMessage));
       return;
     }
     if (action === 'exit') {
@@ -964,11 +959,34 @@ export default function Drama() {
       videoPipActiveRef.current = true;
       setVideoPipActive(true);
     }).catch((err: unknown) => {
-      const name = (err as { name?: string })?.name;
-      if (name === 'AbortError' || name === 'NotAllowedError') return;
-      toastError(err, '打开画中画失败');
+      toastError(err, failureMessage);
     });
-  }, [pipMode]);
+  }, []);
+
+  // 浏览器模式（无 goPipOpen 桥）点播放器「画中画」：走原生视频 PiP（浏览器/系统自带小窗，无标题栏）。
+  // 桌面壳（有 goPipOpen 桥）的分集模式仍由外层优先走 toggleNativePip，不会走到这里；全剧模式例外，见 toggleNativePip。
+  const toggleBrowserPip = useCallback(() => {
+    if (pipMode) return;
+    // 历史返回时若页内浮窗还在覆盖层里，先按浮窗进度交棒回主播放器（保持页内浮窗退出时的交棒语义）。
+    if (useDramaPip.getState().mode === 'inpage') {
+      const snap = useDramaPip.getState().snapshot;
+      if (!snap) return;
+      videoRef.current?.pause();
+      useDramaPip.getState().backToMain({ ...snap });
+      inPagePipEnteredRef.current = false;
+      return;
+    }
+    const video = videoRef.current?.getVideoElement?.() ?? null;
+    const mode = pipEntryModeFor(window as unknown as { goPipOpen?: unknown }, video);
+    if (mode !== 'video') {
+      toastError(new Error('当前浏览器不支持原生视频画中画；桌面版客户端可用无边框原生画中画窗口'));
+      return;
+    }
+    toggleVideoPip(
+      '当前浏览器不支持原生视频画中画；桌面版客户端可用无边框原生画中画窗口',
+      '打开画中画失败',
+    );
+  }, [pipMode, toggleVideoPip]);
 
   // 只在真正离开播放页（本页卸载）时收成页内浮窗；原生窗口/原生视频 PiP 开关导致的依赖变化不能触发。
   useEffect(() => () => {
@@ -2145,6 +2163,7 @@ export default function Drama() {
       hevc: nativeHevcPlaybackSupported(),
       startTime: Math.max(0, startGlobal),
       autoPlay: opts?.autoPlay !== false,
+      playbackRate: mediaController.playbackRate,
       onState: (state) => {
         if (seriesEngineRef.current !== engine) return;
         seriesStateRef.current = state;
@@ -2263,6 +2282,15 @@ export default function Drama() {
       goPipIsOpen?: () => unknown;
     };
     if (!nativePipBridge) return;
+    if (seriesActiveRef.current) {
+      // 独立 PiP 窗口以分集播放器启动，无法承载全剧 MSE 时间轴；全剧模式改用同一个外部 video 的原生视频 PiP，
+      // 跨集/换清晰度都不重建元素，回到主页面即当前集与集内进度。不支持时明确提示，不静默。
+      toggleVideoPip(
+        '当前环境不支持全剧画中画；已继续全剧连播',
+        '打开全剧画中画失败，已继续全剧连播',
+      );
+      return;
+    }
     if (nativePipActiveRef.current) {
       pipCloseByMainPlayRef.current = false;
       if (typeof bridge.goPipIsOpen === 'function') {
@@ -2322,7 +2350,7 @@ export default function Drama() {
       setNativePipActive(false);
       nativePipActiveRef.current = false;
     }
-  }, [data, effectiveQuality, nativePipBridge, pipMode, playbackQuality, portrait]);
+  }, [data, effectiveQuality, nativePipBridge, pipMode, playbackQuality, portrait, toggleVideoPip]);
 
   // 画中画窗口上报状态：主窗体据此镜像集数、在关闭时恢复进度。
   pipReportRef.current = () => {
@@ -2619,8 +2647,14 @@ export default function Drama() {
     setQuality(next);
     writeQuality(next);
     if (seriesActiveRef.current) {
-      const globalTime = seriesStateRef.current?.globalTime ?? (Number.isFinite(curTime) ? curTime : 0);
-      startSeriesMode({ startGlobal: globalTime, quality: next });
+      const engine = seriesEngineRef.current;
+      const liveGlobal = engine && Number.isFinite(engine.currentTime) ? engine.currentTime : null;
+      const globalTime = liveGlobal ?? seriesStateRef.current?.globalTime ?? (Number.isFinite(curTime) ? curTime : 0);
+      const wasPlaying = seriesStateRef.current
+        ? seriesStateRef.current.playing
+        : !!(videoRef.current && !videoRef.current.paused);
+      // 重启引擎时显式带上播放态：暂停中切清晰度不应自行续播。
+      startSeriesMode({ startGlobal: globalTime, quality: next, autoPlay: wasPlaying });
       return;
     }
     // 同步给独立画中画窗口：它那边同集换源并 seek 回当前进度。
@@ -2739,13 +2773,25 @@ export default function Drama() {
       videoPipActiveRef.current = false;
       setVideoPipActive(false);
     };
+    // 元素被替换（全剧接管 / 清晰度重启 / 退出全剧）后与真实 PiP 状态对齐，避免按钮残留 active。
+    const syncActive = () => {
+      let active = false;
+      try {
+        active = typeof document !== 'undefined' && document.pictureInPictureElement === video;
+      } catch {
+        active = false;
+      }
+      videoPipActiveRef.current = active;
+      setVideoPipActive(active);
+    };
+    syncActive();
     video.addEventListener('enterpictureinpicture', onEnter);
     video.addEventListener('leavepictureinpicture', onLeave);
     return () => {
       video.removeEventListener('enterpictureinpicture', onEnter);
       video.removeEventListener('leavepictureinpicture', onLeave);
     };
-  }, [pipMode, data?.videoId, videoSrc]);
+  }, [pipMode, data?.videoId, videoSrc, seriesActive, seriesReloadNonce, quality]);
 
   // 画中画窗口使用独立播放器：显示原生控制条（自动隐藏），并定时把进度/集数上报给主窗体。
   useEffect(() => {
@@ -3448,12 +3494,13 @@ export default function Drama() {
     : [];
   // 右侧探索卡：同原著的其他改编 + 热播短剧推荐（首次展开时才去拉，不占首屏）
   // 探索栏与改编抽屉共用同一套分组：系列剧按季成组，其余进入其他改编
-  const rightSeriesGroups = switchLayout.series
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => item.seriesId !== currentSeriesId && !isAudiobookAdaptation(item)),
-    }))
-    .filter((group) => group.items.length > 0);
+  const rightSeriesGroups = visibleSeriesGroups(
+    switchLayout.series,
+    albumLayout.series,
+    currentSeriesId,
+  );
+  // 切换剧面板：原著系列组为空时同样回退合集季分组。
+  const switchSeriesGroups = switchLayout.series.length > 0 ? switchLayout.series : albumLayout.series;
   const rightOtherAdaptations = switchLayout.other.filter(
     (item) => item.seriesId !== currentSeriesId && !isAudiobookAdaptation(item),
   );
@@ -4533,12 +4580,19 @@ export default function Drama() {
                 onTogglePlayerFullscreen={togglePlayerFullscreen}
                 onToggleInPageFullscreen={toggleInPageFullscreen}
                 onTogglePortrait={togglePortraitMode}
-                onSwitch={(videoId) => playEpisode(videoId)}
+                onSwitch={(videoId) => {
+                  if (seriesActiveRef.current && seriesEngineRef.current) {
+                    void seriesEngineRef.current.seekEpisode(videoId, 0);
+                    return;
+                  }
+                  playEpisode(videoId);
+                }}
                 seriesMode={seriesActive}
                 seriesVideoId={seriesState?.episodeVideoId || data.videoId}
                 seriesIndex={seriesState?.episodeNumber || data.index}
                 seriesTitle={seriesState?.episodeTitle || ''}
                 seriesEpisodeOffset={seriesState?.episodeStart || 0}
+                seriesEpisodeDuration={seriesState?.episodeDuration || 0}
                 seriesTotalDuration={seriesState?.duration || 0}
                 onSeriesSeek={(sec) => { void seriesEngineRef.current?.seekGlobal(sec); }}
                 playMode={playMode}
@@ -4561,8 +4615,8 @@ export default function Drama() {
                 commentCount={epCommentCount}
                 novelTitle={data.book?.title || ''}
                 onOpenNovel={novelTarget ? () => nav(novelTarget) : undefined}
-commentOpen={danmakuRowOpen}
-onCommentOpenChange={setDanmakuRowOpen}
+                commentOpen={danmakuRowOpen}
+                onCommentOpenChange={setDanmakuRowOpen}
                 downloading={downloading}
                 onDownload={() => {
                   if (downloading) nav('/downloads');
@@ -4572,7 +4626,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                 rightSideVisible={fullRightVisible}
                 onToggleLeftSide={isFullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
                 onToggleRightSide={isFullscreen ? () => setFullRightVisible((value) => !value) : undefined}
-                pipActive={nativePipBridge ? nativePipActive : (videoPipActive || pipModeState === 'inpage')}
+                pipActive={nativePipBridge ? (nativePipActive || (seriesActive && videoPipActive)) : (videoPipActive || pipModeState === 'inpage')}
                 pipOwnsPlayback={nativePipBridge ? nativePipActive : pipModeState === 'inpage'}
                 onTogglePip={nativePipBridge ? toggleNativePip : toggleBrowserPip}
                 onPlaybackPrefsChange={nativePipBridge && nativePipActive ? (patch) => {
@@ -4995,10 +5049,10 @@ onCommentOpenChange={setDanmakuRowOpen}
           }}
         >
           <div className="drama-switch-layout">
-            {switchLayout.series.length > 0 && (
+            {switchSeriesGroups.length > 0 && (
               <section className="drama-switch-section">
                 <div className="drama-switch-section-title">系列剧</div>
-                {switchLayout.series.map((group) => (
+                {switchSeriesGroups.map((group) => (
                   <section className="drama-switch-series" key={group.base}>
                     <div className="drama-switch-series-head">
                       <div className="drama-switch-series-title">

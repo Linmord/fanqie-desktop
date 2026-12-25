@@ -23,7 +23,8 @@ function seasonNumber(label: string): number {
   if (chinese === '十') return 10;
   const ten = chinese.indexOf('十');
   if (ten >= 0) {
-    const left = ten > 0 ? CN_NUMBERS.indexOf(chinese[ten - 1]) : 0;
+    // 「十一」省略了十位上的「一」，ten===0 时十位按 1 计（否则会被算成第 1 季）。
+    const left = ten > 0 ? CN_NUMBERS.indexOf(chinese[ten - 1]) : 1;
     const right = ten < chinese.length - 1 ? CN_NUMBERS.indexOf(chinese[ten + 1]) : 0;
     return left * 10 + right;
   }
@@ -173,4 +174,23 @@ export function splitDramaAdaptationLayout(items: DramaAdaptation[]): DramaAdapt
   series.sort((a, b) => a.items[0].order - b.items[0].order);
   other.sort((a, b) => a.order - b.order);
   return { series, other };
+}
+
+/**
+ * 探索栏 / 切换剧面板展示用的系列组：过滤掉当前季与听书条目，过滤后为空的组不展示。
+ * 原著改编列表没有可展示分组时，回退到合集季列表分组（无原著短剧）。
+ */
+export function visibleSeriesGroups(
+  preferred: DramaAdaptationGroup[],
+  fallback: DramaAdaptationGroup[],
+  currentSeriesId: string,
+): DramaAdaptationGroup[] {
+  const clean = (groups: DramaAdaptationGroup[]) => groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.seriesId !== currentSeriesId && !isAudiobookAdaptation(item)),
+    }))
+    .filter((group) => group.items.length > 0);
+  const primary = clean(preferred);
+  return primary.length > 0 ? primary : clean(fallback);
 }

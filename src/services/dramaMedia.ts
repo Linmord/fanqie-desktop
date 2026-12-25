@@ -1275,6 +1275,7 @@ export class DramaMediaController implements DramaMediaElement {
     this.rateValue = clampRate(prefs.rate);
     this.volumeValue = clampVolume(prefs.volume);
     this.mutedValue = prefs.muted;
+    this.ratio = normalizeRatio(prefs.ratio);
     this.style = {
       get objectFit() {
         return self.ratio;
@@ -1330,15 +1331,18 @@ export class DramaMediaController implements DramaMediaElement {
 
   set playbackRate(value: number) {
     const next = clampRate(value);
-    if (Math.abs(next - this.rateValue) < 0.0001) return;
+    const changed = Math.abs(next - this.rateValue) >= 0.0001;
     this.rateValue = next;
     if (this.externalVideo) {
+      // 即使缓存值相同也要写回元素：全剧引擎换源/load() 会把元素上的 playbackRate
+      // 重置回 defaultPlaybackRate，这里必须把两者都重新对齐。
       try {
+        this.externalVideo.defaultPlaybackRate = next;
         this.externalVideo.playbackRate = next;
       } catch {
         /* ignore */
       }
-    } else if (this.player && this.loaded) {
+    } else if (changed && this.player && this.loaded) {
       this.player.setPlaybackRate(next);
     }
   }
@@ -1425,6 +1429,7 @@ export class DramaMediaController implements DramaMediaElement {
     this.currentValue = 0;
     this.bindExternalVideoEvents(video);
     try {
+      video.defaultPlaybackRate = this.rateValue;
       video.playbackRate = this.rateValue;
     } catch {
       /* ignore */
@@ -1468,6 +1473,14 @@ export class DramaMediaController implements DramaMediaElement {
     add('loadedmetadata', () => {
       if (Number.isFinite(video.duration) && video.duration > 0) this.durationValue = video.duration;
       if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+      // load()/换源后按 controller 缓存重新对齐倍速与画面比例，避免全剧 MSE 重载丢设置。
+      try {
+        video.defaultPlaybackRate = this.rateValue;
+        video.playbackRate = this.rateValue;
+        video.style.objectFit = this.ratio;
+      } catch {
+        /* ignore */
+      }
       this.emit('loadedmetadata');
       this.handlers.onLoadedMetadata?.();
     });

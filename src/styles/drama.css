@@ -2525,6 +2525,20 @@
   text-overflow: ellipsis;
   pointer-events: none;
   backdrop-filter: blur(6px);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+/* 与控制条（.drama-controls.show）同一套显隐节奏；全宽剧场下再跟随 chrome-hidden。 */
+.drama-player:has(.drama-controls.show) .drama-series-badge {
+  opacity: 1;
+  transform: none;
+}
+
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen) .drama-series-badge {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .drama-series-unlock {
