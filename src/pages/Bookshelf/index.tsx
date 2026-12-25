@@ -19,6 +19,7 @@ import {
 } from '@/services/dramaLocal';
 import { readHistoryCache, writeHistoryCache } from '@/services/historyCache';
 import { shelfChapterProgress, shelfHasUpdate, shelfUpdatedBookIds } from '@/services/bookshelfProgress';
+import { offlineDramaPath } from '@/services/dramaOfflinePlay';
 import InlineLoading from '@/components/InlineLoading';
 import ProgressBar from '@/components/ProgressBar';
 import BookBadges from '@/components/BookBadges';
@@ -1006,6 +1007,20 @@ export default function Bookshelf() {
         <div className="bookshelf-progress">
           {offlineProgressText(it)}
         </div>
+        {it.drama && !offlineSelectMode && (
+          <button
+            type="button"
+            className="offline-series-play"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (consumeLongPressClick()) return;
+              nav(offlineDramaPath(it.seriesId || '', it.bookId));
+            }}
+          >
+            离线全剧
+          </button>
+        )}
       </div>
     );
     return (

@@ -2537,7 +2537,33 @@
   transform: none;
 }
 
-.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen) .drama-series-badge {
+.drama-series-offline-hint {
+  position: absolute;
+  top: 46px;
+  left: 14px;
+  z-index: 4;
+  max-width: min(78%, 520px);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.52);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.drama-player:has(.drama-controls.show) .drama-series-offline-hint,
+.drama-player:has(.drama-ctrl:focus-visible) .drama-series-offline-hint {
+  opacity: 1;
+  transform: none;
+}
+
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen) .drama-series-badge,
+.drama-page.theater-mode .drama-main.chrome-hidden .drama-player:not(.fullscreen):not(:fullscreen) .drama-series-offline-hint {
   opacity: 0;
   transform: translateY(-4px);
 }

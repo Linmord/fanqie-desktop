@@ -44,6 +44,8 @@ interface NativeAPI {
   rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
   /** 短剧：拿分集与直连播放地址；videoId 为空时后端挑第一集能看的 */
   dramaPlay(seriesId: string, videoId?: string, quality?: string): Promise<import('./types').DramaPlay>;
+  /** 短剧：只取本地已下载分集的离线全剧播放数据（离线/下载区全剧连播用） */
+  offlineDramaPlay?(seriesId: string, videoId?: string, quality?: string): Promise<import('./types').DramaPlay>;
   /** 短剧：按需补齐当前集可切换的清晰度列表（离线元数据或 App 多档通道） */
   dramaResolutions?(videoId: string): Promise<{
     resolutions: import('./types').DramaResolution[];

@@ -54,6 +54,7 @@ import { backgroundPointerResponse } from '@/services/backgroundLogic';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
 import { patchAccountState, readAccountState } from '@/services/accountState';
+import { isOfflineDramaQuery, shouldHintOnlineSeriesOffline } from '@/services/dramaOfflinePlay';
 import {
   DRAMA_QUALITY_OPTIONS,
   patchDramaPlayerPrefs,
@@ -144,7 +145,7 @@ import type {
   DramaTimePointMap,
 } from '@/types';
 import { imageSrc } from '@/utils/image';
-import { humanizeError, toastError, toastOk } from '@/utils/toast';
+import { humanizeError, toastError, toastInfo, toastOk } from '@/utils/toast';
 import {
   DRAMA_NARROW_MAX_WIDTH,
   dramaDragDirection,
@@ -477,6 +478,11 @@ export default function Drama() {
     };
   }, []);
   const pipMode = !!pipBoot;
+  // 离线全剧入口：仅用本地已下载分集重建播放数据，不依赖远端 remux。
+  const offlineMode = useMemo(() => {
+    if (typeof window === 'undefined' || pipMode) return false;
+    return isOfflineDramaQuery(window.location.search);
+  }, [pipMode]);
   const nativePipBridge = typeof window !== 'undefined'
     && typeof (window as unknown as { goPipOpen?: unknown }).goPipOpen === 'function';
   const [nativePipActive, setNativePipActive] = useState(false);
@@ -557,7 +563,9 @@ export default function Drama() {
   const [shortcutTipsOpen, setShortcutTipsOpen] = useState(false);
   const [autoNext, setAutoNext] = useState(() => readDramaPlayerPrefs().autoNext);
   // 全剧无缝长片模式（方案 A）：单 video + 单条全剧时间轴，默认分集不改变老行为
-  const [playMode, setPlayMode] = useState<DramaPlayMode>(() => readDramaPlayerPrefs().playMode);
+  const [playMode, setPlayMode] = useState<DramaPlayMode>(() => (
+    offlineMode ? 'series' : readDramaPlayerPrefs().playMode
+  ));
   const [seriesActive, setSeriesActive] = useState(false);
   const seriesActiveRef = useRef(false);
   const [seriesState, setSeriesState] = useState<SeriesEngineState | null>(null);
@@ -1676,10 +1684,19 @@ export default function Drama() {
     setSeriesCommentCount(null);
     setNovelMap(null);
     setNovelChapters([]);
-    api
-      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || navEpisode || '') : (navEpisode || saved?.videoId || ''), bootQuality)
+    const requestedVideo = pipMode
+      ? (pipTarget?.videoId || navEpisode || '')
+      : (navEpisode || saved?.videoId || '');
+    const loadPlay = (videoId: string) => (offlineMode
+      ? api.offlineDramaPlay(seriesId, videoId, bootQuality)
+      : api.dramaPlay(seriesId, videoId, bootQuality));
+    loadPlay(requestedVideo)
       .catch((err: Error) => {
-        // 断网启动时上次进度可能停在没下载的集上；退回让后端从已缓存的第一集打开。
+        // 离线入口或断网启动时，上次进度可能停在未下载集；退回从已缓存的第一集打开。
+        if (offlineMode) {
+          if (!requestedVideo) throw err;
+          return api.offlineDramaPlay(seriesId, '', bootQuality);
+        }
         if (!saved?.videoId || !/离线缓存/.test(String(err?.message || ''))) throw err;
         return api.dramaPlay(seriesId, '', bootQuality);
       })
@@ -1712,7 +1729,7 @@ export default function Drama() {
     return () => {
       cancelled = true;
     };
-  }, [refreshDownloaded, seriesId, retryKey]);
+  }, [offlineMode, refreshDownloaded, seriesId, retryKey]);
 
   // 顶部「评 xxx」只取 total，count=1 足够，不拉整页评论。
   useEffect(() => {
@@ -2281,9 +2298,16 @@ export default function Drama() {
 
   const handleTogglePlayMode = useCallback(() => {
     const next: DramaPlayMode = playMode === 'series' ? 'episode' : 'series';
+    if (next === 'series' && !offlineMode) {
+      const cur = dataRef.current;
+      const total = cur?.episodes.length ?? 0;
+      if (shouldHintOnlineSeriesOffline(offlineMode, !!cur?.offline, downloaded.size, total)) {
+        toastInfo('在线全剧如在新集开头卡顿，可先整季离线下载，再从「离线内容」卡片的「离线全剧」进入');
+      }
+    }
     patchDramaPlayerPrefs({ playMode: next });
     setPlayMode(next);
-  }, [playMode]);
+  }, [downloaded.size, offlineMode, playMode]);
 
   // 全剧模式进度上报：停在未解锁集边界时，进度记在上一集末尾，不写到未解锁集上。
   const persistSeriesWatch = useCallback((force = false) => {
@@ -4752,6 +4776,11 @@ export default function Drama() {
                 <div className="drama-series-badge" role="status">
                   全剧连播 · 第 {seriesState?.episodeNumber || data.index} / 共 {totalEpisodes} 集
                   {seriesState?.episodeTitle ? ` · ${seriesState.episodeTitle}` : ''}
+                </div>
+              )}
+              {seriesActive && shouldHintOnlineSeriesOffline(offlineMode, !!data.offline, downloaded.size, data.episodes.length) && (
+                <div className="drama-series-offline-hint" role="note">
+                  在线全剧若在新集开头卡顿，可先整季离线下载，再到「离线内容」卡片点「离线全剧」
                 </div>
               )}
               {seriesActive && seriesUnlockIndex != null && (() => {

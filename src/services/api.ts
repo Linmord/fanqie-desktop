@@ -60,6 +60,7 @@ const fallback: NativeAPI = {
   rankBoards: noopArr,
   rankBoard: (id) => Promise.resolve({ id, name: '', desc: '', books: [], total: 0, hasMore: false }),
   dramaPlay: () => Promise.reject(new Error('请在桌面客户端中看短剧')),
+  offlineDramaPlay: () => Promise.reject(new Error('当前客户端不支持离线全剧播放')),
   dramaRecommendations: () => Promise.resolve({ items: [] }),
   dramaLike: () => Promise.reject(new Error('请在桌面客户端中点赞短剧')),
   dramaCommentFeed: () => Promise.resolve({}),
@@ -272,6 +273,10 @@ export const setFullScreen = (on: boolean) =>
 export const onFullScreenChange = api.onFullScreenChange.bind(api);
 
 export const dramaPlay = api.dramaPlay.bind(api);
+export const offlineDramaPlay = (seriesId: string, videoId = '', quality = '') =>
+  api.offlineDramaPlay
+    ? api.offlineDramaPlay(seriesId, videoId, quality)
+    : Promise.reject(new Error('当前客户端不支持离线全剧播放'));
 export const dramaResolutions = (
   videoId: string,
 ): Promise<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }> =>
