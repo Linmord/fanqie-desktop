@@ -329,6 +329,7 @@ export const ws: NativeAPI = {
   dramaTimePoint: (bookId, seriesId) => call<unknown>('dramaTimePoint', { bookId, seriesId }),
   dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
   dramaProbeBatch: (seriesIds) => call<unknown>('dramaProbeBatch', { seriesIds }),
+  dramaSeasons: (seriesId) => call<unknown>('dramaSeasons', { seriesId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
   dramaCommentAdd: (targetId, kind, seriesId, text, score = 0, watchSeconds = 0) =>

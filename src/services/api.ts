@@ -66,6 +66,7 @@ const fallback: NativeAPI = {
   dramaReplyFeed: () => Promise.resolve({}),
   dramaTimePoint: () => Promise.resolve({}),
   dramaProbe: () => Promise.resolve({ playable: false }),
+  dramaSeasons: () => Promise.reject(new Error('请在桌面客户端中查看短剧合集季列表')),
   dramaEmoticon: () => Promise.resolve({ emojis: {} }),
   dramaCommentAdd: () => Promise.reject(new Error('请在桌面客户端中发表短剧评论')),
   dramaCommentDelete: () => Promise.reject(new Error('请在桌面客户端中删除短剧评论')),
@@ -314,6 +315,12 @@ export const dramaProbe = ((seriesId: string) =>
 export const dramaProbeBatch = ((seriesIds: string[]) =>
   api.dramaProbeBatch ? api.dramaProbeBatch(seriesIds) : Promise.resolve(null)) as (
   seriesIds: string[],
+) => Promise<unknown>;
+export const dramaSeasons = ((seriesId: string) =>
+  api.dramaSeasons
+    ? api.dramaSeasons(seriesId)
+    : Promise.reject(new Error('当前客户端不支持短剧合集季列表'))) as (
+  seriesId: string,
 ) => Promise<unknown>;
 export const dramaEmoticon = ((bookId = '') =>
   api.dramaEmoticon ? api.dramaEmoticon(bookId) : Promise.resolve({ emojis: {} })) as (
