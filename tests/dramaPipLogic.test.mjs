@@ -10,9 +10,11 @@ import {
   fitPipRectToRatio,
   inPagePipSizeForViewport,
   isCurrentPipSeq,
+  matchPipQuality,
   mergeVolumeEnvelope,
   nextPipSeq,
   nextVolumeStamp,
+  parsePipTime,
   parseVolumeEnvelope,
   pipAspectRatio,
   pipEntryModeFor,
@@ -24,6 +26,30 @@ import {
   volumeEnvelopeFromState,
 } from '../src/services/dramaPipLogic.ts';
 import { volumeStateFromStored } from '../src/services/playerVolumeLogic.ts';
+
+test('画中画上报时间只接受有限值并 clamp ≥0', () => {
+  assert.equal(parsePipTime(12.5), 12.5);
+  assert.equal(parsePipTime('3.5'), 3.5);
+  assert.equal(parsePipTime(-2), 0);
+  assert.equal(parsePipTime(Infinity), null);
+  assert.equal(parsePipTime(Number.NaN), null);
+  assert.equal(parsePipTime('abc'), null);
+  assert.equal(parsePipTime(null), null);
+  assert.equal(parsePipTime(undefined), null);
+});
+
+test('画中画上报清晰度只接受自动档或当前可选标签', () => {
+  const labels = ['1080p', '720P', '480p'];
+  assert.equal(matchPipQuality('1080p', labels), '1080p');
+  assert.equal(matchPipQuality('720p', labels), '720P');
+  assert.equal(matchPipQuality('', labels), '');
+  assert.equal(matchPipQuality('   ', labels), '');
+  assert.equal(matchPipQuality('4k', labels), null);
+  assert.equal(matchPipQuality('1080p\nlocalStorage=evil', labels), null);
+  assert.equal(matchPipQuality(1080, labels), null);
+  assert.equal(matchPipQuality(null, labels), null);
+  assert.equal(matchPipQuality('720P', []), null);
+});
 
 test('倍速统一钳到 [0.5, 3]', () => {
   assert.equal(clampPipRate(0.2), 0.5);

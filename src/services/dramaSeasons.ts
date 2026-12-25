@@ -177,7 +177,8 @@ export function toAlbumSeasonItems(
       videoPlatform: Number(season.videoPlatform) || 0,
       videoCategory: season.videoCategory || '',
       dramaType: season.dramaType || '',
-      relatedAlbumId: season.relatedAlbumId || res?.albumId || '',
+      // 合集响应自带 albumId 时优先用它：避免各季 relatedAlbumId 缺失/不一致被拆成多个系列
+      relatedAlbumId: res?.albumId || season.relatedAlbumId || '',
       playable: season.playable !== false,
       isMain: seriesId === currentId,
       order,

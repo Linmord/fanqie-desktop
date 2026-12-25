@@ -59,6 +59,53 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * 全剧模式外部 video 的倍速同步：按 HTMLMediaElement 规范，load()/换源会把
+ * playbackRate 重置回 defaultPlaybackRate，所以两者必须一起设，并在每次重载后补一次。
+ * preferred 缺省时沿用 video 当前的 defaultPlaybackRate（仍无效则回退 playbackRate/1）。
+ */
+export function syncSeriesPlaybackRate(
+  video: Pick<HTMLVideoElement, 'playbackRate' | 'defaultPlaybackRate'>,
+  preferred?: number,
+): number {
+  const candidates = [
+    preferred,
+    video.defaultPlaybackRate,
+    video.playbackRate,
+    1,
+  ];
+  let raw = 1;
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      raw = value;
+      break;
+    }
+  }
+  const rate = Math.min(3, Math.max(0.5, raw));
+  try {
+    video.defaultPlaybackRate = rate;
+    video.playbackRate = rate;
+  } catch {
+    /* ignore */
+  }
+  return rate;
+}
+
+/**
+ * 判断一次 seeking 事件是否由引擎内部设置 currentTime 触发。
+ * 浏览器可能在极短时间内把目标值四舍五入到帧边界，因此允许小容差。
+ */
+export function isSeriesInternalSeek(
+  videoTime: number,
+  internalTarget: number | null | undefined,
+  tolerance = 0.05,
+): boolean {
+  if (typeof internalTarget !== 'number' || !Number.isFinite(internalTarget)) return false;
+  if (!Number.isFinite(videoTime)) return false;
+  // 额外留 1e-6 吸收 12.05-12 这类二进制浮点误差。
+  return Math.abs(videoTime - internalTarget) <= Math.max(0, tolerance) + 1e-6;
+}
+
 function rebuildTimeline(episodes: SeriesTimelineEpisode[]): SeriesTimeline {
   let acc = 0;
   const next = episodes.map((ep) => {
@@ -520,6 +567,8 @@ export interface DramaSeriesEngineOptions {
   /** 起始全剧全局秒数；默认 0 */
   startTime?: number;
   autoPlay?: boolean;
+  /** 全剧模式期望倍速（0.5~3）；可传 getter 读取用户中途改过的实时倍速，换源/load 后由引擎重新应用 */
+  playbackRate?: number | (() => number);
   baseUrl?: string;
   /** 流式转码 worker 的输入源地址（默认 /drama-source/<id>?q=） */
   sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
@@ -778,6 +827,9 @@ export class DramaSeriesEngine {
   private firstReadyResolve: (() => void) | null = null;
   private firstReadyReject: ((error: Error) => void) | null = null;
   private pendingSeekTarget: number | null = null;
+  /** 引擎内部最后一次 currentTime 赋值，用于区分外部（原生控件/脚本）seek 并重定向到 seekGlobal。 */
+  private internalSeekTarget: number | null = null;
+  private externalSeekRedirect: number | null = null;
   private seekWaiters: Array<{ gen: number; resolve: () => void; reject: (error: Error) => void; timer: number }> = [];
   private eosSent = false;
   private lastEmittedEpisode = -2;
@@ -824,6 +876,11 @@ export class DramaSeriesEngine {
 
   private quality(): string {
     return this.options.quality || '';
+  }
+
+  private preferredPlaybackRate(): number | undefined {
+    const pref = this.options.playbackRate;
+    return typeof pref === 'function' ? pref() : pref;
   }
 
   private hevcFlag(): string {
@@ -895,6 +952,7 @@ export class DramaSeriesEngine {
     } catch {
       /* ignore */
     }
+    syncSeriesPlaybackRate(this.video, this.preferredPlaybackRate());
     await opened;
     if (this.disposed) return;
     this.setMediaDuration(this.timeline.totalDuration);
@@ -1018,8 +1076,10 @@ export class DramaSeriesEngine {
     add('waiting', () => this.emitState());
     add('canplay', () => this.emitState());
     add('durationchange', () => this.emitState());
-    add('seeking', () => this.emitState());
+    add('seeking', () => this.handleVideoSeeking());
     add('seeked', () => {
+      this.internalSeekTarget = null;
+      this.externalSeekRedirect = null;
       this.checkBoundary();
       this.emitState();
     });
@@ -1039,6 +1099,46 @@ export class DramaSeriesEngine {
       }
     }
     this.videoListeners = [];
+  }
+
+  private setInternalCurrentTime(next: number): void {
+    if (!Number.isFinite(next)) return;
+    this.internalSeekTarget = next;
+    try {
+      this.video.currentTime = next;
+    } catch {
+      this.internalSeekTarget = null;
+    }
+  }
+
+  /**
+   * 全剧画中画/原生控件直接改 video.currentTime 时浏览器只播放已缓冲片段，不会更新引擎游标；
+   * 这里把非引擎发起的 seek 统一转成 seekGlobal，保证重定位游标、重新拉流并避免永久转圈。
+   */
+  private handleVideoSeeking(): void {
+    if (this.disposed) return;
+    const target = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+    if (isSeriesInternalSeek(target, this.internalSeekTarget)) {
+      this.emitState();
+      return;
+    }
+    // hardSeek 清缓冲/重建期间视频元素自身也会进入 seeking，此时不能再次触发 seekGlobal。
+    if (this.hardSeeking || this.pendingSeekTarget != null) {
+      this.emitState();
+      return;
+    }
+    if (this.externalSeekRedirect != null && Math.abs(target - this.externalSeekRedirect) <= 0.05) {
+      this.emitState();
+      return;
+    }
+    this.internalSeekTarget = null;
+    this.externalSeekRedirect = target;
+    void this.seekGlobal(target)
+      .catch((error) => this.fail(error))
+      .finally(() => {
+        if (this.externalSeekRedirect === target) this.externalSeekRedirect = null;
+      });
+    this.emitState();
   }
 
   private handleTime(): void {
@@ -1444,11 +1544,7 @@ export class DramaSeriesEngine {
     const updated = updateTimelineForDuration(this.timeline, index, duration, current);
     this.timeline = updated.timeline;
     if (Math.abs(updated.globalTime - current) > 0.05 && isTimeBuffered(this.video.buffered, updated.globalTime)) {
-      try {
-        this.video.currentTime = updated.globalTime;
-      } catch {
-        /* ignore */
-      }
+      this.setInternalCurrentTime(updated.globalTime);
     }
     this.setMediaDuration(this.timeline.totalDuration);
   }
@@ -1696,11 +1792,7 @@ export class DramaSeriesEngine {
         desired = Math.max(start, Math.min(target, Math.max(start, end - 0.05)));
       }
     }
-    try {
-      this.video.currentTime = desired;
-    } catch {
-      /* ignore */
-    }
+    this.setInternalCurrentTime(desired);
     this.resolveSeekWaiters();
   }
 
@@ -1748,11 +1840,7 @@ export class DramaSeriesEngine {
       const boundary = eps[lockedIdx].start;
       // 只在该边界已缓冲时贴齐，避免 seek 到未缓冲位置把 MSE 卡在 seeking 状态。
       if (Math.abs(g - boundary) > 0.01 && isTimeBuffered(this.video.buffered, boundary)) {
-        try {
-          this.video.currentTime = boundary;
-        } catch {
-          /* ignore */
-        }
+        this.setInternalCurrentTime(boundary);
       }
       if (!this.video.paused) {
         try {
@@ -1828,11 +1916,7 @@ export class DramaSeriesEngine {
       }
       // 只有该位置已缓冲时才把播放头落到集起点；未缓冲时保持当前位置，避免挂起 seek 卡住 MSE。
       if (isTimeBuffered(this.video.buffered, ep.start)) {
-        try {
-          if (Math.abs(this.video.currentTime - ep.start) > 0.01) this.video.currentTime = ep.start;
-        } catch {
-          /* ignore */
-        }
+        if (Math.abs(this.video.currentTime - ep.start) > 0.01) this.setInternalCurrentTime(ep.start);
       }
       this.options.onNeedUnlock?.(loc.episodeIndex, ep);
       this.emitState();
@@ -1840,11 +1924,7 @@ export class DramaSeriesEngine {
     }
     if (this.unlockIndex != null) this.unlockIndex = null;
     if (isTimeBuffered(this.video.buffered, target)) {
-      try {
-        this.video.currentTime = target;
-      } catch {
-        /* ignore */
-      }
+      this.setInternalCurrentTime(target);
       this.emitState();
       this.kickProducer();
       return;
@@ -1885,6 +1965,7 @@ export class DramaSeriesEngine {
     this.kickRequested = false;
     this.failedError = null;
     this.gen += 1;
+    syncSeriesPlaybackRate(this.video, this.preferredPlaybackRate());
     const gen = this.gen;
     this.abortFetch();
     this.bpPaused = false;

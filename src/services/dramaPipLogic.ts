@@ -99,6 +99,24 @@ function finiteNumber(value: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** 解析画中画上报的进度秒数：仅接受有限数值并 clamp ≥0，Infinity/NaN/非数字返回 null。 */
+export function parsePipTime(raw: unknown): number | null {
+  const n = typeof raw === 'number'
+    ? raw
+    : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN);
+  return Number.isFinite(n) ? Math.max(0, n) : null;
+}
+
+/** 校验画中画上报的清晰度：只接受空字符串（自动）或当前可选清晰度标签，非法值返回 null。 */
+export function matchPipQuality(raw: unknown, labels: readonly string[]): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const list = (labels || []).filter((label) => typeof label === 'string' && label.trim());
+  const hit = list.find((label) => label.toLowerCase() === trimmed.toLowerCase());
+  return hit || null;
+}
+
 /** 倍速统一钳到播放器合法区间，避免窗口间传错倍速导致样式/播速异常。 */
 export function clampPipRate(value: unknown): number {
   const rate = finiteNumber(value, 1);
