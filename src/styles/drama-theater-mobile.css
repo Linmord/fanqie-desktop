@@ -8,7 +8,9 @@
    · 暂停时中央半透明播放三角
    ============================================================ */
 
-@media (max-width: 760px) {
+/* 仅在「宽 ≤760 且高度充足」的真竖屏/手机画布启用手机 App 浮层；
+   桌面端可自由拖出的宽矮窗口（如 720×480、760×560）改走 drama-theater.css 的桌面紧凑布局。 */
+@media (max-width: 760px) and (min-height: 600px) {
   /* 最窄宽度也保留应用左侧栏（220px），剧场画布占其右侧 content 区 */
 
   .drama-page.theater-mode .drama-right-card,
@@ -837,7 +839,7 @@
 }
 
 /* 窄窗下的横屏模式：画面改为整个页面宽度，其余浮层仍沿用手机剧场样式 */
-@media (max-width: 760px) {
+@media (max-width: 760px) and (min-height: 600px) {
   .drama-page.theater-mode.landscape-mode .drama-main {
     width: 100%;
     background: transparent;
@@ -856,7 +858,7 @@
   }
 }
 
-@media (max-width: 760px) and (max-height: 680px) {
+@media (max-width: 760px) and (min-height: 600px) and (max-height: 680px) {
   .drama-mobile-rail {
     bottom: calc(244px + env(safe-area-inset-bottom, 0px));
     gap: 12px;
@@ -890,7 +892,7 @@
   }
 }
 
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 760px) and (min-height: 600px) and (prefers-reduced-motion: reduce) {
   .drama-mobile-sheet-panel,
   .drama-mobile-sheet-scrim {
     animation: none;
@@ -903,7 +905,7 @@
 
 
 /* === 爱月最新需求覆盖：返回键移除、控件靠边、弹幕层不被挡、原著置顶已由JSX重排 === */
-@media (max-width: 760px) {
+@media (max-width: 760px) and (min-height: 600px) {
   .drama-mobile-back {
     display: none !important;
   }
