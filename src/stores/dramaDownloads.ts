@@ -15,6 +15,7 @@ import {
   needsDramaH264Transcode,
   probeDramaPlaybackCodec,
 } from '@/services/dramaTranscode';
+import { readDramaTranscodeCorePreference } from '@/services/playbackPrefs';
 import type { DramaDownloadState } from '@/types';
 import { toastError, toastOk } from '@/utils/toast';
 
@@ -397,6 +398,7 @@ export const useDramaDownloads = create<DramaDownloadsState>((set, get) => {
           try {
             const result = await ensureDramaOfflineH264(id, task.quality, {
               signal: controller.signal,
+              corePreference: readDramaTranscodeCorePreference(),
               onProgress: (percent) => {
                 if (controller.signal.aborted) return;
                 const value = clampPercent(Math.round(percent));

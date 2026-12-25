@@ -4,6 +4,15 @@ import {
   nativeHevcPlaybackSupported,
   withDramaAuthToken,
 } from './dramaQuality.ts';
+import {
+  formatTranscodeOomError,
+  isTranscodeOutOfMemoryError,
+  resolveOomFallbackCores,
+  resolveTranscodeJobPlan,
+  transcodeThreadPlan,
+  type TranscodeCorePreference,
+  type TranscodeJobPlan,
+} from './transcodeCores.ts';
 
 export { nativeHevcPlaybackSupported } from './dramaQuality.ts';
 
@@ -20,6 +29,8 @@ type Bvc2WorkerMessage =
 export interface Bvc2TranscodeOptions {
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
+  /** 用户设置档位；不传时按自动档（仅用于兼容旧调用方/测试）。 */
+  corePreference?: TranscodeCorePreference;
 }
 
 export interface OfflineH264Result {
@@ -81,8 +92,25 @@ export async function probeDramaPlaybackCodec(
   return (response.headers.get('X-Drama-Codec') || '').trim().toLowerCase();
 }
 
+function resolveTranscodePlan(corePreference?: TranscodeCorePreference): TranscodeJobPlan {
+  if (typeof navigator === 'undefined') return resolveTranscodeJobPlan(corePreference ?? 'auto');
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  return resolveTranscodeJobPlan(corePreference ?? 'auto', nav.hardwareConcurrency, nav.deviceMemory);
+}
+
 export function runBvc2Transcode(
   source: string,
+  options: Bvc2TranscodeOptions = {},
+): Promise<ArrayBuffer> {
+  const plan = resolveTranscodePlan(options.corePreference);
+  return runBvc2TranscodeWithPlan(source, plan.effectiveCores, plan.decode, plan.encode, options);
+}
+
+function runBvc2TranscodeWithPlan(
+  source: string,
+  cores: number,
+  decodeThreads: number,
+  encodeThreads: number,
   options: Bvc2TranscodeOptions = {},
 ): Promise<ArrayBuffer> {
   const { signal, onProgress } = options;
@@ -142,6 +170,9 @@ export function runBvc2Transcode(
         source,
         crf: BVC2_CRF,
         preset: BVC2_PRESET,
+        cores,
+        decodeThreads,
+        encodeThreads,
       });
     } catch (error) {
       finish(error instanceof Error ? error : new Error('bvc2 worker postMessage failed'));
@@ -183,10 +214,36 @@ export async function ensureDramaOfflineH264(
     return { transcoded: false, codec };
   }
   onProgress?.(0);
-  const buffer = await runBvc2Transcode(withDramaAuthToken(dramaSourceUrl(videoId, quality)), {
-    signal,
-    onProgress: (percent) => onProgress?.(Math.min(99, Math.max(0, percent))),
-  });
+  const sourceUrl = withDramaAuthToken(dramaSourceUrl(videoId, quality));
+  const progress = (percent: number) => onProgress?.(Math.min(99, Math.max(0, percent)));
+  const run = (cores: number, decodeThreads: number, encodeThreads: number) => (
+    runBvc2TranscodeWithPlan(sourceUrl, cores, decodeThreads, encodeThreads, {
+      signal,
+      corePreference: options.corePreference,
+      onProgress: progress,
+    })
+  );
+  const plan = resolveTranscodePlan(options.corePreference);
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await run(plan.effectiveCores, plan.decode, plan.encode);
+  } catch (error) {
+    if (!isTranscodeOutOfMemoryError(error)) throw error;
+    if (signal?.aborted) throw abortError();
+    const fallbackCores = resolveOomFallbackCores(plan);
+    if (fallbackCores === null) {
+      throw new Error(formatTranscodeOomError(plan));
+    }
+    // 自动档整集转码 OOM：旧 worker 已在失败时终止，直接降档到 2 核重试一次。
+    const threads = transcodeThreadPlan(fallbackCores);
+    onProgress?.(0);
+    try {
+      buffer = await run(fallbackCores, threads.decode, threads.encode);
+    } catch (retryError) {
+      if (!isTranscodeOutOfMemoryError(retryError)) throw retryError;
+      throw new Error(formatTranscodeOomError(plan));
+    }
+  }
   if (signal?.aborted) throw abortError();
   await uploadDramaH264(videoId, quality, buffer, signal);
   onProgress?.(100);

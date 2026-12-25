@@ -60,6 +60,7 @@ import {
   patchDramaPlayerPrefs,
   readDramaPlayerPrefs,
   readDramaQualityPreference,
+  resolveCurrentDramaTranscodePlan,
   writeDramaQualityPreference,
 } from '@/services/playbackPrefs';
 import { parseDramaCommentPage, parseDramaTimePoint } from '@/services/dramaParse';
@@ -2302,6 +2303,8 @@ export default function Drama() {
       autoPlay: opts?.autoPlay !== false,
       // 传 getter：用户在全剧播放中途调倍速后，跨集/换源重新应用的是最新倍速而不是建引擎时的旧值。
       playbackRate: () => mediaController.playbackRate,
+      // 每次新建流式转码 feeder/worker 时读取最新设置，当前会话不中断，下次起播/换集生效。
+      getTranscodePlan: resolveCurrentDramaTranscodePlan,
       onState: (state) => {
         if (seriesEngineRef.current !== engine) return;
         seriesStateRef.current = state;

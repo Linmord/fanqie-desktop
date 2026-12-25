@@ -1,4 +1,12 @@
 import { patchAccountState, readAccountState } from './accountState';
+import {
+  normalizeTranscodeCorePreference,
+  readTranscodeHardware,
+  resolveTranscodeJobPlan,
+  TRANSCODE_CORE_STORAGE_KEY,
+  type TranscodeCorePreference,
+  type TranscodeJobPlan,
+} from './transcodeCores';
 
 export const DRAMA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 export const DRAMA_RATIOS = ['contain', 'cover', 'fill'] as const;
@@ -87,4 +95,24 @@ export function readDramaQualityPreference(): string {
 
 export function writeDramaQualityPreference(quality: string) {
   patchAccountState({ [QUALITY_KEY]: quality });
+}
+
+export function readDramaTranscodeCorePreference(): TranscodeCorePreference {
+  return normalizeTranscodeCorePreference(
+    readAccountState<unknown>(TRANSCODE_CORE_STORAGE_KEY, undefined),
+  );
+}
+
+export function writeDramaTranscodeCorePreference(preference: TranscodeCorePreference) {
+  patchAccountState({ [TRANSCODE_CORE_STORAGE_KEY]: normalizeTranscodeCorePreference(preference) });
+}
+
+/** 按当前账号设置与本机核数/内存估算解析本次转码生效计划。 */
+export function resolveCurrentDramaTranscodePlan(): TranscodeJobPlan {
+  const hardware = readTranscodeHardware();
+  return resolveTranscodeJobPlan(
+    readDramaTranscodeCorePreference(),
+    hardware.reportedHardwareConcurrency ?? undefined,
+    hardware.deviceMemoryGb ?? undefined,
+  );
 }

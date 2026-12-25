@@ -23,6 +23,10 @@ import {
   type Fmp4TrackTimescalesDetailed,
 } from './dramaMseUtils.ts';
 import { withDramaAuthToken } from './dramaQuality.ts';
+import {
+  resolveTranscodeJobPlan,
+  type TranscodeJobPlan,
+} from './transcodeCores.ts';
 
 export interface SeriesEpisode {
   videoId: string;
@@ -585,6 +589,8 @@ export interface DramaSeriesEngineOptions {
   sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
   fetchImpl?: typeof fetch;
   createWorker?: () => Worker;
+  /** 当前 VVC 转码核心数计划；页面传入读取账号设置的实现，缺省按自动档。 */
+  getTranscodePlan?: () => TranscodeJobPlan;
   createMediaSource?: () => MediaSource;
   onState?: (state: SeriesEngineState) => void;
   onEpisodeChange?: (episodeIndex: number, episode: SeriesTimelineEpisode, localTime: number) => void;
@@ -640,6 +646,7 @@ class TranscodeFeeder {
   constructor(
     source: string,
     createWorker: () => Worker,
+    plan?: TranscodeJobPlan,
   ) {
     this.source = source;
     this.worker = null;
@@ -660,6 +667,9 @@ class TranscodeFeeder {
         crf: 27,
         preset: 0,
         startTime: 0,
+        cores: plan?.effectiveCores,
+        decodeThreads: plan?.decode,
+        encodeThreads: plan?.encode,
         // 全剧流式转码边转边 append，不需要 worker 在内存里拼整集缓存。
         accumulate: false,
       });
@@ -817,6 +827,7 @@ export class DramaSeriesEngine {
   private readonly options: DramaSeriesEngineOptions;
   private readonly fetchImpl: typeof fetch;
   private readonly createWorker: () => Worker;
+  private readonly getTranscodePlan: () => TranscodeJobPlan;
   private readonly createMediaSource: () => MediaSource;
   private timeline: SeriesTimeline;
   private mediaSource: MediaSource | null = null;
@@ -858,6 +869,12 @@ export class DramaSeriesEngine {
     this.timeline = buildSeriesTimeline(options.episodes);
     this.fetchImpl = options.fetchImpl || ((input, init) => fetch(input, init));
     this.createWorker = options.createWorker || (() => new Worker('/workers/bvc2-worker.js', { type: 'module' }));
+    this.getTranscodePlan = options.getTranscodePlan || (() => {
+      const nav = typeof navigator !== 'undefined'
+        ? navigator as Navigator & { deviceMemory?: number }
+        : null;
+      return resolveTranscodeJobPlan('auto', nav?.hardwareConcurrency, nav?.deviceMemory);
+    });
     this.createMediaSource = options.createMediaSource || (() => new MediaSource());
   }
 
@@ -1542,7 +1559,11 @@ export class DramaSeriesEngine {
       return;
     }
     // WASM 流式转码兜底（worker 内 fetch 源片同样带 token）
-    const feeder = new TranscodeFeeder(withDramaAuthToken(this.transcodeSourceUrl(ep)), this.createWorker);
+    const feeder = new TranscodeFeeder(
+      withDramaAuthToken(this.transcodeSourceUrl(ep)),
+      this.createWorker,
+      this.getTranscodePlan(),
+    );
     let init: Awaited<ReturnType<TranscodeFeeder['start']>>;
     try {
       init = await feeder.start();
