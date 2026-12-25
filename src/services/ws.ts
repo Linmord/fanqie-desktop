@@ -320,6 +320,8 @@ export const ws: NativeAPI = {
   rankBoard: (id, limit = 0) => call<RankBoardResult>('rankBoard', { id, limit }),
   dramaPlay: (seriesId, videoId = '', quality = '') =>
     call<DramaPlay>('dramaPlay', { seriesId, videoId, quality }),
+  offlineDramaPlay: (seriesId, videoId = '', quality = '') =>
+    call<DramaPlay>('offlineDramaPlay', { seriesId, videoId, quality }),
   dramaResolutions: (videoId) =>
     call<{ resolutions: import('@/types').DramaResolution[]; defaultResolution?: string }>(
       'dramaResolutions',
