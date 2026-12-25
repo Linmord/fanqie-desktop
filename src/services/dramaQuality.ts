@@ -1,4 +1,5 @@
 import type { DramaResolution } from '@/types';
+import { readAuthToken } from './ws.ts';
 
 /** 从 1080p / 540P / 4K 这类标签里取高度；取不到时按 0 处理。 */
 export function resolutionHeight(label: string): number {
@@ -190,6 +191,23 @@ export function dramaStreamUrl(
   const hevc = nativeHevc ? '1' : '0';
   if (!quality) return `${path}?hevc=${hevc}`;
   return `${path}?q=${encodeURIComponent(quality)}&hevc=${hevc}`;
+}
+
+/**
+ * 给媒体/接口 URL 拼上鉴权 `token` query 参数（后端对 drama-* 路由带 token 放行）。
+ * 拿不到 token 或 URL 已带 token 时原样返回，不破坏已有相对地址与测试断言。
+ */
+export function withDramaAuthToken(url: string, token: string = readAuthToken()): string {
+  const raw = String(url || '');
+  if (!raw) return raw;
+  const trimmed = String(token || '').trim();
+  if (!trimmed) return raw;
+  const hashIndex = raw.indexOf('#');
+  const base = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
+  const hash = hashIndex >= 0 ? raw.slice(hashIndex) : '';
+  if (/(?:[?&])token=/.test(base)) return raw;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}token=${encodeURIComponent(trimmed)}${hash}`;
 }
 
 /** 从 /drama-stream 地址里取回 videoId，用于判断是否同集换源。 */

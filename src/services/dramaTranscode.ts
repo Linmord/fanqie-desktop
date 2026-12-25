@@ -2,6 +2,7 @@ import {
   dramaNeedsH264ForCodec,
   dramaStreamUrl,
   nativeHevcPlaybackSupported,
+  withDramaAuthToken,
 } from './dramaQuality.ts';
 
 export { nativeHevcPlaybackSupported } from './dramaQuality.ts';
@@ -69,7 +70,7 @@ export async function probeDramaPlaybackCodec(
   quality: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(dramaPlaybackUrl(videoId, quality), {
+  const response = await fetch(withDramaAuthToken(dramaPlaybackUrl(videoId, quality)), {
     method: 'HEAD',
     cache: 'no-store',
     signal,
@@ -154,7 +155,7 @@ async function uploadDramaH264(
   buffer: ArrayBuffer,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(dramaCacheUploadUrl(videoId, quality), {
+  const response = await fetch(withDramaAuthToken(dramaCacheUploadUrl(videoId, quality)), {
     method: 'POST',
     headers: { 'Content-Type': 'video/mp4' },
     body: buffer,
@@ -182,7 +183,7 @@ export async function ensureDramaOfflineH264(
     return { transcoded: false, codec };
   }
   onProgress?.(0);
-  const buffer = await runBvc2Transcode(dramaSourceUrl(videoId, quality), {
+  const buffer = await runBvc2Transcode(withDramaAuthToken(dramaSourceUrl(videoId, quality)), {
     signal,
     onProgress: (percent) => onProgress?.(Math.min(99, Math.max(0, percent))),
   });

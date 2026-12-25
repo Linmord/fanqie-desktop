@@ -32,6 +32,8 @@ export interface DramaSeasonsResponse {
   currentOrder?: number;
   /** 保序的全部有效季 seriesId（含当前季） */
   seriesIds?: string[];
+  /** 后端表示本次合集季列表为部分结果（有季拉取失败） */
+  partial?: boolean;
   seasons: DramaSeasonItem[];
 }
 
@@ -127,11 +129,14 @@ export function parseDramaSeasonsResponse(raw: unknown): DramaSeasonsResponse {
   const albumId = textOf(pick(data, 'albumId', 'album_id'));
   const albumSerialCount = numberOf(pick(data, 'albumSerialCount', 'album_serial_count'));
   const currentOrder = numberOf(pick(data, 'currentOrder', 'current_order'));
+  const partialRaw = pick(data, 'partial', 'partialFailed', 'partial_failed');
+  const partial = partialRaw === true || partialRaw === 1 || partialRaw === '1' || partialRaw === 'true';
   return {
     albumId: albumId || undefined,
     albumSerialCount,
     currentOrder,
     seriesIds,
+    partial: partial || undefined,
     seasons,
   };
 }
@@ -233,24 +238,74 @@ export function selectNextSeason(
   return nextDramaSeason(layout || { series: [], other: [] }, currentId);
 }
 
-const seasonsCache = new Map<string, Promise<DramaSeasonsResponse>>();
+/** 正常合集季列表缓存 TTL：短期复用避免频繁 RPC，又能在后端缺季自愈后 3 分钟内恢复。 */
+export const DRAMA_SEASONS_CACHE_TTL_MS = 3 * 60 * 1000;
+/** 空结果（不足 2 季）或 partial 部分结果只短暂缓存，让偶发缺季尽快自愈。 */
+export const DRAMA_SEASONS_SHORT_TTL_MS = 5 * 1000;
+
+interface SeasonsCacheEntry {
+  promise: Promise<DramaSeasonsResponse>;
+  expiresAt: number;
+  ttlMs: number;
+}
+
+const seasonsCache = new Map<string, SeasonsCacheEntry>();
+
+export function dramaSeasonsCacheTtlMs(res: DramaSeasonsResponse | null | undefined): number {
+  const seasons = Array.isArray(res?.seasons) ? res!.seasons : [];
+  if (seasons.length < 2 || res?.partial === true) return DRAMA_SEASONS_SHORT_TTL_MS;
+  return DRAMA_SEASONS_CACHE_TTL_MS;
+}
+
+export function clearDramaSeasonsCache(seriesId?: string): void {
+  const id = String(seriesId || '').trim();
+  if (id) seasonsCache.delete(id);
+  else seasonsCache.clear();
+}
+
+export interface LoadDramaSeasonsOptions {
+  now?: () => number;
+  load?: (seriesId: string) => Promise<unknown>;
+}
 
 /**
- * 拉一部剧所属合集的全部季列表（按 seriesId 缓存 Promise；失败不缓存，下次可重试）。
+ * 拉一部剧所属合集的全部季列表：按 seriesId 缓存 Promise 并带 TTL。
+ * - 正常结果缓存 3 分钟；
+ * - 空结果（seasons < 2）或 partial === true 只缓存 5 秒；
+ * - 失败不缓存，下次可立即重试；过期后重新拉取。
  * 动态引入 api 让本模块的纯函数可以在 Node 单测里直接导入。
  */
-export function loadDramaSeasons(seriesId: string): Promise<DramaSeasonsResponse> {
+export function loadDramaSeasons(
+  seriesId: string,
+  options: LoadDramaSeasonsOptions = {},
+): Promise<DramaSeasonsResponse> {
   const id = String(seriesId || '').trim();
   if (!id) return Promise.resolve({ seasons: [] });
+  const now = options.now || Date.now;
   const hit = seasonsCache.get(id);
-  if (hit) return hit;
-  const job = import('./api')
-    .then((mod) => mod.dramaSeasons(id))
+  if (hit && now() < hit.expiresAt) return hit.promise;
+  if (hit) seasonsCache.delete(id);
+  const fetchRaw = options.load || ((seriesIdValue: string) =>
+    import('./api').then((mod) => mod.dramaSeasons(seriesIdValue)));
+  const job = Promise.resolve()
+    .then(() => fetchRaw(id))
     .then(parseDramaSeasonsResponse)
+    .then((res) => {
+      const current = seasonsCache.get(id);
+      if (current && current.promise === job) {
+        current.ttlMs = dramaSeasonsCacheTtlMs(res);
+        current.expiresAt = now() + current.ttlMs;
+      }
+      return res;
+    })
     .catch((err) => {
-      seasonsCache.delete(id);
+      if (seasonsCache.get(id)?.promise === job) seasonsCache.delete(id);
       throw err;
     });
-  seasonsCache.set(id, job);
+  seasonsCache.set(id, {
+    promise: job,
+    expiresAt: now() + DRAMA_SEASONS_CACHE_TTL_MS,
+    ttlMs: DRAMA_SEASONS_CACHE_TTL_MS,
+  });
   return job;
 }

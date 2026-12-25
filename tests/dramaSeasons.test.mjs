@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DRAMA_SEASONS_CACHE_TTL_MS,
+  DRAMA_SEASONS_SHORT_TTL_MS,
+  clearDramaSeasonsCache,
+  loadDramaSeasons,
   parseDramaSeasonsResponse,
   selectEpisodePanelSeasons,
   selectNextSeason,
@@ -163,6 +167,100 @@ test('albumSeasonItems 不足 2 个时回退原有 seriesLayout 的季条与下�
   );
   assert.equal(selectNextSeason(albumItems, layout, 'n1')?.seriesId, 'n2');
   assert.equal(selectNextSeason(albumItems, layout, 'n2'), undefined);
+});
+
+test('parseDramaSeasonsResponse 解析 partial 部分结果字段', () => {
+  assert.equal(parseDramaSeasonsResponse({ seasons: [] }).partial, undefined);
+  assert.equal(parseDramaSeasonsResponse({ partial: true, seasons: [] }).partial, true);
+  assert.equal(parseDramaSeasonsResponse({ partial: 1, seasons: [] }).partial, true);
+  assert.equal(parseDramaSeasonsResponse({ partial_failed: 'true', seasons: [] }).partial, true);
+  assert.equal(parseDramaSeasonsResponse({ partial: false, seasons: [] }).partial, undefined);
+});
+
+test('前端合集季缓存：正常结果 TTL 3 分钟，过期重新拉取', async () => {
+  clearDramaSeasonsCache('cache-ttl-normal');
+  let now = 100000;
+  let calls = 0;
+  const opts = {
+    now: () => now,
+    load: async () => {
+      calls += 1;
+      return { seasons: [season('s1', '某剧第一季', 0), season('s2', '某剧第二季', 1)] };
+    },
+  };
+  const p1 = loadDramaSeasons('cache-ttl-normal', opts);
+  const p1Again = loadDramaSeasons('cache-ttl-normal', opts);
+  assert.equal(p1Again, p1);
+  await p1;
+  assert.equal(calls, 1);
+  // 3 分钟内命中缓存
+  now += DRAMA_SEASONS_CACHE_TTL_MS - 1;
+  assert.equal(loadDramaSeasons('cache-ttl-normal', opts), p1);
+  // 过期后重新拉取
+  now += 2;
+  const p2 = loadDramaSeasons('cache-ttl-normal', opts);
+  assert.notEqual(p2, p1);
+  await p2;
+  assert.equal(calls, 2);
+});
+
+test('前端合集季缓存：空结果/不足 2 季/partial 只缓存 5 秒，很快自愈', async () => {
+  for (const scenario of ['empty', 'single', 'partial']) {
+    const id = `cache-short-${scenario}`;
+    clearDramaSeasonsCache(id);
+    let now = 200000;
+    let calls = 0;
+    const opts = {
+      now: () => now,
+      load: async () => {
+        calls += 1;
+        if (scenario === 'empty') return { seasons: [] };
+        if (scenario === 'single') return { seasons: [season('s1', '某剧第一季', 0)] };
+        return {
+          partial: true,
+          seasons: [season('s1', '某剧第一季', 0), season('s2', '某剧第二季', 1)],
+        };
+      },
+    };
+    const first = await loadDramaSeasons(id, opts);
+    assert.equal(calls, 1);
+    assert.equal(first.partial === true, scenario === 'partial');
+    // 5 秒内仍复用
+    now += DRAMA_SEASONS_SHORT_TTL_MS - 1;
+    await loadDramaSeasons(id, opts);
+    assert.equal(calls, 1);
+    // 超过 5 秒重新请求
+    now += 2;
+    await loadDramaSeasons(id, opts);
+    assert.equal(calls, 2);
+  }
+});
+
+test('前端合集季缓存：失败不缓存，账号切换清理后立即重拉', async () => {
+  const id = 'cache-failure-clear';
+  clearDramaSeasonsCache(id);
+  let calls = 0;
+  let shouldFail = true;
+  const opts = {
+    now: () => 300000,
+    load: async () => {
+      calls += 1;
+      if (shouldFail) throw new Error('rpc failed');
+      return { seasons: [season('s1', '某剧第一季', 0), season('s2', '某剧第二季', 1)] };
+    },
+  };
+  await assert.rejects(() => loadDramaSeasons(id, opts), /rpc failed/);
+  assert.equal(calls, 1);
+  shouldFail = false;
+  await loadDramaSeasons(id, opts);
+  assert.equal(calls, 2);
+  // 正常缓存命中不重复拉取
+  await loadDramaSeasons(id, opts);
+  assert.equal(calls, 2);
+  // 清空（对应账号切换）后重新拉取
+  clearDramaSeasonsCache();
+  await loadDramaSeasons(id, opts);
+  assert.equal(calls, 3);
 });
 
 test('当前剧不在 albumSeasonItems 列表中时不误用合集邻项跳转', () => {

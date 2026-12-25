@@ -2,20 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DramaSeriesRetryableError,
+  DramaSeriesTimeoutError,
+  SERIES_EMPTY_204_FALLBACK_REMAINING_SEC,
   SERIES_HIGH_WATER_SEC,
   SERIES_LOW_WATER_SEC,
+  SERIES_MAX_WINDOW_RETRIES,
   SERIES_SEGMENT_WINDOW_SEC,
+  TRANSCODE_FEEDER_HIGH_WATER_BYTES,
+  TRANSCODE_FEEDER_LOW_WATER_BYTES,
   advanceSeriesFetchCursor,
   advanceSeriesFetchCursorTo,
   buildSeriesTimeline,
+  canFallbackEmpty204ToNextEpisode,
+  decideDramaSegmentResponse,
+  dramaSeriesErrorCode,
   episodeStartOffset,
   findEpisodeIndex,
   findUnlockedEpisodeIndex,
+  isRetryableDramaHttpStatus,
+  isRetryableSeriesError,
   isSeriesFetchDone,
   locateGlobalTime,
   lockedEpisodeAt,
+  nextQuotaRemovalRange,
   nextSeriesBackpressureState,
+  nextTranscodeFeederBackpressure,
+  parseDramaSegmentHeaders,
   planSeriesSegmentRequest,
+  seriesRetryDelayMs,
+  shouldRecoverSeriesProducer,
   updateTimelineForDuration,
 } from '../src/services/dramaSeriesPlayer.ts';
 
@@ -267,6 +283,155 @@ test('advanceSeriesFetchCursor 按窗口步进并保留三位小数', () => {
   const nextPlan = planSeriesSegmentRequest(timeline, atEnd);
   assert.equal(nextPlan.request.episodeIndex, 1);
   assert.equal(nextPlan.request.localStart, 0);
+});
+
+test('P1-1：204/200 响应头语义——裸 204 不得当作本集结束', () => {
+  const endHeaders = { 'x-drama-episode-end': '1', 'X-Drama-Segment-End': '30' };
+  assert.deepEqual(decideDramaSegmentResponse(204, endHeaders), { action: 'episode-end' });
+  // 没有 X-Drama-Episode-End: 1 的 204 必须进入当前窗口重试，不能切下一集
+  const bare204 = decideDramaSegmentResponse(204, {});
+  assert.equal(bare204.action, 'retry-empty');
+  assert.notEqual(bare204.action, 'episode-end');
+  assert.equal(decideDramaSegmentResponse(204, { 'X-Drama-Episode-End': '0' }).action, 'retry-empty');
+  // 200 + 集尾头：先 append 再由游标推进到集尾
+  const withEnd = decideDramaSegmentResponse(200, new Response(null, {
+    status: 200,
+    headers: {
+      'X-Drama-Episode-End': '1',
+      'X-Drama-Segment-Start': '24',
+      'X-Drama-Segment-End': '30',
+    },
+  }).headers);
+  assert.deepEqual(withEnd, {
+    action: 'segment',
+    episodeEnd: true,
+    segmentStart: 24,
+    segmentEnd: 30,
+  });
+  // 大小写不敏感读取头；未标记集尾的 200 正常继续下一窗口
+  const info = parseDramaSegmentHeaders({
+    'x-drama-episode-end': '1',
+    'x-drama-segment-start': '0',
+    'x-drama-segment-end': '8.5',
+  });
+  assert.deepEqual(info, { episodeEnd: true, segmentStart: 0, segmentEnd: 8.5 });
+  const normal = decideDramaSegmentResponse(200, { 'X-Drama-Segment-End': '8' });
+  assert.equal(normal.action, 'segment');
+  assert.equal(normal.episodeEnd, false);
+  assert.equal(normal.segmentEnd, 8);
+  // HTTP 错误分类
+  for (const status of [429, 500, 502, 503, 504]) {
+    assert.equal(isRetryableDramaHttpStatus(status), true);
+    const d = decideDramaSegmentResponse(status, {});
+    assert.equal(d.action, 'error');
+    assert.equal(d.retryable, true);
+  }
+  for (const status of [400, 403, 404, 501]) {
+    assert.equal(isRetryableDramaHttpStatus(status), false);
+    const d = decideDramaSegmentResponse(status, {});
+    assert.equal(d.action, 'error');
+    assert.equal(d.retryable, false);
+  }
+});
+
+test('P1-1：稀疏关键帧 prevKeyframe 片段早于游标时游标只前进不回退', () => {
+  // seek 到 4s，后端返回 prevKeyframe=0 开始、窗口尾 8s 的片段：游标推进到 8，不回退到 0
+  assert.deepEqual(
+    advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 4 }, 8, 4, 0),
+    { episodeIndex: 0, localStart: 8 },
+  );
+  // 请求 start=12，片段从 8s 开始、覆盖到 20s：游标推进到 20
+  assert.deepEqual(
+    advanceSeriesFetchCursorTo({ episodeIndex: 1, localStart: 12 }, 20, 4, 8),
+    { episodeIndex: 1, localStart: 20 },
+  );
+  // 返回段尾早于/等于当前游标时不会把游标回退
+  assert.equal(
+    advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 12 }, 8, 4, 0).localStart >= 12,
+    true,
+  );
+});
+
+test('P1-2：超时/502/网络错误可退避重试，3 次上限且延迟指数增长', () => {
+  assert.equal(SERIES_MAX_WINDOW_RETRIES, 3);
+  assert.deepEqual([0, 1, 2].map(seriesRetryDelayMs), [800, 1600, 3200]);
+  assert.equal(seriesRetryDelayMs(-1), 800);
+  assert.equal(seriesRetryDelayMs(Number.NaN), 800);
+  assert.equal(isRetryableSeriesError(new DramaSeriesTimeoutError()), true);
+  assert.equal(isRetryableSeriesError(new DramaSeriesRetryableError('HTTP 502', 'http-502')), true);
+  assert.equal(isRetryableSeriesError(new TypeError('Failed to fetch')), true);
+  assert.equal(isRetryableSeriesError(new Error('network error')), true);
+  assert.equal(isRetryableSeriesError(new Error('全剧片段请求失败（HTTP 400）')), false);
+  assert.equal(isRetryableSeriesError(new Error('MSE 不支持编码')), false);
+  assert.equal(dramaSeriesErrorCode(new DramaSeriesTimeoutError()), 'timeout');
+  assert.equal(dramaSeriesErrorCode(new DramaSeriesRetryableError('bad gateway', 'http-502')), 'http-502');
+  assert.equal(dramaSeriesErrorCode(new Error('x')), '');
+  // 裸 204 重试耗尽后的兜底条件：只有距已知集时长不足 0.5s 才允许进下一集
+  assert.equal(SERIES_EMPTY_204_FALLBACK_REMAINING_SEC, 0.5);
+  assert.equal(canFallbackEmpty204ToNextEpisode(30, 29.6), true);
+  assert.equal(canFallbackEmpty204ToNextEpisode(30, 29.5), false);
+  assert.equal(canFallbackEmpty204ToNextEpisode(30, 25), false);
+  assert.equal(canFallbackEmpty204ToNextEpisode(0, 29.9), false);
+});
+
+test('P1-2：失败后保留游标并从断点恢复生产循环', () => {
+  const base = {
+    disposed: false,
+    failed: false,
+    producerRunning: false,
+    hardSeeking: false,
+    bufferedAheadSec: 10,
+    fetchDone: false,
+    unlockIndex: null,
+  };
+  // failed 状态必须允许 play()/retryProducer() 重新拉起
+  assert.equal(shouldRecoverSeriesProducer({ ...base, failed: true, producerRunning: false }), true);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, failed: true, disposed: true }), false);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, failed: true, unlockIndex: 2 }), false);
+  // 未失败：生产已停但缓冲不足且未到剧尾才恢复
+  assert.equal(shouldRecoverSeriesProducer(base), true);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, bufferedAheadSec: SERIES_HIGH_WATER_SEC }), false);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, producerRunning: true }), false);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, hardSeeking: true }), false);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, fetchDone: true }), false);
+  assert.equal(shouldRecoverSeriesProducer({ ...base, unlocked: true, unlockIndex: 0 }), false);
+});
+
+test('P2-1：QuotaExceededError 按段循环回收已播缓冲，清无可清返回 null', () => {
+  const ranges = (list) => ({
+    length: list.length,
+    start: (i) => list[i][0],
+    end: (i) => list[i][1],
+  });
+  // 当前 30s，保留前方 2s（cutoff=28）：先整段删 [0,10]，再删 [12,28]
+  const first = nextQuotaRemovalRange(ranges([[0, 10], [12, 35]]), 30);
+  assert.deepEqual(first, { start: 0, end: 10 });
+  const second = nextQuotaRemovalRange(ranges([[12, 35]]), 30);
+  assert.deepEqual(second, { start: 12, end: 28 });
+  // 只剩保留区之后的缓冲：无可清理
+  assert.equal(nextQuotaRemovalRange(ranges([[28, 40]]), 30), null);
+  assert.equal(nextQuotaRemovalRange(ranges([[30, 40]]), 30), null);
+  // 当前时间很靠前（<= keepAhead）不应删到正在播的缓冲
+  assert.equal(nextQuotaRemovalRange(ranges([[0, 1]]), 1.5), null);
+  assert.equal(nextQuotaRemovalRange(ranges([]), 30), null);
+  assert.equal(nextQuotaRemovalRange(null, 30), null);
+  // 自定义保留前探与异常区间容错
+  assert.deepEqual(nextQuotaRemovalRange(ranges([[0, 10]]), 12, 5), { start: 0, end: 7 });
+  const bad = { length: 2, start: (i) => (i === 0 ? Number.NaN : 5), end: (i) => (i === 0 ? 6 : 20) };
+  assert.deepEqual(nextQuotaRemovalRange(bad, 15), { start: 5, end: 13 });
+});
+
+test('P2-2：TranscodeFeeder 背压阈值 24MB/6MB 滞回', () => {
+  assert.equal(TRANSCODE_FEEDER_HIGH_WATER_BYTES, 24 * 1024 * 1024);
+  assert.equal(TRANSCODE_FEEDER_LOW_WATER_BYTES, 6 * 1024 * 1024);
+  // 旧的 8MB 阈值不再触发 pause
+  assert.equal(nextTranscodeFeederBackpressure(false, 8 * 1024 * 1024), null);
+  assert.equal(nextTranscodeFeederBackpressure(false, 24 * 1024 * 1024), null);
+  assert.equal(nextTranscodeFeederBackpressure(false, 24 * 1024 * 1024 + 1), 'pause');
+  assert.equal(nextTranscodeFeederBackpressure(true, 24 * 1024 * 1024 + 1), null);
+  assert.equal(nextTranscodeFeederBackpressure(true, 6 * 1024 * 1024), null);
+  assert.equal(nextTranscodeFeederBackpressure(true, 6 * 1024 * 1024 - 1), 'resume');
+  assert.equal(nextTranscodeFeederBackpressure(false, Number.NaN), null);
 });
 
 test('advanceSeriesFetchCursorTo 按后端实际窗口尾推进，避免关键帧稀疏时跳集', () => {

@@ -69,6 +69,7 @@ import {
   pickDramaPlaybackQuality,
   pickDramaQuality,
   resolveDramaDownloadQuality,
+  withDramaAuthToken,
   type DramaStreamChoice,
 } from '@/services/dramaQuality';
 import { taskSpeedText } from '@/services/downloadMetrics';
@@ -109,6 +110,7 @@ import {
   type DramaAdaptationKind,
 } from '@/services/dramaAdaptationGroups';
 import {
+  clearDramaSeasonsCache,
   loadDramaSeasons,
   selectEpisodePanelSeasons,
   selectNextSeason,
@@ -625,6 +627,9 @@ export default function Drama() {
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
   // 切清晰度/补到清晰度列表时会重建 src，同集换源前记下进度，metadata 就绪后 seek 回去
   const pendingSeekRef = useRef<number | null>(null);
+  // 记录 pendingSeekRef 是否来自 stopSeriesMode({ resumeEpisode: true }) 的续播目标；
+  // startSeriesMode 清理旧 pendingSeek 时不能把这个续播目标误清掉。
+  const resumeSeekPendingRef = useRef(false);
   const qualityFallbackRef = useRef('');
   const loadedStreamRef = useRef('');
   // 切集请求序号：后发请求生效，先发但晚回的 dramaPlay 结果直接丢弃。
@@ -1062,6 +1067,8 @@ export default function Drama() {
     setQuality(readQuality());
     setDownloadQuality(readQuality());
     setStreamChoice({ videoId: '', quality: '' });
+    // 账号切换时清空合集季列表前端缓存，避免把上个账号看到的缺季结果带过来。
+    clearDramaSeasonsCache();
     setRetryKey((value) => value + 1);
   }, [currentAccountId]);
 
@@ -2058,6 +2065,7 @@ export default function Drama() {
       localTime = Math.max(0, Number(fallback.duration) || 0);
     }
     pendingSeekRef.current = localTime > 0.05 ? localTime : null;
+    resumeSeekPendingRef.current = pendingSeekRef.current != null;
     savedRef.current = null;
     watchTick.current = 0;
     if (cur.videoId !== videoId) {
@@ -2117,7 +2125,9 @@ export default function Drama() {
     setSwitching(false);
     setWasmProgress(null);
     window.clearTimeout(prewarmTimerRef.current);
-    pendingSeekRef.current = null;
+    // 保留同一 tick 刚由 stopSeriesMode({ resumeEpisode: true }) 写入的续播目标；
+    // 其余（分集模式遗留的换源 seek）清掉，防止旧集进度串进新状态。
+    if (!resumeSeekPendingRef.current) pendingSeekRef.current = null;
     loadedStreamRef.current = '';
     const video = mediaController.takeOverExternalVideo();
     if (!video) {
@@ -2172,6 +2182,10 @@ export default function Drama() {
       onError: (error) => {
         if (seriesEngineRef.current !== engine) return;
         setSeriesError(humanizeError(error, '全剧播放出错'));
+      },
+      onRecovered: () => {
+        if (seriesEngineRef.current !== engine) return;
+        setSeriesError('');
       },
     });
     seriesEngineRef.current = engine;
@@ -2582,6 +2596,7 @@ export default function Drama() {
     if (pendingSeekRef.current != null) {
       v.currentTime = pendingSeekRef.current;
       pendingSeekRef.current = null;
+      resumeSeekPendingRef.current = false;
     } else if (saved && saved.videoId === data.videoId) {
       const total = v.duration || 0;
       if (saved.time > 3 && total > 0 && saved.time < total - 3) v.currentTime = saved.time;
@@ -2657,7 +2672,10 @@ export default function Drama() {
       try {
         const query = new URLSearchParams({ videoId: currentVideoId });
         if (playbackQuality) query.set('q', playbackQuality);
-        const response = await fetch('/drama-progress?' + query.toString(), { cache: 'no-store' });
+        const response = await fetch(
+          withDramaAuthToken('/drama-progress?' + query.toString()),
+          { cache: 'no-store' },
+        );
         if (!response.ok) return;
         const payload = (await response.json()) as { stage?: string; percent?: number };
         if (!alive) return;
@@ -4473,6 +4491,19 @@ export default function Drama() {
                       <button
                         type="button"
                         className="drama-series-unlock-btn primary"
+                        onClick={() => {
+                          setSeriesError('');
+                          const engine = seriesEngineRef.current;
+                          if (!engine) return;
+                          engine.retryProducer();
+                          engine.play();
+                        }}
+                      >
+                        重试
+                      </button>
+                      <button
+                        type="button"
+                        className="drama-series-unlock-btn"
                         onClick={() => {
                           patchDramaPlayerPrefs({ playMode: 'episode' });
                           setPlayMode('episode');

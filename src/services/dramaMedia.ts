@@ -1,5 +1,6 @@
 import { readDramaPlayerPrefs, type DramaRatio } from './playbackPrefs';
 import { needsDramaH264Transcode } from './dramaTranscode';
+import { withDramaAuthToken } from './dramaQuality';
 import {
   bufferedAheadSeconds,
   isTimeBuffered,
@@ -841,7 +842,7 @@ class NativeVideoPlayer {
 
     const url = new URL(source, window.location.href);
     if (isDramaStream(url)) {
-      const response = await fetch(url.href, {
+      const response = await fetch(withDramaAuthToken(url.href), {
         method: 'HEAD',
         cache: 'no-store',
         signal: this.abort.signal,
@@ -996,7 +997,7 @@ class NativeVideoPlayer {
     this.transcodeAttempted = true;
     this.disposeStreaming();
     const target = dramaTarget(original);
-    const input = rawSourceUrl(original);
+    const input = withDramaAuthToken(rawSourceUrl(original));
     let session!: MseStreamSession;
     session = new MseStreamSession(
       this.video,
@@ -1073,7 +1074,7 @@ class NativeVideoPlayer {
     if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
     this.transcodeAttempted = true;
     const target = dramaTarget(original);
-    const input = rawSourceUrl(original);
+    const input = withDramaAuthToken(rawSourceUrl(original));
     this.onProgress(0);
     const buffer = await this.runWorker(input);
     this.onProgress(null);
@@ -1148,7 +1149,7 @@ class NativeVideoPlayer {
   private async cacheTranscoded(id: string, quality: string, buffer: ArrayBuffer): Promise<void> {
     try {
       const query = quality ? `?q=${encodeURIComponent(quality)}` : '';
-      await fetch(`/drama-cache/${encodeURIComponent(id)}${query}`, {
+      await fetch(withDramaAuthToken(`/drama-cache/${encodeURIComponent(id)}${query}`), {
         method: 'POST',
         headers: { 'Content-Type': 'video/mp4' },
         body: buffer,

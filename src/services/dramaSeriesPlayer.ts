@@ -21,6 +21,7 @@ import {
   parseFmp4TrackTimescalesDetailed,
   type Fmp4TrackTimescalesDetailed,
 } from './dramaMseUtils.ts';
+import { withDramaAuthToken } from './dramaQuality.ts';
 
 export interface SeriesEpisode {
   videoId: string;
@@ -181,6 +182,211 @@ export function nextSeriesBackpressureState(
 
 export const SERIES_SEGMENT_WINDOW_SEC = 4;
 
+/** 单窗口可重试错误最多重试次数与指数退避基数（800 / 1600 / 3200ms）。 */
+export const SERIES_MAX_WINDOW_RETRIES = 3;
+export const SERIES_RETRY_BASE_DELAY_MS = 800;
+/** 裸 204 持续重试失败后，仅当距离已知集时长不足该值才兜底进下一集，避免死循环。 */
+export const SERIES_EMPTY_204_FALLBACK_REMAINING_SEC = 0.5;
+
+export function seriesRetryDelayMs(attempt: number): number {
+  const index = Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0;
+  return SERIES_RETRY_BASE_DELAY_MS * Math.pow(2, index);
+}
+
+export class DramaSeriesTimeoutError extends Error {
+  constructor(message = '全剧片段请求超时') {
+    super(message);
+    this.name = 'DramaSeriesTimeoutError';
+  }
+}
+
+export class DramaSeriesRetryableError extends Error {
+  readonly code: string;
+  constructor(message: string, code = 'retryable') {
+    super(message);
+    this.name = 'DramaSeriesRetryableError';
+    this.code = code;
+  }
+}
+
+export function dramaSeriesErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code;
+  }
+  if (error instanceof DramaSeriesTimeoutError) return 'timeout';
+  return '';
+}
+
+export function isRetryableDramaHttpStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+/** 502/503/429、网络错误与超时归类为可退避重试；编码/解析类错误不重试。 */
+export function isRetryableSeriesError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof DramaSeriesTimeoutError || error instanceof DramaSeriesRetryableError) return true;
+  if (error instanceof TypeError) return true;
+  const name = typeof error === 'object' ? (error as { name?: string }).name : '';
+  if (name === 'TimeoutError' || name === 'NetworkError') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /timeout|timed out|failed to fetch|fetch failed|network\s*error|load failed|network request failed/i.test(message);
+}
+
+export interface DramaSegmentHeaderInfo {
+  episodeEnd: boolean;
+  segmentStart: number | null;
+  segmentEnd: number | null;
+}
+
+type HeaderLike = { get?: (name: string) => string | null } | Record<string, unknown> | null | undefined;
+
+function readHeaderCaseInsensitive(headers: HeaderLike, name: string): string | null {
+  if (!headers) return null;
+  const getter = (headers as { get?: unknown }).get;
+  if (typeof getter === 'function') {
+    try {
+      const value = (getter as (key: string) => unknown).call(headers, name);
+      return value == null ? null : String(value);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof headers === 'object') {
+    const target = name.toLowerCase();
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() !== target) continue;
+      const value = (headers as Record<string, unknown>)[key];
+      return value == null ? null : String(value);
+    }
+  }
+  return null;
+}
+
+function parseHeaderSeconds(value: string | null): number | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function parseDramaSegmentHeaders(headers: HeaderLike): DramaSegmentHeaderInfo {
+  const episodeRaw = (readHeaderCaseInsensitive(headers, 'X-Drama-Episode-End') || '').trim();
+  return {
+    episodeEnd: episodeRaw === '1',
+    segmentStart: parseHeaderSeconds(readHeaderCaseInsensitive(headers, 'X-Drama-Segment-Start')),
+    segmentEnd: parseHeaderSeconds(readHeaderCaseInsensitive(headers, 'X-Drama-Segment-End')),
+  };
+}
+
+export type DramaSegmentDecision =
+  | { action: 'segment'; episodeEnd: boolean; segmentStart: number | null; segmentEnd: number | null }
+  | { action: 'episode-end' }
+  | { action: 'retry-empty'; reason: string }
+  | { action: 'error'; retryable: boolean; status: number };
+
+/** 按新后端契约判定 /segment 响应：204 只有带 X-Drama-Episode-End: 1 才表示本集结束。 */
+export function decideDramaSegmentResponse(status: number, headers: HeaderLike): DramaSegmentDecision {
+  const info = parseDramaSegmentHeaders(headers);
+  if (status === 204) {
+    if (info.episodeEnd) return { action: 'episode-end' };
+    return { action: 'retry-empty', reason: '全剧片段暂无可播数据（204 未标记集尾）' };
+  }
+  if (status === 200) {
+    return {
+      action: 'segment',
+      episodeEnd: info.episodeEnd,
+      segmentStart: info.segmentStart,
+      segmentEnd: info.segmentEnd,
+    };
+  }
+  return {
+    action: 'error',
+    retryable: isRetryableDramaHttpStatus(status),
+    status,
+  };
+}
+
+/** 裸 204 重试耗尽后，仅当该集已知时长剩余不足 0.5s 才允许兜底进入下一集。 */
+export function canFallbackEmpty204ToNextEpisode(episodeDuration: number, localStart: number): boolean {
+  const duration = finiteDuration(episodeDuration);
+  if (!(duration > 0)) return false;
+  const start = Number.isFinite(localStart) ? Math.max(0, localStart) : 0;
+  return duration - start < SERIES_EMPTY_204_FALLBACK_REMAINING_SEC;
+}
+
+export interface SeriesProducerRecoveryInput {
+  disposed: boolean;
+  failed: boolean;
+  producerRunning: boolean;
+  hardSeeking: boolean;
+  bufferedAheadSec: number;
+  fetchDone: boolean;
+  unlockIndex: number | null;
+}
+
+/** play()/重试按钮是否应重新拉起生产循环：失败后手动恢复，或生产已停但缓冲不足且未到剧尾。 */
+export function shouldRecoverSeriesProducer(input: SeriesProducerRecoveryInput): boolean {
+  if (input.disposed || input.unlockIndex != null) return false;
+  if (input.failed) return true;
+  if (input.producerRunning || input.hardSeeking || input.fetchDone) return false;
+  return input.bufferedAheadSec < SERIES_HIGH_WATER_SEC;
+}
+
+export interface BufferedRangeListLike {
+  length: number;
+  start(index: number): number;
+  end(index: number): number;
+}
+
+export interface BufferedRemovalRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * QuotaExceededError 时找下一段可回收的已播缓冲：只清理到 current - keepAheadSec 之前，
+ * 优先整段/整段前部删除，循环调用直到 append 成功或没有可清理区间。
+ */
+export function nextQuotaRemovalRange(
+  buffered: BufferedRangeListLike | null | undefined,
+  currentTime: number,
+  keepAheadSec = 2,
+): BufferedRemovalRange | null {
+  if (!buffered || buffered.length <= 0) return null;
+  const current = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  const cutoff = current - (Number.isFinite(keepAheadSec) ? Math.max(0, keepAheadSec) : 2);
+  if (!(cutoff > 1e-6)) return null;
+  for (let i = 0; i < buffered.length; i += 1) {
+    let s = Number.NaN;
+    let e = Number.NaN;
+    try {
+      s = buffered.start(i);
+      e = buffered.end(i);
+    } catch {
+      continue;
+    }
+    if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
+    if (s >= cutoff - 1e-6) continue;
+    const removeEnd = Math.min(e, cutoff);
+    if (removeEnd > s + 1e-6) return { start: s, end: removeEnd };
+  }
+  return null;
+}
+
+export const TRANSCODE_FEEDER_HIGH_WATER_BYTES = 24 * 1024 * 1024;
+export const TRANSCODE_FEEDER_LOW_WATER_BYTES = 6 * 1024 * 1024;
+
+export function nextTranscodeFeederBackpressure(
+  paused: boolean,
+  bytesQueued: number,
+): 'pause' | 'resume' | null {
+  if (!Number.isFinite(bytesQueued)) return null;
+  if (!paused && bytesQueued > TRANSCODE_FEEDER_HIGH_WATER_BYTES) return 'pause';
+  if (paused && bytesQueued < TRANSCODE_FEEDER_LOW_WATER_BYTES) return 'resume';
+  return null;
+}
+
 export interface SeriesFetchCursor {
   episodeIndex: number;
   localStart: number;
@@ -271,9 +477,15 @@ export function advanceSeriesFetchCursorTo(
   cursor: SeriesFetchCursor,
   endSec: number | null,
   windowSec = SERIES_SEGMENT_WINDOW_SEC,
+  _startSec: number | null = null,
 ): SeriesFetchCursor {
+  // 后端返回段可能从早于请求 start 的 prevKeyframe 开始（startSec < cursor.localStart），
+  // 推进只看真实窗口尾且只前进不回退：窗口尾覆盖了未播区间就推进到窗口尾。
   if (endSec != null && Number.isFinite(endSec) && endSec > cursor.localStart + 1e-6) {
-    return { episodeIndex: cursor.episodeIndex, localStart: Math.round(endSec * 1000) / 1000 };
+    return {
+      episodeIndex: cursor.episodeIndex,
+      localStart: Math.max(cursor.localStart, Math.round(endSec * 1000) / 1000),
+    };
   }
   return advanceSeriesFetchCursor(cursor, windowSec);
 }
@@ -319,6 +531,8 @@ export interface DramaSeriesEngineOptions {
   onNeedUnlock?: (episodeIndex: number, episode: SeriesTimelineEpisode) => void;
   onEnded?: () => void;
   onError?: (error: Error) => void;
+  /** 失败态被手动重试/播放恢复后通知 UI 清掉错误提示 */
+  onRecovered?: () => void;
 }
 
 function abortError(): Error {
@@ -402,10 +616,11 @@ class TranscodeFeeder {
 
   private maybeBackpressure(): void {
     if (this.disposed || this.done) return;
-    if (!this.pausedForBackpressure && this.bytesQueued > 8 * 1024 * 1024) {
+    const action = nextTranscodeFeederBackpressure(this.pausedForBackpressure, this.bytesQueued);
+    if (action === 'pause') {
       this.pausedForBackpressure = true;
       this.postControl('pause');
-    } else if (this.pausedForBackpressure && this.bytesQueued < 2 * 1024 * 1024) {
+    } else if (action === 'resume') {
       this.pausedForBackpressure = false;
       this.postControl('resume');
     }
@@ -461,21 +676,19 @@ class TranscodeFeeder {
   }
 
   private async takeEvent(): Promise<TranscodeEvent> {
-    if (this.events.length > 0) {
-      const event = this.events.shift()!;
-      if (event.kind === 'segment') {
-        this.bytesQueued = Math.max(0, this.bytesQueued - event.bytes.length);
-        if (this.pausedForBackpressure && this.bytesQueued < 2 * 1024 * 1024) {
-          this.pausedForBackpressure = false;
-          this.postControl('resume');
+    for (;;) {
+      if (this.events.length > 0) {
+        const event = this.events.shift()!;
+        if (event.kind === 'segment') {
+          this.bytesQueued = Math.max(0, this.bytesQueued - event.bytes.length);
+          this.maybeBackpressure();
         }
+        return event;
       }
-      return event;
+      if (this.disposed) throw abortError();
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+      if (this.disposed) throw abortError();
     }
-    if (this.disposed) throw abortError();
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
-    if (this.disposed) throw abortError();
-    return this.takeEvent();
   }
 
   async start(): Promise<Extract<TranscodeEvent, { kind: 'init' }>> {
@@ -569,6 +782,7 @@ export class DramaSeriesEngine {
   private eosSent = false;
   private lastEmittedEpisode = -2;
   private lastState: SeriesEngineState | null = null;
+  private failedError: Error | null = null;
   private familyAbort = new AbortController();
 
   constructor(options: DramaSeriesEngineOptions) {
@@ -637,6 +851,23 @@ export class DramaSeriesEngine {
       }
     }
     return path;
+  }
+
+  private clearFailedError(): boolean {
+    const had = this.failedError != null;
+    if (had) {
+      this.failedError = null;
+      if (this.prepared?.mode === 'transcode') {
+        try {
+          this.prepared.feeder?.dispose();
+        } catch {
+          /* ignore */
+        }
+        this.prepared = null;
+      }
+      if (!this.disposed) this.options.onRecovered?.();
+    }
+    return had;
   }
 
   async start(): Promise<void> {
@@ -766,6 +997,11 @@ export class DramaSeriesEngine {
     add('timeupdate', () => this.handleTime());
     add('progress', () => this.handleTime());
     add('play', () => {
+      if (this.failedError) {
+        // 用户直接触发播放等价于手动重试：清失败态并重新拉起生产循环。
+        this.clearFailedError();
+        this.bpPaused = false;
+      }
       this.checkBoundary();
       if (this.unlockIndex != null) {
         try {
@@ -836,6 +1072,18 @@ export class DramaSeriesEngine {
     }
   }
 
+  /**
+   * 失败后的手动恢复通道：保留 cursor/prepared，清失败态与背压暂停并重新拉起生产循环。
+   * 不发 abort / 不递增 gen，因此断点续拉从失败窗口继续。
+   */
+  retryProducer(): void {
+    if (this.disposed) return;
+    this.clearFailedError();
+    if (this.unlockIndex != null) return;
+    this.bpPaused = false;
+    this.kickProducer();
+  }
+
   play(): void {
     if (this.disposed) return;
     this.checkBoundary();
@@ -849,6 +1097,20 @@ export class DramaSeriesEngine {
       if (ep) this.options.onNeedUnlock?.(this.unlockIndex, ep);
       this.emitState();
       return;
+    }
+    const fetchDone = isSeriesFetchDone(this.timeline, this.cursor);
+    if (shouldRecoverSeriesProducer({
+      disposed: this.disposed,
+      failed: this.failedError != null,
+      producerRunning: this.producerRunning,
+      hardSeeking: this.hardSeeking,
+      bufferedAheadSec: this.bufferedAhead(),
+      fetchDone,
+      unlockIndex: this.unlockIndex,
+    })) {
+      this.clearFailedError();
+      this.bpPaused = false;
+      this.kickProducer();
     }
     void this.video.play().catch(() => undefined);
   }
@@ -913,18 +1175,44 @@ export class DramaSeriesEngine {
     this.familyAbort.signal.addEventListener('abort', onFamilyAbort);
     const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const response = await this.fetchImpl(url, { signal: ctrl.signal, cache: 'no-store' });
+      const response = await this.fetchImpl(withDramaAuthToken(url), {
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
       if (gen !== this.gen) throw abortError();
       return response;
     } catch (error) {
       if (gen !== this.gen || this.disposed) throw abortError();
-      if (isAbort(error)) throw new Error('全剧片段请求超时');
+      if (isAbort(error)) throw new DramaSeriesTimeoutError('全剧片段请求超时');
       throw error;
     } finally {
       window.clearTimeout(timer);
       this.familyAbort.signal.removeEventListener('abort', onFamilyAbort);
       if (this.fetchAbort === ctrl) this.fetchAbort = null;
     }
+  }
+
+  /** 可被切集/seek/dispose 立即打断的退避等待；等待结束仍需调用方复查 gen。 */
+  private waitForRetry(delayMs: number, gen: number): Promise<void> {
+    if (gen !== this.gen || this.disposed) return Promise.reject(abortError());
+    const ms = Math.max(0, Number.isFinite(delayMs) ? delayMs : 0);
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        this.familyAbort.signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const onAbort = () => finish(abortError());
+      const timer = window.setTimeout(() => finish(), ms);
+      this.familyAbort.signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private async waitSourceBufferIdle(sb: SourceBuffer | null): Promise<void> {
@@ -1013,57 +1301,62 @@ export class DramaSeriesEngine {
 
   private async appendBytes(bytes: Uint8Array, gen: number, retryOnQuota = true): Promise<void> {
     if (gen !== this.gen) throw abortError();
-    const sb = this.sourceBuffer;
-    if (!sb) throw new Error('SourceBuffer 尚未创建');
-    await this.waitSourceBufferIdle(sb);
-    if (gen !== this.gen) throw abortError();
-    if (!this.sourceBuffer) throw new Error('SourceBuffer 已移除');
-    const payload = new Uint8Array(bytes.byteLength);
-    payload.set(bytes);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const onEnd = () => {
-          cleanup();
-          resolve();
-        };
-        const onError = () => {
-          cleanup();
-          reject(new Error('MSE appendBuffer 失败'));
-        };
-        const cleanup = () => {
-          sb.removeEventListener('updateend', onEnd);
-          sb.removeEventListener('error', onError);
-        };
-        sb.addEventListener('updateend', onEnd);
-        sb.addEventListener('error', onError);
-        try {
-          sb.appendBuffer(payload);
-        } catch (error) {
-          cleanup();
-          reject(error);
-        }
-      });
-    } catch (error) {
-      const name = error && typeof error === 'object' ? (error as { name?: string }).name : '';
-      if (retryOnQuota && name === 'QuotaExceededError' && this.sourceBuffer) {
-        const target = this.sourceBuffer;
-        const current = this.video.currentTime || 0;
-        try {
-          const buffered = target.buffered;
-          if (buffered.length > 0 && current > 5 && buffered.start(0) < current - 5) {
-            target.remove(buffered.start(0), current - 5);
-            await this.waitSourceBufferIdle(target);
-            if (gen !== this.gen) throw abortError();
-            await this.appendBytes(bytes, gen, false);
-            return;
+    let lastRemovalKey = '';
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const sb = this.sourceBuffer;
+      if (!sb) throw new Error('SourceBuffer 尚未创建');
+      await this.waitSourceBufferIdle(sb);
+      if (gen !== this.gen) throw abortError();
+      if (!this.sourceBuffer) throw new Error('SourceBuffer 已移除');
+      const payload = new Uint8Array(bytes.byteLength);
+      payload.set(bytes);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const onEnd = () => {
+            cleanup();
+            resolve();
+          };
+          const onError = () => {
+            cleanup();
+            reject(new Error('MSE appendBuffer 失败'));
+          };
+          const cleanup = () => {
+            sb.removeEventListener('updateend', onEnd);
+            sb.removeEventListener('error', onError);
+          };
+          sb.addEventListener('updateend', onEnd);
+          sb.addEventListener('error', onError);
+          try {
+            sb.appendBuffer(payload);
+          } catch (error) {
+            cleanup();
+            reject(error);
           }
+        });
+        if (gen !== this.gen) throw abortError();
+        return;
+      } catch (error) {
+        const name = error && typeof error === 'object' ? (error as { name?: string }).name : '';
+        if (!(retryOnQuota && name === 'QuotaExceededError')) throw error;
+        const target = this.sourceBuffer;
+        if (!target) throw error;
+        await this.waitSourceBufferIdle(target);
+        if (gen !== this.gen) throw abortError();
+        const removeRange = nextQuotaRemovalRange(target.buffered, this.video.currentTime || 0);
+        if (!removeRange) throw error;
+        const key = `${removeRange.start.toFixed(3)}-${removeRange.end.toFixed(3)}`;
+        if (key === lastRemovalKey) throw error;
+        lastRemovalKey = key;
+        try {
+          target.remove(removeRange.start, removeRange.end);
         } catch {
-          /* fall through to rethrow */
+          throw error;
         }
+        await this.waitSourceBufferIdle(target);
+        if (gen !== this.gen) throw abortError();
       }
-      throw error;
     }
-    if (gen !== this.gen) throw abortError();
+    throw new Error('MSE 缓冲回收后仍无法追加片段');
   }
 
   private async prepareEpisode(index: number, gen: number): Promise<void> {
@@ -1072,6 +1365,9 @@ export class DramaSeriesEngine {
     let remuxInit: { bytes: Uint8Array; mime: string; duration: number } | null = null;
     try {
       const res = await this.fetchWithTimeout(this.remuxInitUrl(ep.videoId), 12000, gen);
+      if (!res.ok && isRetryableDramaHttpStatus(res.status)) {
+        throw new DramaSeriesRetryableError(`全剧初始化请求失败（HTTP ${res.status}）`, 'init-http');
+      }
       if (res.ok) {
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (gen !== this.gen) throw abortError();
@@ -1098,6 +1394,8 @@ export class DramaSeriesEngine {
       }
     } catch (error) {
       if (gen !== this.gen || isAbort(error)) throw abortError();
+      // 502/503/429/超时/网络错误交由 produceLoop 原地退避重试，不白白触发整集转码。
+      if (isRetryableSeriesError(error)) throw error;
       // init 请求失败时尝试转码兜底（VVC 集的后端 remux init 可能直接拒绝/失败）
       remuxInit = null;
     }
@@ -1113,8 +1411,8 @@ export class DramaSeriesEngine {
       this.prepared = { index, mode: 'remux', mime: remuxInit.mime };
       return;
     }
-    // WASM 流式转码兜底
-    const feeder = new TranscodeFeeder(this.transcodeSourceUrl(ep), this.createWorker);
+    // WASM 流式转码兜底（worker 内 fetch 源片同样带 token）
+    const feeder = new TranscodeFeeder(withDramaAuthToken(this.transcodeSourceUrl(ep)), this.createWorker);
     let init: Awaited<ReturnType<TranscodeFeeder['start']>>;
     try {
       init = await feeder.start();
@@ -1161,27 +1459,57 @@ export class DramaSeriesEngine {
     base: number,
     windowSec: number,
     gen: number,
-  ): Promise<{ bytes: Uint8Array; end: number | null } | null> {
+  ): Promise<
+    | {
+        kind: 'segment';
+        bytes: Uint8Array;
+        episodeEnd: boolean;
+        start: number | null;
+        end: number | null;
+      }
+    | { kind: 'episode-end' }
+    | { kind: 'retry-empty'; reason: string; code: 'empty-204' | 'empty-body' }
+  > {
     const ep = this.timeline.episodes[prepared.index];
-    if (!ep) return null;
+    if (!ep) throw new Error('全剧分集不存在');
     const res = await this.fetchWithTimeout(
       this.remuxSegmentUrl(ep.videoId, localStart, base, windowSec),
       15000,
       gen,
     );
     if (gen !== this.gen) throw abortError();
-    if (res.status === 204) return null;
-    if (!res.ok) throw new Error(`全剧片段请求失败（HTTP ${res.status}）`);
-    const endRaw = res.headers.get('X-Drama-Segment-End');
-    const endNum = endRaw != null && endRaw.trim() !== '' ? Number(endRaw) : Number.NaN;
-    const end = Number.isFinite(endNum) ? endNum : null;
+    const decision = decideDramaSegmentResponse(res.status, res.headers);
+    if (decision.action === 'episode-end') return { kind: 'episode-end' };
+    if (decision.action === 'retry-empty') {
+      return { kind: 'retry-empty', reason: decision.reason, code: 'empty-204' };
+    }
+    if (decision.action === 'error') {
+      if (decision.retryable) {
+        throw new DramaSeriesRetryableError(
+          `全剧片段请求失败（HTTP ${decision.status}）`,
+          `http-${decision.status}`,
+        );
+      }
+      throw new Error(`全剧片段请求失败（HTTP ${decision.status}）`);
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (gen !== this.gen) throw abortError();
-    return bytes.length > 0 ? { bytes, end } : null;
+    if (!bytes.length) {
+      return { kind: 'retry-empty', reason: '全剧片段响应体为空', code: 'empty-body' };
+    }
+    return {
+      kind: 'segment',
+      bytes,
+      episodeEnd: decision.episodeEnd,
+      start: decision.segmentStart,
+      end: decision.segmentEnd,
+    };
   }
 
   private kickProducer(): void {
     if (this.disposed) return;
+    // 失败态只能由 play()/retryProducer()/手动 seek 清除，阻止 tick/timeupdate 无限无退避重试。
+    if (this.failedError) return;
     if (this.hardSeeking) {
       this.kickRequested = true;
       return;
@@ -1230,48 +1558,105 @@ export class DramaSeriesEngine {
       }
       const request = plan.request;
       this.cursor = plan.cursor;
-      if (!this.prepared || this.prepared.index !== request.episodeIndex) {
-        if (this.prepared?.feeder) this.prepared.feeder.dispose();
-        this.prepared = null;
-        await this.prepareEpisode(request.episodeIndex, gen);
-        if (gen !== this.gen) throw abortError();
-      }
-      const prepared = this.prepared;
-      if (!prepared) continue;
-      if (prepared.mode === 'remux') {
-        const fetched = await this.fetchRemuxSegment(
-          prepared,
-          request.localStart,
-          request.base,
-          request.windowSec,
-          gen,
-        );
-        if (gen !== this.gen) throw abortError();
-        if (!fetched) {
-          // 204 / 空 body：本集结束，转到下一集重新取 init
-          this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
-          this.prepared = null;
-          continue;
+      let retryAttempt = 0;
+      let skipWindow = false;
+      for (;;) {
+        if (this.disposed || gen !== this.gen) throw abortError();
+        try {
+          if (!this.prepared || this.prepared.index !== request.episodeIndex) {
+            if (this.prepared?.feeder) this.prepared.feeder.dispose();
+            this.prepared = null;
+            await this.prepareEpisode(request.episodeIndex, gen);
+            if (gen !== this.gen) throw abortError();
+          }
+          const prepared = this.prepared;
+          if (!prepared) {
+            throw new DramaSeriesRetryableError('全剧供给器尚未就绪', 'no-prepared');
+          }
+          if (prepared.mode === 'remux') {
+            const outcome = await this.fetchRemuxSegment(
+              prepared,
+              request.localStart,
+              request.base,
+              request.windowSec,
+              gen,
+            );
+            if (gen !== this.gen) throw abortError();
+            if (outcome.kind === 'episode-end') {
+              // 204 只有带 X-Drama-Episode-End: 1 才视为本集结束
+              this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+              this.prepared = null;
+              skipWindow = true;
+              break;
+            }
+            if (outcome.kind === 'retry-empty') {
+              throw new DramaSeriesRetryableError(outcome.reason, outcome.code);
+            }
+            await this.appendBytes(outcome.bytes, gen);
+            // append 期间可能发生切集/seek（gen 已变），旧生产循环不能再推进游标。
+            if (gen !== this.gen) throw abortError();
+            if (outcome.episodeEnd) {
+              const epDuration = this.timeline.episodes[request.episodeIndex]?.duration || 0;
+              const targetEnd = Math.max(epDuration, outcome.end ?? 0, request.localStart);
+              if (targetEnd > request.localStart + 1e-6) {
+                this.cursor = {
+                  episodeIndex: request.episodeIndex,
+                  localStart: Math.round(targetEnd * 1000) / 1000,
+                };
+              } else {
+                this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+              }
+            } else {
+              if (outcome.end != null && outcome.end <= request.localStart + 1e-6) {
+                // 返回段尾部没有覆盖游标后的未播区间：不能按固定窗口步进跳过内容，先重试
+                throw new DramaSeriesRetryableError('全剧片段未覆盖新的未播区间', 'no-progress');
+              }
+              this.cursor = advanceSeriesFetchCursorTo(
+                this.cursor,
+                outcome.end,
+                request.windowSec,
+                outcome.start,
+              );
+            }
+            break;
+          }
+          const feeder = prepared.feeder;
+          if (!feeder) throw new Error('转码供给器缺失');
+          const next = await feeder.next();
+          if (gen !== this.gen) throw abortError();
+          if (next.kind === 'done') {
+            this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+            this.prepared = null;
+            skipWindow = true;
+            break;
+          }
+          const epStart = this.timeline.episodes[request.episodeIndex]?.start ?? request.base;
+          const shifted = offsetFmp4Tfdt(next.bytes, epStart, prepared.timescales);
+          await this.appendBytes(shifted, gen);
+          if (gen !== this.gen) throw abortError();
+          break;
+        } catch (error) {
+          if (gen !== this.gen || this.disposed || isAbort(error)) throw abortError();
+          if (!isRetryableSeriesError(error)) throw error;
+          const code = dramaSeriesErrorCode(error);
+          if (retryAttempt >= SERIES_MAX_WINDOW_RETRIES) {
+            const epDuration = this.timeline.episodes[request.episodeIndex]?.duration || 0;
+            if (code === 'empty-204' && canFallbackEmpty204ToNextEpisode(epDuration, request.localStart)) {
+              this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+              if (this.prepared?.feeder) this.prepared.feeder.dispose();
+              this.prepared = null;
+              skipWindow = true;
+              break;
+            }
+            throw error;
+          }
+          await this.waitForRetry(seriesRetryDelayMs(retryAttempt), gen);
+          if (gen !== this.gen || this.disposed) throw abortError();
+          retryAttempt += 1;
         }
-        await this.appendBytes(fetched.bytes, gen);
-        // append 期间可能发生切集/seek（gen 已变），旧生产循环不能再推进游标。
-        if (gen !== this.gen) throw abortError();
-        this.cursor = advanceSeriesFetchCursorTo(this.cursor, fetched.end, request.windowSec);
-      } else {
-        const feeder = prepared.feeder;
-        if (!feeder) throw new Error('转码供给器缺失');
-        const next = await feeder.next();
-        if (gen !== this.gen) throw abortError();
-        if (next.kind === 'done') {
-          this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
-          this.prepared = null;
-          continue;
-        }
-        const epStart = this.timeline.episodes[request.episodeIndex]?.start ?? request.base;
-        const shifted = offsetFmp4Tfdt(next.bytes, epStart, prepared.timescales);
-        await this.appendBytes(shifted, gen);
-        if (gen !== this.gen) throw abortError();
       }
+      if (gen !== this.gen) throw abortError();
+      if (skipWindow) continue;
       this.noteMediaAppended(gen);
       if (this.cursor.episodeIndex >= this.timeline.episodes.length) {
         this.maybeEndOfStream();
@@ -1389,6 +1774,8 @@ export class DramaSeriesEngine {
   private fail(error: unknown): void {
     if (this.disposed) return;
     const err = error instanceof Error ? error : new Error(String(error));
+    // 进入失败态但不 dispose、不清 cursor/prepared：允许 play()/retryProducer() 从断点重拉。
+    this.failedError = err;
     this.rejectReady(err);
     this.rejectSeekWaiters(err);
     this.options.onError?.(err);
@@ -1426,6 +1813,8 @@ export class DramaSeriesEngine {
   /** 跳到全剧全局位置 G。未解锁集：跳到该集起点并 pause + onNeedUnlock。 */
   async seekGlobal(globalSec: number): Promise<void> {
     if (this.disposed) return;
+    // 手动跳转也是恢复动作：清失败态并允许后续 kickProducer 生效。
+    this.clearFailedError();
     const target = clamp(Number.isFinite(globalSec) ? globalSec : 0, 0, this.timeline.totalDuration);
     const loc = locateGlobalTime(this.timeline, target);
     if (loc.episodeIndex < 0) return;
@@ -1494,6 +1883,7 @@ export class DramaSeriesEngine {
   ): Promise<void> {
     this.hardSeeking = true;
     this.kickRequested = false;
+    this.failedError = null;
     this.gen += 1;
     const gen = this.gen;
     this.abortFetch();
