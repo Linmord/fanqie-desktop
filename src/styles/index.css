@@ -343,6 +343,26 @@ body.drama-immersive .drama-fs-hotzone-hint {
   display: none;
 }
 
+/* 本地全屏（播放器/页内）时保留短剧页右上角退出热区；
+   窄屏（短剧模式）仍隐藏热区，那里有控制条与移动端全屏钮可退出。
+   浮层/选集打开时 Drama 不渲染热区，不受此规则影响。 */
+body.drama-immersive.drama-fullscreen .drama-fs-hotzone,
+body.drama-immersive.drama-fullscreen .drama-fs-hotzone-hint {
+  display: block;
+}
+@media (max-width: 760px) {
+  body.drama-immersive.drama-fullscreen .drama-fs-hotzone,
+  body.drama-immersive.drama-fullscreen .drama-fs-hotzone-hint {
+    display: none;
+  }
+}
+
+/* 本地全屏时内容区为 fixed 层叠上下文，顶栏拖拽条 z-index:10 会盖住右上角退出热区
+   （WebView2 还会把 drag 区域当窗口拖动拦截点击），全屏期间隐藏它。 */
+body.drama-fullscreen .titlebar-drag {
+  display: none;
+}
+
 /* 播放器全屏 / 页内全屏：整屏画面盖住全局侧栏，隐藏侧栏及其 fixed 折叠弹层，
    防止窗口收窄后浮层跃出播放器层叠上下文并挡住页面。 */
 body.drama-fullscreen .sidebar,

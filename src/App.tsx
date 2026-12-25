@@ -9,6 +9,7 @@ import AppFullscreenHotspot from './components/AppFullscreenHotspot';
 import AppBackHotspot from './components/AppBackHotspot';
 import AppHistoryBridge from './components/AppHistoryBridge';
 import { initPipVolumeSync } from './services/pipVolumeSync';
+import { exitAllLocalFullscreen, getPageEscapeController, hasVisibleFullscreenOverlay } from './services/fullscreenFlow';
 import * as api from './services/api';
 
 const Home = lazy(() => import('./pages/Home'));
@@ -39,35 +40,42 @@ export default function App() {
   // 主窗与原生独立窗口各自是独立 realm，各装一次，页内浮窗/文档画中画与主窗同一 store 不需要额外同步。
   useEffect(() => initPipVolumeSync(), []);
 
-  // F11 是应用级快捷键：首页、书架、短剧、设置、阅读器都应能进出全屏
+  // F11 是应用级快捷键：首页、书架、短剧、设置、阅读器都应能进出全屏。
+  // 短剧播放器/页内全屏激活时，先退出本地全屏与借用的原生全屏，不能只切原生层留下「半全屏」。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'F11' || event.repeat) return;
       event.preventDefault();
       event.stopPropagation();
-      void api.toggleFullScreen();
+      if (exitAllLocalFullscreen()) return;
+      void api.toggleFullScreen().catch(() => undefined);
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  // 原生全屏（标题栏最大化钩子/全屏按钮）下按 Esc 退出全屏；播放器全屏和各类浮层自己优先处理 Esc。
+  // 原生全屏（标题栏最大化钩子/全屏按钮）下按 Esc 退出全屏；各类浮层/页面本地全屏自己优先处理 Esc。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-      if (document.querySelector(
-        '.ant-drawer-open, .ant-modal-wrap, .ant-popover:not(.ant-popover-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), .drama-fs-drawer, .drama-player.fullscreen',
-      )) return;
+      // 先交给当前页面（短剧的分集/下载等浮层、本地全屏，阅读器的抽屉/返回），
+      // 再由全局层处理真实可见的 antd 浮层、元素全屏和单独的窗体全屏。
+      const page = getPageEscapeController();
+      if (page?.handleEscape()) {
+        event.preventDefault();
+        return;
+      }
+      if (hasVisibleFullscreenOverlay(document)) return;
       if (document.fullscreenElement) {
+        event.preventDefault();
         void document.exitFullscreen().catch(() => undefined);
         return;
       }
-      void api.isFullScreen()
-        .then((on) => (on ? api.setFullScreen(false) : undefined))
-        .catch(() => undefined);
+      // 不再先查 isFullScreen 再决定：查询失真时会让退出路径失效；setFullScreen(false) 未全屏时是幂等的。
+      void api.setFullScreen(false).catch(() => undefined);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

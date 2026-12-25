@@ -34,6 +34,7 @@ import type { AppPaths, CacheResource, CacheStat, DeviceInfo, DeviceRegistration
   ShelfGroups,
 } from '@/types';
 import type { AudioCacheClearResult, AudioCacheStats } from '@/services/audioLocal';
+import { toggleNativeFullscreenViaBridge } from './fullscreenFlow.ts';
 
 interface Boot {
   token?: string;
@@ -42,21 +43,35 @@ interface Boot {
 }
 
 /** 桌面壳注入的真全屏桥；浏览器里没有，返回 null */
-function shellBridge(): { fullscreen(on: boolean): Promise<boolean>; isFullscreen(): Promise<boolean> } | null {
+interface ShellFullscreenBridge {
+  fullscreen(on: boolean): Promise<boolean>;
+  isFullscreen(): Promise<boolean>;
+  toggle?: () => Promise<boolean>;
+}
+
+function shellBridge(): ShellFullscreenBridge | null {
   const shell = (window as unknown as {
     __FANQIE_SHELL__?: {
       fullscreen?: (on: boolean) => Promise<boolean>;
       isFullscreen?: () => Promise<boolean>;
+      toggle?: () => Promise<boolean>;
     };
   }).__FANQIE_SHELL__;
   if (!shell || typeof shell.fullscreen !== 'function' || typeof shell.isFullscreen !== 'function') {
     return null;
   }
   return {
-    fullscreen: (on: boolean) => Promise.resolve(shell.fullscreen!(on)),
-    isFullscreen: () => Promise.resolve(shell.isFullscreen!()),
+    // 用 then 包住同步抛错，桥注入异常时按 Promise 拒绝处理，不让调用方拿到半截结果
+    fullscreen: (on: boolean) => Promise.resolve().then(() => shell.fullscreen!(on)),
+    isFullscreen: () => Promise.resolve().then(() => shell.isFullscreen!()),
+    toggle: typeof shell.toggle === 'function'
+      ? () => Promise.resolve().then(() => shell.toggle!())
+      : undefined,
   };
 }
+
+/** 最近一次从壳（绑定返回值 / fanqie:fullscreen 事件）确认的原生全屏状态；仅作查询失败时的兜底 */
+let lastNativeFullscreen: boolean | null = null;
 
 const boot: Boot = (typeof window !== 'undefined'
   ? (window as unknown as { __FANQIE_WS__?: Boot }).__FANQIE_WS__
@@ -457,9 +472,12 @@ export const ws: NativeAPI = {
     const bridge = shellBridge();
     if (bridge) {
       try {
-        return !!(await bridge.isFullscreen());
+        const on = !!(await bridge.isFullscreen());
+        lastNativeFullscreen = on;
+        return on;
       } catch {
-        /* 桥出错就当没全屏 */
+        // 桥查询失败不能静默当 false：先用最近确认状态兜底，再退回 document 全屏
+        if (lastNativeFullscreen !== null) return lastNativeFullscreen;
       }
     }
     return !!document.fullscreenElement;
@@ -467,8 +485,8 @@ export const ws: NativeAPI = {
   toggleFullScreen: async () => {
     const bridge = shellBridge();
     if (bridge) {
-      const on = await ws.isFullScreen();
-      await bridge.fullscreen(!on);
+      const outcome = await toggleNativeFullscreenViaBridge(bridge);
+      if (outcome.state !== null) lastNativeFullscreen = outcome.state;
       return;
     }
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -479,7 +497,8 @@ export const ws: NativeAPI = {
   setFullScreen: async (on: boolean) => {
     const bridge = shellBridge();
     if (bridge) {
-      await bridge.fullscreen(on);
+      const result = await bridge.fullscreen(on);
+      lastNativeFullscreen = typeof result === 'boolean' ? result : on;
       return;
     }
     if (on) {
@@ -490,7 +509,11 @@ export const ws: NativeAPI = {
   },
   onFullScreenChange: (cb) => {
     const listener = () => cb(!!document.fullscreenElement);
-    const shellListener = (event: Event) => cb(!!(event as CustomEvent).detail);
+    const shellListener = (event: Event) => {
+      const detail = !!(event as CustomEvent).detail;
+      lastNativeFullscreen = detail;
+      cb(detail);
+    };
     document.addEventListener('fullscreenchange', listener);
     window.addEventListener('fanqie:fullscreen', shellListener);
     return () => {

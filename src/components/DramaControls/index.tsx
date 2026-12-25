@@ -27,6 +27,7 @@ import { DanmakuLayer, normalizeDanmaku, type DanmakuItem } from '@/components/D
 import AudioVolumeControl from '@/components/AudioVolumeControl';
 import InlineLoading from '@/components/InlineLoading';
 import * as api from '@/services/api';
+import { hasVisibleFullscreenOverlay } from '@/services/fullscreenFlow';
 import {
   DRAMA_RATES, DRAMA_RATIOS, DRAMA_RATIO_LABEL, patchDramaPlayerPrefs, readDramaPlayerPrefs,
 } from '@/services/playbackPrefs';
@@ -799,11 +800,7 @@ export default function DramaControls({
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable], .ant-slider, [role="slider"], .ant-popover')) return;
-      const modal = document.querySelector('.ant-drawer-open, .ant-modal-wrap, .drama-fs-drawer, .drama-inplayer-eps');
-      if (modal) {
-        const style = window.getComputedStyle(modal);
-        if (style.display !== 'none' && style.visibility !== 'hidden') return;
-      }
+      if (hasVisibleFullscreenOverlay(document)) return;
       const isSpace = event.code === 'Space' || event.key === ' ';
       if (isSpace) {
         if (pipOwnsPlayback) return; // 页内浮窗/桌面壳独立窗口持有播放权时不切主播放器
