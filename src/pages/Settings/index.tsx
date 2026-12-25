@@ -8,6 +8,8 @@ import { SIDEBAR_TAB_LIMITS, useSidebarTabs } from '@/stores/tabs';
 import { useAccount } from '@/stores/account';
 import { usePlayerVolume } from '@/stores/playerVolume';
 import {
+  DRAMA_ORIENTATIONS,
+  DRAMA_ORIENTATION_LABEL,
   DRAMA_RATES,
   DRAMA_RATIOS,
   DRAMA_RATIO_LABEL,
@@ -356,7 +358,7 @@ export default function Settings() {
                     <div>
                       <h2 className="settings-section-title">短剧与播放</h2>
                       <p className="settings-hint">
-                        清晰度、倍速、画面比例、弹幕和音量按账号分别记忆
+                        清晰度、倍速、画面比例、播放方向、弹幕和音量按账号分别记忆
                         {accountName ? `，当前账号：${accountName}` : ''}。
                       </p>
                     </div>
@@ -429,6 +431,26 @@ export default function Settings() {
                         ))}
                       </div>
                     </div>
+                    <div className="settings-choice-row">
+                      <span className="settings-row-label">播放方向</span>
+                      <div className="settings-segment" role="radiogroup" aria-label="短剧默认播放方向">
+                        {DRAMA_ORIENTATIONS.map((value) => (
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={playerPrefs.orientation === value}
+                            className={playerPrefs.orientation === value ? 'active' : ''}
+                            key={value}
+                            onClick={() => changePlaybackPrefs({ orientation: value })}
+                          >
+                            {DRAMA_ORIENTATION_LABEL[value]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="settings-hint">
+                      自动会按实际视频宽高决定横屏或竖屏；播放页内临时切换横竖屏不会改动这里。
+                    </p>
                     <div className="settings-choice-row">
                       <span className="settings-row-label">弹幕</span>
                       <Checkbox
