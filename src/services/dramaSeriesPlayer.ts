@@ -55,6 +55,16 @@ function finiteDuration(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/**
+ * 选取全剧时间轴的单集时长：优先服务端返回的视频解码跨度
+ * （X-Drama-Video-Duration），让下一集的视频 tfdt 正好接在上一集视频解码
+ * 结束点上；缺失/非法时回退到容器总时长（X-Drama-Duration）。
+ */
+export function pickEpisodeTimelineDuration(videoHeader: unknown, fallbackHeader: unknown): number {
+  const video = finiteDuration(videoHeader);
+  return video > 0 ? video : finiteDuration(fallbackHeader);
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
@@ -1489,7 +1499,10 @@ export class DramaSeriesEngine {
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (gen !== this.gen) throw abortError();
         const headerMime = (res.headers.get('X-Drama-Mime') || '').trim();
-        const headerDuration = Number(res.headers.get('X-Drama-Duration') || '0');
+        const headerDuration = pickEpisodeTimelineDuration(
+          res.headers.get('X-Drama-Video-Duration'),
+          res.headers.get('X-Drama-Duration'),
+        );
         let mime = headerMime;
         if (!mime) {
           try {

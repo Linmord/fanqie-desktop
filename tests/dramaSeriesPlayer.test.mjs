@@ -30,6 +30,7 @@ import {
   nextSeriesBackpressureState,
   nextTranscodeFeederBackpressure,
   parseDramaSegmentHeaders,
+  pickEpisodeTimelineDuration,
   planSeriesSegmentRequest,
   seriesRetryDelayMs,
   shouldRecoverSeriesProducer,
@@ -44,6 +45,17 @@ function episodes() {
     { videoId: 'ep3', index: 3, duration: 8, needUnlock: false, title: '第三集' },
   ];
 }
+
+test('pickEpisodeTimelineDuration 优先视频解码跨度，缺失/非法回退总时长', () => {
+  assert.equal(pickEpisodeTimelineDuration('61.466667', '61.487000'), 61.466667);
+  assert.ok(Math.abs(pickEpisodeTimelineDuration(61.466667, '61.487000') - 61.466667) < 1e-9);
+  assert.equal(pickEpisodeTimelineDuration(null, '61.487000'), 61.487);
+  assert.equal(pickEpisodeTimelineDuration('', '61.487000'), 61.487);
+  assert.equal(pickEpisodeTimelineDuration('NaN', '61.487000'), 61.487);
+  assert.equal(pickEpisodeTimelineDuration('-1', '61.487000'), 61.487);
+  assert.equal(pickEpisodeTimelineDuration('0', '0'), 0);
+  assert.equal(pickEpisodeTimelineDuration(undefined, undefined), 0);
+});
 
 test('buildSeriesTimeline 累加各集起点与全剧总时长', () => {
   const timeline = buildSeriesTimeline(episodes());
