@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import type { Bookmark, Chapter, ComicMode } from '@/types';
 import * as api from '@/services/api';
+import { hasVisibleFullscreenOverlay, registerPageEscapeController } from '@/services/fullscreenFlow';
 import { peekCatalog } from '@/services/catalog';
 import { readLocalAudioHistory } from '@/services/audioLocal';
 import { registerReaderPageTurn } from '@/services/readerPageTurn';
@@ -1599,6 +1600,27 @@ export default function Reader() {
     nav(-1);
   };
 
+  // 页面级 Esc 协调：交给 App 统一调度，避免 App 的 Esc 与阅读器同时退全屏/返回。
+  const readerEscapeRef = useRef<() => boolean>(() => false);
+  readerEscapeRef.current = () => {
+    if (document.querySelector('.narration-stage')) return false;
+    if (closeReaderOverlay()) return true;
+    if (hasVisibleFullscreenOverlay(document)) return false;
+    if (fullScreen || document.fullscreenElement) {
+      void api.setFullScreen(false).catch(() => undefined);
+      return true;
+    }
+    nav(-1);
+    return true;
+  };
+  useEffect(() => registerPageEscapeController({
+    handleEscape: () => readerEscapeRef.current(),
+    isLocalFullscreen: () => false,
+    exitAllFullscreen: () => {
+      void api.setFullScreen(false).catch(() => undefined);
+    },
+  }), []);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       markUserBusy();
@@ -1610,12 +1632,7 @@ export default function Reader() {
         return;
       }
       if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (closeReaderOverlay()) {
-          e.preventDefault();
-          return;
-        }
-        if (fullScreen) api.toggleFullScreen();
-        else nav(-1);
+        // Esc 由 App 的分层协调器统一调用 readerEscapeRef 处理（浮层 → 全屏 → 返回），这里不再重复执行
         return;
       }
       // 段评、目录抽屉打开时，按键留给抽屉；带修饰键的组合留给系统；输入框里打字不触发快捷键

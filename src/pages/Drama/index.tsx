@@ -152,6 +152,12 @@ import {
   isDramaNarrowWidth,
   resolveDramaFullscreen,
 } from '@/services/dramaNarrowMode';
+import {
+  beginLocalFullscreenSession,
+  hasVisibleFullscreenOverlay,
+  registerPageEscapeController,
+  shouldReleaseBorrowedNative,
+} from '@/services/fullscreenFlow';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
 const PORTRAIT_STATE_KEY = 'dramaPortrait';
@@ -576,6 +582,7 @@ export default function Drama() {
   const [fullscreen, setFullscreen] = useState(false);
   const [inPageFullscreen, setInPageFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [nativeReady, setNativeReady] = useState(false);
   const [narrowMode, setNarrowMode] = useState<boolean>(() => (
     typeof window !== 'undefined' && isDramaNarrowWidth(window.innerWidth)
   ));
@@ -625,7 +632,6 @@ export default function Drama() {
   const pageRef = useRef<HTMLDivElement>(null);
   const pointerGlowRef = useRef<HTMLElement>(null);
   const fullscreenSessionRef = useRef<{ nativeWasOn: boolean } | null>(null);
-  const fullscreenBusyRef = useRef(false);
   const nativeFullscreenRef = useRef(false);
   const backgroundMotion = useBackground((s) => s.motion);
   const backgroundSpeed = useBackground((s) => s.speed);
@@ -1160,55 +1166,75 @@ export default function Drama() {
   useEffect(() => {
     let alive = true;
     void api.isFullScreen().then((on) => {
-      if (alive) {
-        nativeFullscreenRef.current = on;
-        setNativeFullscreen(on);
-      }
-    }).catch(() => undefined);
-    return api.onFullScreenChange((on) => {
-      if (alive) {
-        nativeFullscreenRef.current = on;
-        setNativeFullscreen(on);
-      }
+      if (!alive) return;
+      nativeFullscreenRef.current = on;
+      setNativeFullscreen(on);
+    }).catch(() => undefined).finally(() => {
+      if (alive) setNativeReady(true);
     });
+    const off = api.onFullScreenChange((on) => {
+      if (!alive) return;
+      nativeFullscreenRef.current = on;
+      setNativeFullscreen(on);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
+
+  // 本地全屏会话：首次进入（含窄屏自动全屏）记录进入前原生全屏是否本来就开着；
+  // 退出本地全屏时仅归还「本次借用的」原生全屏。
+  const prevLocalFullscreenRef = useRef(false);
+  useEffect(() => {
+    if (!nativeReady) return;
+    const was = prevLocalFullscreenRef.current;
+    prevLocalFullscreenRef.current = isFullscreen;
+    if (isFullscreen && !was && !fullscreenSessionRef.current) {
+      fullscreenSessionRef.current = beginLocalFullscreenSession(null, nativeFullscreenRef.current);
+    }
+    if (!isFullscreen && was) {
+      const session = fullscreenSessionRef.current;
+      fullscreenSessionRef.current = null;
+      if (shouldReleaseBorrowedNative(session)) void api.setFullScreen(false).catch(() => undefined);
+    }
+  }, [isFullscreen, nativeReady]);
+
+  const releaseFullscreenSession = useCallback(() => {
+    const session = fullscreenSessionRef.current;
+    fullscreenSessionRef.current = null;
+    if (shouldReleaseBorrowedNative(session)) {
+      void api.setFullScreen(false).catch(() => undefined);
+    }
   }, []);
 
   // 播放器全屏：播放器铺满播放页，同时进入窗体全屏；退出时只还原本次借用的窗体全屏。
   const enterPlayerFullscreen = useCallback(async () => {
-    if (fullscreenBusyRef.current) return;
-    fullscreenBusyRef.current = true;
-    try {
-      const nativeWasOn = nativeFullscreenRef.current;
-      fullscreenSessionRef.current = { nativeWasOn };
-      if (!nativeWasOn) await api.setFullScreen(true);
-      setInPageFullscreen(false);
-      setFullscreen(true);
-    } catch {
-      fullscreenSessionRef.current = null;
-    } finally {
-      fullscreenBusyRef.current = false;
+    fullscreenSessionRef.current = beginLocalFullscreenSession(
+      fullscreenSessionRef.current,
+      nativeFullscreenRef.current,
+    );
+    // 先落本地状态，再异步借窗体：中途按 Esc/F11 也能立刻退出，不会卡在 await 上
+    setInPageFullscreen(false);
+    setFullscreen(true);
+    if (!nativeFullscreenRef.current) {
+      await api.setFullScreen(true).catch(() => undefined);
     }
   }, []);
 
   // keepPage：从播放器全屏切到页内全屏，保留铺满播放页，只还原本次借用的窗体全屏。
   const exitPlayerFullscreen = useCallback(async (keepPage = false) => {
-    if (fullscreenBusyRef.current) return;
-    fullscreenBusyRef.current = true;
-    try {
-      const session = fullscreenSessionRef.current;
-      fullscreenSessionRef.current = null;
-      if (keepPage) {
-        setInPageFullscreen(true);
-        setFullscreen(true);
-      } else {
-        setInPageFullscreen(false);
-        setFullscreen(false);
-      }
-      if (session && !session.nativeWasOn) {
-        await api.setFullScreen(false).catch(() => undefined);
-      }
-    } finally {
-      fullscreenBusyRef.current = false;
+    const session = fullscreenSessionRef.current;
+    fullscreenSessionRef.current = null;
+    if (keepPage) {
+      setInPageFullscreen(true);
+      setFullscreen(true);
+    } else {
+      setInPageFullscreen(false);
+      setFullscreen(false);
+    }
+    if (shouldReleaseBorrowedNative(session)) {
+      await api.setFullScreen(false).catch(() => undefined);
     }
   }, []);
 
@@ -1227,26 +1253,33 @@ export default function Drama() {
       setFullscreen(false);
       setInPageFullscreen(false);
       if (narrowMode) setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (!fullscreen && narrowMode && isInPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
       setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (fullscreen) {
       void exitPlayerFullscreen(true);
       return;
     }
+    fullscreenSessionRef.current = beginLocalFullscreenSession(
+      fullscreenSessionRef.current,
+      nativeFullscreenRef.current,
+    );
     setInPageFullscreen(true);
     setFullscreen(true);
     setNarrowAutoSuppressed(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession]);
 
   const exitCurrentFullscreen = useCallback(() => {
     if (narrowMode && isInPageFullscreen && !fullscreen) {
       setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (!fullscreen && !isFullscreen) return;
@@ -1254,13 +1287,27 @@ export default function Drama() {
       setFullscreen(false);
       setInPageFullscreen(false);
       if (narrowMode) setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     void exitPlayerFullscreen(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession]);
 
-  // 播放页右上角热区：只负责应用窗口的窗体全屏 / 退出窗体全屏。
+  // F11 / 右上角热区：本地全屏激活时一次退出本地全屏并归还原生全屏，避免只切原生层
+  const exitAllFullscreen = useCallback(() => {
+    fullscreenSessionRef.current = null;
+    setFullscreen(false);
+    setInPageFullscreen(false);
+    if (narrowMode) setNarrowAutoSuppressed(true);
+    void api.setFullScreen(false).catch(() => undefined);
+  }, [narrowMode]);
+
+  // 播放页右上角热区：本地全屏时退出本地+窗体全屏；否则只开关窗体全屏。
   const toggleWindowFullscreen = () => {
+    if (isFullscreen) {
+      exitAllFullscreen();
+      return;
+    }
     void api.toggleFullScreen().catch(() => undefined);
   };
 
@@ -1280,7 +1327,7 @@ export default function Drama() {
   useEffect(() => () => {
     const session = fullscreenSessionRef.current;
     fullscreenSessionRef.current = null;
-    if (session && !session.nativeWasOn) void api.setFullScreen(false).catch(() => undefined);
+    if (shouldReleaseBorrowedNative(session)) void api.setFullScreen(false).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -1293,43 +1340,54 @@ export default function Drama() {
     };
   }, []);
 
-  // 全屏/选集/移动端浮层时按 Esc 逐层关闭，再退出播放器全屏；不碰应用窗口全屏。
-  // 短剧模式下 effective 全屏也算一层，Esc 退出后抑制自动合成（见 toggleInPageFullscreen）。
+  // 注册页面级 Esc 协调器：App 统一先问本页；浮层/面板优先，再退本地全屏，最后才轮到 App 退原生全屏。
   useEffect(() => {
-    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
-      if (document.querySelector('.ant-drawer-open, .ant-modal-wrap')) return;
-      event.preventDefault();
-      if (downloadMode) {
-        setDownloadMode(false);
-        setDownloadSelected(new Set());
-        return;
-      }
-      if (mobileMoreOpen) {
-        setMobileMoreOpen(false);
-        return;
-      }
-      if (mobileInfoOpen) {
-        setMobileInfoOpen(false);
-        return;
-      }
-      if (rightCardOpen) {
-        setRightCardOpen(false);
-        return;
-      }
-      if (episodesOpen) {
-        setEpisodesOpen(false);
-        setShortcutTipsOpen(false);
-        setEpisodePanelSeasonId('');
-        return;
-      }
-      exitCurrentFullscreen();
+    const controller = {
+      isLocalFullscreen: () => isFullscreen,
+      exitAllFullscreen: () => exitAllFullscreen(),
+      handleEscape: (): boolean => {
+        if (downloadMode) {
+          setDownloadMode(false);
+          setDownloadSelected(new Set());
+          return true;
+        }
+        if (mobileMoreOpen) {
+          setMobileMoreOpen(false);
+          return true;
+        }
+        if (mobileInfoOpen) {
+          setMobileInfoOpen(false);
+          return true;
+        }
+        if (rightCardOpen) {
+          setRightCardOpen(false);
+          return true;
+        }
+        if (episodesOpen) {
+          setEpisodesOpen(false);
+          setShortcutTipsOpen(false);
+          setEpisodePanelSeasonId('');
+          return true;
+        }
+        if (hasVisibleFullscreenOverlay(document)) return false;
+        if (isFullscreen) {
+          exitCurrentFullscreen();
+          return true;
+        }
+        return false;
+      },
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [episodesOpen, isFullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
+    return registerPageEscapeController(controller);
+  }, [
+    downloadMode,
+    episodesOpen,
+    exitAllFullscreen,
+    exitCurrentFullscreen,
+    isFullscreen,
+    mobileInfoOpen,
+    mobileMoreOpen,
+    rightCardOpen,
+  ]);
 
   // 退出全屏且不在竖屏模式时收起选集面板；竖屏窗口内仍保留。
   useEffect(() => {
@@ -5749,19 +5807,19 @@ export default function Drama() {
           antdTheme={antdDramaTheme}
         />
       )}
-      {data && theater && !isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
+      {data && theater && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
         <>
           <button
             type="button"
-            className={`drama-fs-hotzone${nativeFullscreen ? ' is-active' : ''}${exploreExpanded ? ' is-side-open' : ''}`}
-            aria-label={nativeFullscreen ? '退出全屏' : '进入全屏'}
-            aria-pressed={nativeFullscreen}
+            className={`drama-fs-hotzone${isFullscreen || nativeFullscreen ? ' is-active' : ''}${exploreExpanded ? ' is-side-open' : ''}`}
+            aria-label={isFullscreen || nativeFullscreen ? '退出全屏' : '进入全屏'}
+            aria-pressed={isFullscreen || nativeFullscreen}
             onClick={toggleWindowFullscreen}
           >
             <span className="drama-fs-hotzone-shade" />
           </button>
           <span className="drama-fs-hotzone-hint" aria-hidden="true">
-            {nativeFullscreen ? '退出全屏' : '全屏'}
+            {isFullscreen || nativeFullscreen ? '退出全屏' : '全屏'}
           </span>
         </>
       )}
