@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   dramaAdaptationCategory,
+  dramaSeasonLabelOf,
   nextDramaSeason,
   splitDramaAdaptationLayout,
   visibleSeriesGroups,
@@ -165,4 +166,27 @@ test('visibleSeriesGroups 无原著系列时回退合集季分组，过滤当前
   }];
   const emptyPreferred = visibleSeriesGroups(audioOnlyPreferred, albumLayout.series, 'n1');
   assert.equal(emptyPreferred[0].base, '算死仙');
+});
+
+test('合集季号只在 label 字段时同样能分组排序，并支持百/零/〇/两', () => {
+  assert.equal(dramaSeasonLabelOf({ title: '算死仙', label: '第一季' }), '第一季');
+  assert.equal(dramaSeasonLabelOf({ title: '算死仙', label: '3' }), '第3季');
+  assert.equal(dramaSeasonLabelOf({ title: '算死仙第三季', label: '第一季' }), '第三季');
+  assert.equal(dramaSeasonLabelOf({ title: '算死仙', label: '热播' }), '');
+  assert.equal(dramaSeasonLabelOf({ title: '算死仙', label: 'HD' }), '');
+
+  const items = [
+    { ...item('l200', '长寿剧', 0, 'alb-long'), label: '第两百季' },
+    { ...item('l101', '长寿剧', 1, 'alb-long'), label: '第一百零一季' },
+    { ...item('l11', '长寿剧', 2, 'alb-long'), label: '第十一季' },
+    { ...item('l12', '长寿剧', 3, 'alb-long'), label: '第十二季' },
+    { ...item('l201', '长寿剧', 4, 'alb-long'), label: '第两百零一季' },
+  ];
+  const layout = splitDramaAdaptationLayout(items);
+  assert.equal(layout.series.length, 1);
+  assert.deepEqual(
+    layout.series[0].items.map((entry) => entry.seriesId),
+    ['l11', 'l12', 'l101', 'l200', 'l201'],
+  );
+  assert.equal(layout.series[0].latestSeason, '第两百零一季');
 });

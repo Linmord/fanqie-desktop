@@ -111,6 +111,21 @@ test('toAlbumSeasonItems 映射字段并按当前剧标记 isMain，少于 2 季
   assert.deepEqual(toAlbumSeasonItems(null, 'x'), []);
 });
 
+test('toAlbumSeasonItems 用响应 albumId 兜底合并缺失/不一致 relatedAlbumId 的季', () => {
+  const res = parseDramaSeasonsResponse({
+    albumId: 'alb-merge',
+    seasons: [
+      season('m1', '算死仙第一季', 0, { relatedAlbumId: '' }),
+      season('m2', '算死仙第二季', 1, { relatedAlbumId: 'legacy-x' }),
+    ],
+  });
+  const items = toAlbumSeasonItems(res, 'm1');
+  assert.deepEqual(items.map((entry) => entry.relatedAlbumId), ['alb-merge', 'alb-merge']);
+  const layout = splitDramaAdaptationLayout(items);
+  assert.equal(layout.series.length, 1);
+  assert.deepEqual(layout.series[0].items.map((entry) => entry.seriesId), ['m1', 'm2']);
+});
+
 test('无原著时 albumSeasonItems ≥2 直接生成季条，并可找到下一季', () => {
   const albumItems = toAlbumSeasonItems({
     albumId: 'alb',

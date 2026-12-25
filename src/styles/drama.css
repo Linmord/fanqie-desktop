@@ -2531,7 +2531,8 @@
 }
 
 /* 与控制条（.drama-controls.show）同一套显隐节奏；全宽剧场下再跟随 chrome-hidden。 */
-.drama-player:has(.drama-controls.show) .drama-series-badge {
+.drama-player:has(.drama-controls.show) .drama-series-badge,
+.drama-player:has(.drama-ctrl:focus-visible) .drama-series-badge {
   opacity: 1;
   transform: none;
 }

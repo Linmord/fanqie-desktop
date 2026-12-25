@@ -1473,7 +1473,7 @@ export class DramaMediaController implements DramaMediaElement {
     add('loadedmetadata', () => {
       if (Number.isFinite(video.duration) && video.duration > 0) this.durationValue = video.duration;
       if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
-      // load()/换源后按 controller 缓存重新对齐倍速与画面比例，避免全剧 MSE 重载丢设置。
+      // load()/换源后按 controller 缓存重新对齐倍速、画面比例与音量，避免全剧 MSE 重载丢设置。
       try {
         video.defaultPlaybackRate = this.rateValue;
         video.playbackRate = this.rateValue;
@@ -1481,6 +1481,7 @@ export class DramaMediaController implements DramaMediaElement {
       } catch {
         /* ignore */
       }
+      this.applyVolume();
       this.emit('loadedmetadata');
       this.handlers.onLoadedMetadata?.();
     });
@@ -1491,6 +1492,16 @@ export class DramaMediaController implements DramaMediaElement {
       this.canPlayFired = true;
       this.emit('canplay');
       this.handlers.onCanPlay?.();
+    });
+    add('volumechange', () => {
+      const nextMuted = !!video.muted;
+      const rawVolume = clampVolume(video.volume);
+      // applyVolume() 静音时会把元素 volume 写成 0：不能因此覆盖缓存的非零音量
+      const nextVolume = nextMuted && rawVolume === 0 ? this.volumeValue : rawVolume;
+      if (nextMuted === this.mutedValue && Math.abs(nextVolume - this.volumeValue) < 0.0001) return;
+      this.mutedValue = nextMuted;
+      this.volumeValue = nextVolume;
+      this.emit('volumechange');
     });
     add('seeking', () => this.emit('seeking'));
     add('seeked', () => {

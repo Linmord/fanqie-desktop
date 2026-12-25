@@ -2,7 +2,41 @@ import type { DramaAdaptation } from './dramaAdaptations';
 
 const SEASON_RE = /(?:第[一二三四五六七八九十百零〇两\d]+[季部]|season\s*\d+|s\d+)\s*$/i;
 const PUNCT_RE = /[：:·・•\-—_\s]/g;
-const CN_NUMBERS = '零一二三四五六七八九十';
+const CN_DIGITS: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+function chineseSeasonNumber(raw: string): number {
+  let total = 0;
+  let digit = 0;
+  let seen = false;
+  for (const ch of raw) {
+    if (ch === '百') {
+      total += (digit || 1) * 100;
+      digit = 0;
+      seen = true;
+    } else if (ch === '十') {
+      total += (digit || 1) * 10;
+      digit = 0;
+      seen = true;
+    } else if (ch in CN_DIGITS) {
+      digit = CN_DIGITS[ch];
+      seen = true;
+    }
+  }
+  return seen ? total + digit : 0;
+}
 
 function stripSeason(title: string): string {
   const text = String(title || '');
@@ -18,23 +52,28 @@ function seasonNumber(label: string): number {
   const text = String(label || '');
   const arabic = text.match(/\d+/);
   if (arabic) return Number(arabic[0]);
-  const chinese = text.match(/[一二三四五六七八九十]+/)?.[0];
+  const chinese = text.match(/[一二两三四五六七八九十百零〇]+/)?.[0];
   if (!chinese) return 0;
-  if (chinese === '十') return 10;
-  const ten = chinese.indexOf('十');
-  if (ten >= 0) {
-    // 「十一」省略了十位上的「一」，ten===0 时十位按 1 计（否则会被算成第 1 季）。
-    const left = ten > 0 ? CN_NUMBERS.indexOf(chinese[ten - 1]) : 1;
-    const right = ten < chinese.length - 1 ? CN_NUMBERS.indexOf(chinese[ten + 1]) : 0;
-    return left * 10 + right;
-  }
-  return CN_NUMBERS.indexOf(chinese[0]);
+  return chineseSeasonNumber(chinese);
 }
 
 /** 从标题里抽「第二季 / 第3部 / Season 2」做角标；没有就返回空。 */
 export function dramaSeasonLabel(title: string): string {
   const match = String(title || '').match(SEASON_RE);
   return match ? match[0].replace(/\s+/g, '') : '';
+}
+
+/**
+ * 合集季条目有时季号只在 label 里（如 title=算死仙、label=第一季 / 1）。
+ * 两个字段都用同一 SEASON_RE 校验，避免把「热播/HD」等运营角标误当季号。
+ */
+export function dramaSeasonLabelOf(item: { title?: string; label?: string }): string {
+  const fromTitle = dramaSeasonLabel(String(item.title || ''));
+  if (fromTitle) return fromTitle;
+  const fromLabel = dramaSeasonLabel(String(item.label || ''));
+  if (fromLabel) return fromLabel;
+  const raw = String(item.label || '').trim();
+  return /^\d+$/.test(raw) && Number(raw) > 0 ? `第${raw}季` : '';
 }
 
 export interface DramaAdaptationGroup {
@@ -90,7 +129,7 @@ export function dramaAdaptationCategory(
 }
 
 function seasonRank(item: DramaAdaptation): number {
-  const rank = seasonNumber(dramaSeasonLabel(item.title));
+  const rank = seasonNumber(dramaSeasonLabelOf(item));
   // 无季号标题（如《大明：我真不是万寿帝君》）在系列组内视作第一季
   return rank > 0 ? rank : 1;
 }
@@ -148,12 +187,12 @@ export function splitDramaAdaptationLayout(items: DramaAdaptation[]): DramaAdapt
   const consumed = new Set<DramaAdaptation>();
 
   for (const group of grouped.values()) {
-    const explicit = group.items.filter((item) => !!dramaSeasonLabel(item.title));
+    const explicit = group.items.filter((item) => !!dramaSeasonLabelOf(item));
     if (!explicit.length) continue;
     const hasFirstSeason = explicit.some(
-      (item) => seasonNumber(dramaSeasonLabel(item.title)) === 1,
+      (item) => seasonNumber(dramaSeasonLabelOf(item)) === 1,
     );
-    const seasonless = group.items.filter((item) => !dramaSeasonLabel(item.title));
+    const seasonless = group.items.filter((item) => !dramaSeasonLabelOf(item));
     const extras = hasFirstSeason ? [] : seasonless;
     const seasonItems = [...explicit, ...extras].sort((a, b) => {
       const rank = seasonRank(a) - seasonRank(b);
@@ -164,7 +203,7 @@ export function splitDramaAdaptationLayout(items: DramaAdaptation[]): DramaAdapt
     series.push({
       base: group.base,
       title: group.title,
-      latestSeason: dramaSeasonLabel(latest.title),
+      latestSeason: dramaSeasonLabelOf(latest),
       items: seasonItems,
     });
     for (const item of seasonItems) consumed.add(item);
@@ -177,8 +216,8 @@ export function splitDramaAdaptationLayout(items: DramaAdaptation[]): DramaAdapt
 }
 
 /**
- * 探索栏 / 切换剧面板展示用的系列组：过滤掉当前季与听书条目，过滤后为空的组不展示。
- * 原著改编列表没有可展示分组时，回退到合集季列表分组（无原著短剧）。
+ * 探索栏右侧「系列剧」与「切换剧」面板共用的统一系列组口径：
+ * 过滤掉当前季与听书条目、过滤后为空的组不展示；原著改编无可展示分组时回退合集季分组。
  */
 export function visibleSeriesGroups(
   preferred: DramaAdaptationGroup[],

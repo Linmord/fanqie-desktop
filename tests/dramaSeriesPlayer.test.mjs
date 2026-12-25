@@ -22,6 +22,7 @@ import {
   findUnlockedEpisodeIndex,
   isRetryableDramaHttpStatus,
   isRetryableSeriesError,
+  isSeriesInternalSeek,
   isSeriesFetchDone,
   locateGlobalTime,
   lockedEpisodeAt,
@@ -480,4 +481,15 @@ test('syncSeriesPlaybackRate 同时写 defaultPlaybackRate 与 playbackRate，�
   assert.equal(video.playbackRate, 3);
   assert.equal(syncSeriesPlaybackRate({ playbackRate: 1, defaultPlaybackRate: 1 }, 0.1), 0.5);
   assert.equal(syncSeriesPlaybackRate({ playbackRate: 1, defaultPlaybackRate: 1 }, Number.NaN), 1);
+});
+
+test('isSeriesInternalSeek 只把与引擎目标一致的 seeking 视为内部 seek', () => {
+  assert.equal(isSeriesInternalSeek(12.02, 12), true);
+  assert.equal(isSeriesInternalSeek(12.05, 12), true);
+  assert.equal(isSeriesInternalSeek(30, 12), false);
+  assert.equal(isSeriesInternalSeek(Number.NaN, 12), false);
+  assert.equal(isSeriesInternalSeek(12, null), false);
+  assert.equal(isSeriesInternalSeek(12, undefined), false);
+  assert.equal(isSeriesInternalSeek(10.43, 10.4, 0.05), true);
+  assert.equal(isSeriesInternalSeek(10.5, 10.4, 0.05), false);
 });

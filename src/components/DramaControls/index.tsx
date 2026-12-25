@@ -662,12 +662,12 @@ export default function DramaControls({
     };
   }, [displayVideoId, data.seriesId, episodeDuration]);
 
-  const togglePlay = () => {
+  const togglePlay = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) el.play().catch(() => {});
     else el.pause();
-  };
+  }, [videoRef]);
 
   // 原生画中画（DOM PiP / 独立窗口）与主播放器共用同一份偏好：倍速/弹幕/画质走广播。
   // 音量不在组件里收发：pipVolumeSync 只抓本地发起的单点变化，远端值只应用不回写（防回声）。
@@ -777,7 +777,7 @@ export default function DramaControls({
     }
   };
 
-  const seek = (sec: number) => {
+  const seek = useCallback((sec: number) => {
     const el = videoRef.current;
     if (!el || !Number.isFinite(sec)) return;
     if (seriesMode && onSeriesSeek) {
@@ -785,7 +785,7 @@ export default function DramaControls({
       return;
     }
     el.currentTime = Math.min(el.duration || 0, Math.max(0, sec));
-  };
+  }, [displayTotal, onSeriesSeek, seriesMode, videoRef]);
 
   const applyRatio = (next: (typeof RATIOS)[number]) => {
     setRatio(next);
@@ -845,12 +845,13 @@ export default function DramaControls({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlsPinned, muted, pipOwnsPlayback, videoRef, volume]);
+  }, [controlsPinned, muted, pipOwnsPlayback, seek, togglePlay, videoRef, volume]);
 
   useEffect(() => () => window.clearTimeout(shortcutHintTimer.current), []);
 
   const stepEpisode = (dir: number) => {
     const at = data.episodes.findIndex((e) => e.videoId === displayVideoId);
+    if (at < 0) return;
     const target = data.episodes[at + dir];
     // 全剧模式下目标集未解锁也交给引擎 seekEpisode，由其暂停并弹解锁提示。
     if (target && (!target.needUnlock || seriesMode)) onSwitch(target.videoId);
@@ -1126,7 +1127,7 @@ export default function DramaControls({
             title="上一集"
             aria-label="上一集"
             onClick={() => stepEpisode(-1)}
-            disabled={pipOwnsPlayback || !prevEpisode || prevEpisode.needUnlock}
+            disabled={pipOwnsPlayback || !prevEpisode || (!seriesMode && prevEpisode.needUnlock)}
           >
             <StepBackwardOutlined />
           </button>
@@ -1138,7 +1139,7 @@ export default function DramaControls({
             title="下一集"
             aria-label="下一集"
             onClick={() => stepEpisode(1)}
-            disabled={pipOwnsPlayback || !nextEpisode || nextEpisode.needUnlock}
+            disabled={pipOwnsPlayback || !nextEpisode || (!seriesMode && nextEpisode.needUnlock)}
           >
             <StepForwardOutlined />
           </button>
@@ -1386,6 +1387,9 @@ export function DramaPipOverlay({
   seriesVideoId,
   seriesEpisodeOffset = 0,
   seriesEpisodeDuration = 0,
+  seriesGlobalTime = 0,
+  seriesTotalDuration = 0,
+  onSeriesSeek,
 }: {
   videoRef: React.RefObject<DramaMediaElement | null>;
   data: DramaPlay;
@@ -1394,6 +1398,9 @@ export function DramaPipOverlay({
   seriesVideoId?: string;
   seriesEpisodeOffset?: number;
   seriesEpisodeDuration?: number;
+  seriesGlobalTime?: number;
+  seriesTotalDuration?: number;
+  onSeriesSeek?: (globalSec: number) => void;
   initialRate?: number;
   initialDanmakuOn?: boolean;
   onPrefsChange?: (patch: { rate?: number; danmakuOn?: boolean; quality?: string }) => void;
@@ -1633,6 +1640,24 @@ export function DramaPipOverlay({
     (window as unknown as { goPipCloseSelf?: () => void }).goPipCloseSelf?.();
   };
 
+  // 全剧画中画自有进度条：只能经 onSeriesSeek 走引擎 seekGlobal，不能直接改 video.currentTime。
+  const [seriesSeekDraft, setSeriesSeekDraft] = useState<number | null>(null);
+  const seriesDuration = Math.max(0, Number.isFinite(seriesTotalDuration) ? seriesTotalDuration : 0);
+  const seriesNow = seriesSeekDraft != null
+    ? seriesSeekDraft
+    : Math.min(seriesDuration, Math.max(0, Number.isFinite(seriesGlobalTime) ? seriesGlobalTime : 0));
+  const seriesClock = (seconds: number) => {
+    if (!Number.isFinite(seconds)) return '--:--';
+    const m = Math.floor(seconds / 60);
+    return `${m}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  };
+  const commitSeriesSeek = (raw: number) => {
+    setSeriesSeekDraft(null);
+    if (!seriesMode || seriesDuration <= 0 || !onSeriesSeek || !Number.isFinite(raw)) return;
+    onSeriesSeek(Math.min(seriesDuration, Math.max(0, raw)));
+    showTools();
+  };
+
   return (
     <>
       <div className="drama-pip-drag" title="按住拖动窗口" onPointerDown={beginDrag} />
@@ -1662,6 +1687,54 @@ export function DramaPipOverlay({
         >
           <CaretRightOutlined />
         </button>
+      )}
+      {seriesMode && seriesDuration > 0 && onSeriesSeek && (
+        <div
+          className={`drama-pip-series-seek${toolsVisible ? ' show' : ''}`}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="drama-pip-series-skip"
+            aria-label="后退 15 秒"
+            title="后退 15 秒"
+            onClick={() => commitSeriesSeek(seriesNow - 15)}
+          >
+            -15s
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={seriesDuration}
+            step={0.1}
+            value={seriesNow}
+            aria-label="全剧进度"
+            aria-valuetext={`${seriesClock(seriesNow)} / ${seriesClock(seriesDuration)}`}
+            onChange={(event) => {
+              setSeriesSeekDraft(Number(event.target.value));
+              showTools();
+            }}
+            onPointerUp={(event) => commitSeriesSeek(Number(event.currentTarget.value))}
+            onPointerCancel={(event) => commitSeriesSeek(Number(event.currentTarget.value))}
+            onKeyUp={(event) => {
+              if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+                commitSeriesSeek(Number(event.currentTarget.value));
+              }
+            }}
+            onBlur={(event) => {
+              if (seriesSeekDraft != null) commitSeriesSeek(Number(event.currentTarget.value));
+            }}
+          />
+          <button
+            type="button"
+            className="drama-pip-series-skip"
+            aria-label="前进 15 秒"
+            title="前进 15 秒"
+            onClick={() => commitSeriesSeek(seriesNow + 15)}
+          >
+            +15s
+          </button>
+        </div>
       )}
       <div className={`drama-pip-tools${toolsVisible ? ' show' : ''}${rateOpen || qualityOpen ? ' menu-open' : ''}`}>
         <button
