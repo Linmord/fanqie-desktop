@@ -84,6 +84,13 @@ export class Fmp4BoxSplitter {
 
   push(chunk: Uint8Array): Fmp4BoxChunk[] {
     if (chunk.length > 0) {
+      // 单个顶层 box 上限 64 MiB：防止畸形/异常未闭合长度导致 pending 无限增长与全量拷贝
+      if (this.pending.length + chunk.length > 64 * 1024 * 1024) {
+        this.pending = new Uint8Array(0);
+        this.segmentBoxes = [];
+        this.segmentHasMoof = false;
+        throw new Error('fMP4 单个 box 超出大小上限（64 MiB）');
+      }
       this.pending = this.pending.length === 0 ? chunk.slice() : concatBytes([this.pending, chunk]);
     }
     const out: Fmp4BoxChunk[] = [];
@@ -393,20 +400,27 @@ function rewriteTfdtPayload(payload: Uint8Array, deltaUnits: number): Uint8Array
       writeU32(out, 4, next);
       return out;
     }
+    if (next < 0) {
+      // 负偏移不允许回绕成巨大正时间戳，钳制到 0
+      const out = payload.slice();
+      writeU32(out, 4, 0);
+      return out;
+    }
     // version 0 只有 32 位，溢出时升级为 version 1（64 位 baseMediaDecodeTime）。
     const out = new Uint8Array(12);
     out[0] = 1;
     out[1] = payload[1];
     out[2] = payload[2];
     out[3] = payload[3];
-    new DataView(out.buffer).setBigUint64(4, BigInt(next), false);
+    new DataView(out.buffer).setBigUint64(4, BigInt(Math.trunc(next)), false);
     return out;
   }
   if (payload.length < 12) return payload;
   const out = payload.slice();
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
   const old = view.getBigUint64(4, false);
-  view.setBigUint64(4, old + BigInt(deltaUnits), false);
+  const next = old + BigInt(Math.trunc(deltaUnits));
+  view.setBigUint64(4, next < 0n ? 0n : next, false);
   return out;
 }
 

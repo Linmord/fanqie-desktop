@@ -367,3 +367,14 @@ test('offsetFmp4Tfdt 保留 moof 内非 traf 子 box 与多片段', () => {
   assert.equal(new DataView(shifted.buffer, shifted.byteOffset + tfdt2.offset + 12, 4).getUint32(0, false), 20 + 4000);
   assert.equal(readBoxType(shifted, moof2Offset + moof2Size), 'mdat');
 });
+
+test('offsetFmp4Tfdt 极端负偏移钳制到 0 不回绕，Fmp4BoxSplitter 拒绝超大未闭合 box', () => {
+  const seg = concat([box('moof', makeTraf(1, makeTfdtV0(10))), box('mdat', new Uint8Array(8).fill(1))]);
+  const shifted = offsetFmp4Tfdt(seg, -100, { video: 1000, audio: 1000 });
+  const traf = findChildBox(shifted, 8, readBoxSize(shifted, 0) - 8, 'traf');
+  const tfdt = findChildBox(shifted, traf.offset + 8, traf.size - 8, 'tfdt');
+  assert.equal(new DataView(shifted.buffer, shifted.byteOffset + tfdt.offset + 12, 4).getUint32(0, false), 0);
+
+  const splitter = new Fmp4BoxSplitter();
+  assert.throws(() => splitter.push(new Uint8Array(65 * 1024 * 1024)), /超出大小上限/);
+});
