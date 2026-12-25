@@ -552,8 +552,8 @@ export interface DramaSeriesEngineOptions {
   /** 起始全剧全局秒数；默认 0 */
   startTime?: number;
   autoPlay?: boolean;
-  /** 全剧模式期望倍速（0.5~3）；换源/load 后由引擎重新应用 */
-  playbackRate?: number;
+  /** 全剧模式期望倍速（0.5~3）；可传 getter 读取用户中途改过的实时倍速，换源/load 后由引擎重新应用 */
+  playbackRate?: number | (() => number);
   baseUrl?: string;
   /** 流式转码 worker 的输入源地址（默认 /drama-source/<id>?q=） */
   sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
@@ -860,6 +860,11 @@ export class DramaSeriesEngine {
     return this.options.quality || '';
   }
 
+  private preferredPlaybackRate(): number | undefined {
+    const pref = this.options.playbackRate;
+    return typeof pref === 'function' ? pref() : pref;
+  }
+
   private hevcFlag(): string {
     return this.options.hevc ? '1' : '0';
   }
@@ -929,7 +934,7 @@ export class DramaSeriesEngine {
     } catch {
       /* ignore */
     }
-    syncSeriesPlaybackRate(this.video, this.options.playbackRate);
+    syncSeriesPlaybackRate(this.video, this.preferredPlaybackRate());
     await opened;
     if (this.disposed) return;
     this.setMediaDuration(this.timeline.totalDuration);
@@ -1920,7 +1925,7 @@ export class DramaSeriesEngine {
     this.kickRequested = false;
     this.failedError = null;
     this.gen += 1;
-    syncSeriesPlaybackRate(this.video, this.options.playbackRate);
+    syncSeriesPlaybackRate(this.video, this.preferredPlaybackRate());
     const gen = this.gen;
     this.abortFetch();
     this.bpPaused = false;

@@ -450,9 +450,12 @@ export default function Drama() {
     const rawVolume = Number(params.get('pipVolume') || '');
     const rawLastAudible = Number(params.get('pipLastAudible') || '');
     const rawMuted = params.get('pipMuted');
+    const rawGlobalTime = Number(params.get('pipGlobalTime') || '');
     return {
       videoId: params.get('pipVideoId') || '',
       time: Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0,
+      seriesMode: params.get('pipSeriesMode') === '1',
+      globalTime: Number.isFinite(rawGlobalTime) && rawGlobalTime >= 0 ? rawGlobalTime : null,
       quality: params.get('pipQuality') || '',
       rate: Number.isFinite(rawRate) && rawRate >= 0.5 && rawRate <= 3 ? rawRate : null,
       danmakuOn: rawDanmaku === '1' ? true : rawDanmaku === '0' ? false : null,
@@ -474,7 +477,19 @@ export default function Drama() {
   // 原生视频 PiP 与主播放器共用同一个 <video>，换源时不能把主播放器 pause/销毁）。
   const [videoPipActive, setVideoPipActive] = useState(false);
   const videoPipActiveRef = useRef(false);
-  const pipStateRef = useRef<{ videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string } | null>(null);
+  const pipStateRef = useRef<{
+    videoId?: string;
+    seriesId?: string;
+    index?: number;
+    time?: number;
+    globalTime?: number;
+    seriesMode?: boolean;
+    playing?: boolean;
+    rate?: number;
+    danmakuOn?: boolean;
+    quality?: string;
+    effectiveQuality?: string;
+  } | null>(null);
   const pipSyncFromPipRef = useRef(false);
   const pipPendingTargetRef = useRef<{ videoId: string; at: number; source: 'main' | 'pip' } | null>(null);
   const pipPendingSeriesRef = useRef<{ seriesId: string; at: number } | null>(null);
@@ -1927,6 +1942,7 @@ export default function Drama() {
       if (!videoId || !current) return;
       // 全剧模式：任何“切集”都变成在全剧时间轴上 seek 到该集起点，不销毁播放器。
       if (seriesActiveRef.current && seriesEngineRef.current) {
+        pipSyncFromPipRef.current = false;
         const target = (current.episodes || []).find((item) => item.videoId === videoId);
         if (!target) return;
         if (target.needUnlock) {
@@ -2163,7 +2179,8 @@ export default function Drama() {
       hevc: nativeHevcPlaybackSupported(),
       startTime: Math.max(0, startGlobal),
       autoPlay: opts?.autoPlay !== false,
-      playbackRate: mediaController.playbackRate,
+      // 传 getter：用户在全剧播放中途调倍速后，跨集/换源重新应用的是最新倍速而不是建引擎时的旧值。
+      playbackRate: () => mediaController.playbackRate,
       onState: (state) => {
         if (seriesEngineRef.current !== engine) return;
         seriesStateRef.current = state;
@@ -2240,8 +2257,25 @@ export default function Drama() {
       if (seriesActiveRef.current) stopSeriesMode();
       return;
     }
-    if (pipMode) return;
     const curSeries = data.seriesId || seriesId;
+    if (pipMode) {
+      // 独立画中画窗口只有带全剧标记时才接管全剧引擎；普通分集画中画保持原行为。
+      if (!pipBoot?.seriesMode) return;
+      if (!seriesActiveRef.current || seriesEngineSeriesRef.current !== curSeries) {
+        if (seriesActiveRef.current) stopSeriesMode();
+        const timeline = buildSeriesTimeline(toSeriesEpisodes(data));
+        const idx = pipBoot.videoId ? timeline.episodes.findIndex((ep) => ep.videoId === pipBoot.videoId) : -1;
+        const startGlobal = pipBoot.globalTime != null
+          ? pipBoot.globalTime
+          : (idx >= 0 ? timeline.episodes[idx].start + pipBoot.time : 0);
+        startSeriesMode({
+          startGlobal,
+          quality: pipBoot.quality || undefined,
+          autoPlay: true,
+        });
+      }
+      return;
+    }
     if (playMode === 'series') {
       if (!seriesActiveRef.current) {
         startSeriesMode();
@@ -2253,7 +2287,7 @@ export default function Drama() {
       stopSeriesMode({ resumeEpisode: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playMode, data?.seriesId, data?.videoId, pipMode, seriesReloadNonce]);
+  }, [playMode, data?.seriesId, data?.videoId, pipMode, pipBoot, seriesReloadNonce]);
 
   // 离开页面卸载时销毁全剧引擎并释放外部托管的 video。
   useEffect(() => () => {
@@ -2282,15 +2316,6 @@ export default function Drama() {
       goPipIsOpen?: () => unknown;
     };
     if (!nativePipBridge) return;
-    if (seriesActiveRef.current) {
-      // 独立 PiP 窗口以分集播放器启动，无法承载全剧 MSE 时间轴；全剧模式改用同一个外部 video 的原生视频 PiP，
-      // 跨集/换清晰度都不重建元素，回到主页面即当前集与集内进度。不支持时明确提示，不静默。
-      toggleVideoPip(
-        '当前环境不支持全剧画中画；已继续全剧连播',
-        '打开全剧画中画失败，已继续全剧连播',
-      );
-      return;
-    }
     if (nativePipActiveRef.current) {
       pipCloseByMainPlayRef.current = false;
       if (typeof bridge.goPipIsOpen === 'function') {
@@ -2310,10 +2335,25 @@ export default function Drama() {
     const currentTime = videoEl && Number.isFinite(videoEl.currentTime)
       ? videoEl.currentTime
       : (videoRef.current?.currentTime || 0);
+    const series = seriesActiveRef.current ? seriesStateRef.current : null;
     const url = new URL(window.location.href);
     url.searchParams.set('pip', '1');
-    url.searchParams.set('pipVideoId', data.videoId);
-    url.searchParams.set('pipTime', String(Math.max(0, currentTime)));
+    if (seriesActiveRef.current) {
+      // 桌面独立画中画窗口延续全剧模式：带上全剧全局进度与当前集/集内进度，窗内重建全剧引擎。
+      const engine = seriesEngineRef.current;
+      const liveGlobal = engine && Number.isFinite(engine.currentTime)
+        ? engine.currentTime
+        : (series?.globalTime ?? currentTime);
+      url.searchParams.set('pipSeriesMode', '1');
+      url.searchParams.set('pipGlobalTime', String(Math.max(0, liveGlobal || 0)));
+      url.searchParams.set('pipVideoId', series?.episodeVideoId || data.videoId);
+      url.searchParams.set('pipTime', String(Math.max(0, series?.localTime ?? currentTime)));
+    } else {
+      url.searchParams.delete('pipSeriesMode');
+      url.searchParams.delete('pipGlobalTime');
+      url.searchParams.set('pipVideoId', data.videoId);
+      url.searchParams.set('pipTime', String(Math.max(0, currentTime)));
+    }
     url.searchParams.set('pipQuality', playbackQuality || effectiveQuality || '');
     const currentPrefs = readDramaPlayerPrefs();
     url.searchParams.set('pipRate', String(currentPrefs.rate));
@@ -2350,7 +2390,7 @@ export default function Drama() {
       setNativePipActive(false);
       nativePipActiveRef.current = false;
     }
-  }, [data, effectiveQuality, nativePipBridge, pipMode, playbackQuality, portrait, toggleVideoPip]);
+  }, [data, effectiveQuality, nativePipBridge, pipMode, playbackQuality, portrait]);
 
   // 画中画窗口上报状态：主窗体据此镜像集数、在关闭时恢复进度。
   pipReportRef.current = () => {
@@ -2359,13 +2399,20 @@ export default function Drama() {
     if (typeof bridge.goPipReport !== 'function') return;
     const video = videoRef.current?.getVideoElement?.() ?? null;
     const prefs = readDramaPlayerPrefs();
+    const series = seriesActiveRef.current ? seriesStateRef.current : null;
+    const bootSeries = !series && pipBoot?.seriesMode ? pipBoot : null;
+    const localTime = series
+      ? series.localTime
+      : (bootSeries ? bootSeries.time : (video && Number.isFinite(video.currentTime) ? video.currentTime : (videoRef.current?.currentTime || 0)));
     const payload = {
       type: 'state',
-      videoId: data?.videoId || '',
+      videoId: series?.episodeVideoId || bootSeries?.videoId || data?.videoId || '',
       seriesId: data?.seriesId || seriesId,
-      index: data?.index || 0,
-      time: video && Number.isFinite(video.currentTime) ? video.currentTime : (videoRef.current?.currentTime || 0),
-      playing: !!video && !video.paused && !video.ended,
+      index: series?.episodeNumber || data?.index || 0,
+      time: localTime,
+      globalTime: series ? series.globalTime : (bootSeries?.globalTime ?? undefined),
+      seriesMode: !!(series || bootSeries),
+      playing: series ? series.playing : (!!video && !video.paused && !video.ended),
       rate: prefs.rate,
       danmakuOn: prefs.danmakuOn,
       quality,
@@ -2416,7 +2463,7 @@ export default function Drama() {
     if (!raw || typeof raw !== 'object') return;
     if (raw.type === 'closed') {
       const state = raw.state && typeof raw.state === 'object'
-        ? raw.state as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string }
+        ? raw.state as { videoId?: string; seriesId?: string; index?: number; time?: number; globalTime?: number; seriesMode?: boolean; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string }
         : null;
       const wasMainPlay = pipCloseByMainPlayRef.current;
       pipCloseByMainPlayRef.current = false;
@@ -2425,14 +2472,65 @@ export default function Drama() {
       setNativePipActive(false);
       nativePipActiveRef.current = false;
       if (state) pipStateRef.current = state;
-      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
+      const closedSeriesMode = !!state && (state.seriesMode === true || (seriesActiveRef.current && typeof state.globalTime === 'number'));
+      // 全剧模式切清晰度由下面的 startSeriesMode 统一按画中画目标进度重建引擎，避免先按主窗旧进度 changeQuality 再跳。
+      if (state) applyMainPrefsFromPip(state.rate, state.danmakuOn, closedSeriesMode ? undefined : state.quality, state.effectiveQuality);
       if (!state?.videoId) return;
-      const targetTime = Number(state.time) || 0;
+      const targetTime = Math.max(0, Number(state.time) || 0);
       const targetSeries = String(state.seriesId || seriesId);
       if (targetSeries && targetSeries !== seriesId) {
         pipNavTargetRef.current = { seriesId: targetSeries, videoId: String(state.videoId), time: targetTime };
         pipSyncFromPipRef.current = true;
         nav(`/drama/${encodeURIComponent(targetSeries)}`);
+        return;
+      }
+      if (closedSeriesMode && (seriesActiveRef.current || playMode === 'series')) {
+        const targetVideoId = String(state.videoId);
+        const targetQuality = typeof state.quality === 'string' ? state.quality : undefined;
+        const qualityChanged = targetQuality != null && targetQuality !== quality;
+        const startAtPip = (nextQuality?: string) => {
+          if (nextQuality != null) {
+            setQuality(nextQuality);
+            writeQuality(nextQuality);
+          }
+          const latest = dataRef.current;
+          if (latest && targetVideoId && latest.videoId !== targetVideoId) {
+            const next = applyOptimisticEpisodeData(latest, targetVideoId, nextQuality ?? playbackQuality, online);
+            dataRef.current = next;
+            setData(next);
+          }
+          const timeline = buildSeriesTimeline(toSeriesEpisodes(dataRef.current));
+          const idx = timeline.episodes.findIndex((ep) => ep.videoId === targetVideoId);
+          const fallbackGlobal = typeof state.globalTime === 'number' && Number.isFinite(state.globalTime)
+            ? Math.max(0, state.globalTime)
+            : 0;
+          const startGlobal = idx >= 0 ? timeline.episodes[idx].start + targetTime : fallbackGlobal;
+          startSeriesMode({ startGlobal, quality: nextQuality, autoPlay: !!state.playing });
+        };
+        const engine = seriesEngineRef.current;
+        if (qualityChanged) {
+          startAtPip(targetQuality);
+          return;
+        }
+        if (seriesActiveRef.current && engine) {
+          const afterSeek = () => {
+            if (seriesEngineRef.current !== engine) return;
+            if (state.playing) engine.play();
+            else engine.pause();
+          };
+          const fallbackGlobal = typeof state.globalTime === 'number' && Number.isFinite(state.globalTime)
+            ? Math.max(0, state.globalTime)
+            : null;
+          if (targetVideoId) {
+            void engine.seekEpisode(targetVideoId, targetTime).then(afterSeek).catch(() => undefined);
+          } else if (fallbackGlobal != null) {
+            void engine.seekGlobal(fallbackGlobal).then(afterSeek).catch(() => undefined);
+          } else {
+            afterSeek();
+          }
+          return;
+        }
+        startAtPip();
         return;
       }
       if (data && state.videoId !== data.videoId) {
@@ -2450,7 +2548,7 @@ export default function Drama() {
       else if (state.playing) void el.play().catch(() => undefined);
       return;
     }
-    const state = raw as { videoId?: string; seriesId?: string; time?: number; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string };
+    const state = raw as { videoId?: string; seriesId?: string; index?: number; time?: number; globalTime?: number; seriesMode?: boolean; playing?: boolean; rate?: number; danmakuOn?: boolean; quality?: string; effectiveQuality?: string };
     pipStateRef.current = state;
     applyMainPrefsFromPip(state.rate, state.danmakuOn, state.quality, state.effectiveQuality);
     if (!nativePipActiveRef.current || !state.videoId) return;
@@ -2570,11 +2668,24 @@ export default function Drama() {
     );
   }, [seriesId, pipMode]);
 
-  // 独立窗口（?pip=1）卸载时没有主窗体再关，直接结束本窗播放（与主窗体卸载关原生窗口的清理区分）。
+  // 独立窗口（?pip=1）卸载时没有主窗体再关，销毁本窗全剧引擎与 MSE/Worker 并结束播放（与主窗体卸载关原生窗口的清理区分）。
   useEffect(() => {
     if (!pipMode) return undefined;
-    return () => { videoRef.current?.pause(); };
-  }, [pipMode]);
+    return () => {
+      videoRef.current?.pause();
+      window.clearTimeout(prewarmTimerRef.current);
+      const engine = seriesEngineRef.current;
+      seriesEngineRef.current = null;
+      seriesEngineSeriesRef.current = '';
+      seriesActiveRef.current = false;
+      seriesStateRef.current = null;
+      seriesStateSnapshotRef.current = null;
+      if (engine) {
+        try { engine.dispose(); } catch { /* ignore */ }
+      }
+      mediaController.releaseExternalVideo();
+    };
+  }, [pipMode, mediaController]);
 
   // 新开窗的 appState 可能还没水合：先用主窗带来的音量参数对齐 store，再让各链路同步（不广播、不回声）。
   useEffect(() => {
@@ -2806,7 +2917,7 @@ export default function Drama() {
         /* ignore */
       }
     };
-  }, [pipMode, data?.videoId]);
+  }, [pipMode, data?.videoId, seriesActive, quality, seriesReloadNonce]);
 
   useEffect(() => {
     if (!pipMode) return undefined;
@@ -2826,7 +2937,7 @@ export default function Drama() {
       window.removeEventListener('beforeunload', report);
       for (const event of events) video?.removeEventListener(event, report);
     };
-  }, [pipMode, data?.videoId]);
+  }, [pipMode, data?.videoId, seriesActive, quality, seriesReloadNonce]);
 
   // 离线回放只返回已缓存集，集号可能有空洞；上下集按列表相邻项而不是 index±1。
   const currentEpisodePos = data
@@ -4158,9 +4269,13 @@ export default function Drama() {
             <DramaPipOverlay
               videoRef={videoRef}
               data={data}
-              busy={switching || preparing}
+              busy={switching || preparing || (seriesActive && !seriesState)}
               initialRate={pipBoot?.rate ?? undefined}
               initialDanmakuOn={pipBoot?.danmakuOn ?? undefined}
+              seriesMode={seriesActive}
+              seriesVideoId={seriesState?.episodeVideoId || data.videoId}
+              seriesEpisodeOffset={seriesState?.episodeStart || 0}
+              seriesEpisodeDuration={seriesState?.episodeDuration || 0}
               resolutions={resolutions}
               quality={quality}
               effectiveQuality={effectiveQuality || data.defaultResolution || ''}
@@ -4170,8 +4285,8 @@ export default function Drama() {
                 pipReportRef.current();
               }}
             />
-            {(videoError || error) && (
-              <div className="drama-pip-error" role="alert">{videoError || error}</div>
+            {(videoError || error || seriesError) && (
+              <div className="drama-pip-error" role="alert">{videoError || error || seriesError}</div>
             )}
           </>
         ) : (
@@ -4626,7 +4741,7 @@ export default function Drama() {
                 rightSideVisible={fullRightVisible}
                 onToggleLeftSide={isFullscreen ? () => setFullLeftVisible((value) => !value) : undefined}
                 onToggleRightSide={isFullscreen ? () => setFullRightVisible((value) => !value) : undefined}
-                pipActive={nativePipBridge ? (nativePipActive || (seriesActive && videoPipActive)) : (videoPipActive || pipModeState === 'inpage')}
+                pipActive={nativePipBridge ? nativePipActive : (videoPipActive || pipModeState === 'inpage')}
                 pipOwnsPlayback={nativePipBridge ? nativePipActive : pipModeState === 'inpage'}
                 onTogglePip={nativePipBridge ? toggleNativePip : toggleBrowserPip}
                 onPlaybackPrefsChange={nativePipBridge && nativePipActive ? (patch) => {

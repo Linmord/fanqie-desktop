@@ -1382,10 +1382,18 @@ export function DramaPipOverlay({
   initialRate,
   initialDanmakuOn,
   onPrefsChange,
+  seriesMode = false,
+  seriesVideoId,
+  seriesEpisodeOffset = 0,
+  seriesEpisodeDuration = 0,
 }: {
   videoRef: React.RefObject<DramaMediaElement | null>;
   data: DramaPlay;
   busy?: boolean;
+  seriesMode?: boolean;
+  seriesVideoId?: string;
+  seriesEpisodeOffset?: number;
+  seriesEpisodeDuration?: number;
   initialRate?: number;
   initialDanmakuOn?: boolean;
   onPrefsChange?: (patch: { rate?: number; danmakuOn?: boolean; quality?: string }) => void;
@@ -1421,9 +1429,14 @@ export function DramaPipOverlay({
   // 同主播放器：偏好同步 effect 不重建，画质回调经 ref 取最新一份。
   const onQualityChangeRef = useRef(onQualityChange);
   onQualityChangeRef.current = onQualityChange;
+  const displayVideoId = seriesMode ? (seriesVideoId || data.videoId) : data.videoId;
   const episodeDuration = Math.max(
     0,
-    Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
+    Math.round(
+      (seriesMode && seriesEpisodeDuration > 0
+        ? seriesEpisodeDuration
+        : data.episodes.find((episode) => episode.videoId === displayVideoId)?.duration) ?? 0,
+    ),
   );
 
   // 画中画自己的 appState 在窗口打开时可能还是旧值：用主窗体传来的 URL 参数先对齐本地记忆。
@@ -1536,7 +1549,7 @@ export function DramaPipOverlay({
     setDanmakuLoading(true);
     setDanmakuError(false);
     api
-      .dramaDanmaku(data.videoId, data.seriesId, 0, episodeDuration)
+      .dramaDanmaku(displayVideoId, data.seriesId, 0, episodeDuration)
       .then((res) => {
         if (alive) setDanmakuItems(normalizeDanmaku(res?.items));
       })
@@ -1551,7 +1564,7 @@ export function DramaPipOverlay({
     return () => {
       alive = false;
     };
-  }, [data.videoId, data.seriesId, episodeDuration]);
+  }, [displayVideoId, data.seriesId, episodeDuration]);
 
   useEffect(() => {
     let alive = true;
@@ -1625,13 +1638,14 @@ export function DramaPipOverlay({
       <div className="drama-pip-drag" title="按住拖动窗口" onPointerDown={beginDrag} />
       <DanmakuLayer
         clockRef={videoRef}
-        videoId={data.videoId}
+        videoId={displayVideoId}
         items={danmakuItems}
         loading={danmakuLoading}
         error={danmakuError}
         enabled={danmakuOn}
         emojis={emojis}
         self={null}
+        timeOffsetSeconds={seriesMode ? -(seriesEpisodeOffset || 0) : 0}
       />
       {!playing && !busy && (
         <button
