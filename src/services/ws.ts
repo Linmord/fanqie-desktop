@@ -58,7 +58,9 @@ function shellBridge(): { fullscreen(on: boolean): Promise<boolean>; isFullscree
   };
 }
 
-const boot: Boot = (window as unknown as { __FANQIE_WS__?: Boot }).__FANQIE_WS__ ?? {};
+const boot: Boot = (typeof window !== 'undefined'
+  ? (window as unknown as { __FANQIE_WS__?: Boot }).__FANQIE_WS__
+  : undefined) ?? {};
 const TOKEN_KEY = 'fanqie.ws.token';
 const BASE_KEY = 'fanqie.ws.base';
 const DEV_BASE = 'http://127.0.0.1:8787';
@@ -72,17 +74,39 @@ function resolveBase(): string {
   return localStorage.getItem(BASE_KEY) || DEV_BASE;
 }
 
+/**
+ * 只读令牌解析：按与 resolveToken 相同的来源优先级（壳注入 -> URL ?token= -> localStorage）
+ * 取当前令牌，不写存储；供 Node 单测与媒体请求拼 ?token= 复用。
+ */
+export function readAuthToken(): string {
+  if (boot.token) return boot.token;
+  try {
+    if (typeof location !== 'undefined' && location) {
+      const fromQuery = new URLSearchParams(location.search).get('token');
+      if (fromQuery) return fromQuery;
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      return localStorage.getItem(TOKEN_KEY) || '';
+    }
+  } catch {
+    /* ignore */
+  }
+  return '';
+}
+
 function resolveToken(): string {
-  if (boot.token) {
-    localStorage.setItem(TOKEN_KEY, boot.token);
-    return boot.token;
+  const token = readAuthToken();
+  if (!token) return '';
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* ignore */
   }
-  const fromQuery = new URLSearchParams(location.search).get('token');
-  if (fromQuery) {
-    localStorage.setItem(TOKEN_KEY, fromQuery);
-    return fromQuery;
-  }
-  return localStorage.getItem(TOKEN_KEY) || '';
+  return token;
 }
 
 function wsURL(): string {
@@ -329,6 +353,7 @@ export const ws: NativeAPI = {
   dramaTimePoint: (bookId, seriesId) => call<unknown>('dramaTimePoint', { bookId, seriesId }),
   dramaProbe: (seriesId) => call<unknown>('dramaProbe', { seriesId }),
   dramaProbeBatch: (seriesIds) => call<unknown>('dramaProbeBatch', { seriesIds }),
+  dramaSeasons: (seriesId) => call<unknown>('dramaSeasons', { seriesId }),
   dramaEmoticon: (bookId = '') =>
     call<{ emojis: Record<string, string> }>('dramaEmoticon', { bookId }),
   dramaCommentAdd: (targetId, kind, seriesId, text, score = 0, watchSeconds = 0) =>

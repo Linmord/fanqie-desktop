@@ -198,6 +198,8 @@ interface NativeAPI {
   /** 轻量探活：这部剧还有没有可播放的分集（下架的剧会返回 playable=false） */
   dramaProbe?(seriesId: string): Promise<unknown>;
   dramaProbeBatch?(seriesIds: string[]): Promise<unknown>;
+  /** 合集季列表：返回同一合集下全部有效季（含当前季） */
+  dramaSeasons?(seriesId: string): Promise<unknown>;
   /** App 侧表情包 */
   dramaEmoticon?(bookId?: string): Promise<{ emojis: Record<string, string> }>;
   /** 发短剧评论：kind='series' 剧评（score 10 分制）/ 'ep' 集评 */

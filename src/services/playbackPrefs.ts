@@ -9,6 +9,8 @@ export const DRAMA_RATIO_LABEL: Record<DramaRatio, string> = {
   fill: '拉伸铺满',
 };
 
+export type DramaPlayMode = 'episode' | 'series';
+
 export interface DramaPlayerPrefs {
   rate: number;
   volume: number;
@@ -17,6 +19,8 @@ export interface DramaPlayerPrefs {
   ratio: DramaRatio;
   danmakuOn: boolean;
   autoNext: boolean;
+  /** 分集播放 / 全剧无缝长片播放；旧版本地数据缺省时为分集 */
+  playMode: DramaPlayMode;
 }
 
 export const DRAMA_QUALITY_OPTIONS = [
@@ -59,6 +63,7 @@ export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
     ratio,
     danmakuOn: record?.danmakuOn !== false,
     autoNext: record?.autoNext !== false,
+    playMode: record?.playMode === 'series' ? 'series' : 'episode',
   };
 }
 

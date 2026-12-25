@@ -1,4 +1,11 @@
-import { dramaNeedsH264ForCodec } from './dramaQuality';
+import {
+  dramaNeedsH264ForCodec,
+  dramaStreamUrl,
+  nativeHevcPlaybackSupported,
+  withDramaAuthToken,
+} from './dramaQuality.ts';
+
+export { nativeHevcPlaybackSupported } from './dramaQuality.ts';
 
 const BVC2_WORKER_URL = '/workers/bvc2-worker.js';
 const BVC2_CRF = 31;
@@ -20,20 +27,7 @@ export interface OfflineH264Result {
   codec: string;
 }
 
-let nativeHevcSupport: boolean | null = null;
 let nextJobId = 0;
-
-export function nativeHevcPlaybackSupported(): boolean {
-  if (nativeHevcSupport != null) return nativeHevcSupport;
-  if (typeof document === 'undefined') return false;
-  try {
-    const video = document.createElement('video');
-    nativeHevcSupport = !!video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
-  } catch {
-    nativeHevcSupport = false;
-  }
-  return nativeHevcSupport;
-}
 
 export function needsDramaH264Transcode(codec: string | undefined): boolean {
   return dramaNeedsH264ForCodec(codec, nativeHevcPlaybackSupported());
@@ -44,8 +38,14 @@ function qualityQuery(quality: string): string {
   return trimmed ? `?q=${encodeURIComponent(trimmed)}` : '';
 }
 
-export function dramaPlaybackUrl(videoId: string, quality: string): string {
-  return `/drama-stream/${encodeURIComponent(videoId)}${qualityQuery(quality)}`;
+export function dramaPlaybackUrl(
+  videoId: string,
+  quality: string,
+  nativeHevc: boolean = nativeHevcPlaybackSupported(),
+): string {
+  // 与播放器实际 GET 的 /drama-stream 地址保持完全一致的 query（含 hevc），
+  // 否则 HEAD 探测的编码选档可能和随后拉的流不一致。
+  return dramaStreamUrl(videoId, quality, true, nativeHevc);
 }
 
 export function dramaSourceUrl(videoId: string, quality: string): string {
@@ -70,7 +70,7 @@ export async function probeDramaPlaybackCodec(
   quality: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(dramaPlaybackUrl(videoId, quality), {
+  const response = await fetch(withDramaAuthToken(dramaPlaybackUrl(videoId, quality)), {
     method: 'HEAD',
     cache: 'no-store',
     signal,
@@ -155,7 +155,7 @@ async function uploadDramaH264(
   buffer: ArrayBuffer,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(dramaCacheUploadUrl(videoId, quality), {
+  const response = await fetch(withDramaAuthToken(dramaCacheUploadUrl(videoId, quality)), {
     method: 'POST',
     headers: { 'Content-Type': 'video/mp4' },
     body: buffer,
@@ -183,7 +183,7 @@ export async function ensureDramaOfflineH264(
     return { transcoded: false, codec };
   }
   onProgress?.(0);
-  const buffer = await runBvc2Transcode(dramaSourceUrl(videoId, quality), {
+  const buffer = await runBvc2Transcode(withDramaAuthToken(dramaSourceUrl(videoId, quality)), {
     signal,
     onProgress: (percent) => onProgress?.(Math.min(99, Math.max(0, percent))),
   });

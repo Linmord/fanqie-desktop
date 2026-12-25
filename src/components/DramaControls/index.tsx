@@ -343,6 +343,19 @@ interface Props {
   /** 受控弹幕输入行（窄屏标题上方「弹」钮打开）；不传则用组件内部状态 */
   commentOpen?: boolean;
   onCommentOpenChange?: (open: boolean) => void;
+  /** 全剧无缝长片模式：进度条/时间/弹幕按全剧全局时间轴与当前集局部时间轴展示 */
+  seriesMode?: boolean;
+  /** 全剧模式下当前正在播放的集 (videoId/index/title)，与 data.videoId 可能不同 */
+  seriesVideoId?: string;
+  seriesIndex?: number;
+  seriesTitle?: string;
+  /** 当前集在全剧时间轴上的起点秒数 */
+  seriesEpisodeOffset?: number;
+  /** 全剧总时长秒数 */
+  seriesTotalDuration?: number;
+  onSeriesSeek?: (sec: number) => void;
+  playMode?: 'episode' | 'series';
+  onTogglePlayMode?: () => void;
 }
 
 /** 自绘播放器控制条：播放/进度、倍速、画面、分辨率、弹幕、音量、竖屏、页内全屏与播放器全屏。 */
@@ -392,6 +405,15 @@ export default function DramaControls({
   onToggleRightSide,
   commentOpen: commentOpenProp,
   onCommentOpenChange,
+  seriesMode = false,
+  seriesVideoId,
+  seriesIndex,
+  seriesTitle,
+  seriesEpisodeOffset = 0,
+  seriesTotalDuration,
+  onSeriesSeek,
+  playMode = 'episode',
+  onTogglePlayMode,
 }: Props) {
   const [initialPrefs] = useState(readDramaPlayerPrefs);
   const [playing, setPlaying] = useState(false);
@@ -443,17 +465,27 @@ export default function DramaControls({
   // 偏好同步监听只挂一次：经 ref 取最新的 onQualityChange，避免换集后仍用首次渲染的回调/旧剧集信息。
   const onQualityChangeRef = useRef(onQualityChange);
   onQualityChangeRef.current = onQualityChange;
+  const displayVideoId = seriesMode ? (seriesVideoId || data.videoId) : data.videoId;
+  const displayEpisodeIndex = seriesMode ? (seriesIndex || data.index) : data.index;
+  const displayEpisodeTitle = seriesMode ? (seriesTitle || '') : '';
+  void displayEpisodeTitle;
+  const displayTotal = seriesMode ? (seriesTotalDuration || total || 0) : (total || 0);
   const episodeDuration = Math.max(
     0,
-    Math.round(data.episodes.find((episode) => episode.videoId === data.videoId)?.duration ?? 0),
+    Math.round(data.episodes.find((episode) => episode.videoId === displayVideoId)?.duration ?? 0),
   );
 
   useEffect(() => {
+    if (seriesMode) return;
     setPlaying(false);
     setCur(0);
     setTotal(0);
     setSelfDanmaku(null);
-  }, [data.videoId]);
+  }, [data.videoId, seriesMode]);
+
+  useEffect(() => {
+    setSelfDanmaku(null);
+  }, [displayVideoId]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -522,7 +554,7 @@ export default function DramaControls({
     const onPause = () => setPlaying(false);
     const onTime = () => {
       setCur(el.currentTime);
-      setTotal(el.duration || 0);
+      setTotal(seriesMode ? (seriesTotalDuration || el.duration || 0) : (el.duration || 0));
     };
     const onVolume = () => {
       const next = Number.isFinite(el.volume) ? Math.min(1, Math.max(0, el.volume)) : 0;
@@ -530,7 +562,7 @@ export default function DramaControls({
     };
     setPlaying(!el.paused);
     setCur(el.currentTime);
-    setTotal(el.duration || 0);
+    setTotal(seriesMode ? (seriesTotalDuration || el.duration || 0) : (el.duration || 0));
     syncPlayerVolume(
       Number.isFinite(el.volume) ? Math.min(1, Math.max(0, el.volume)) : 1,
       el.muted,
@@ -547,7 +579,11 @@ export default function DramaControls({
       el.removeEventListener('durationchange', onTime);
       el.removeEventListener('volumechange', onVolume);
     };
-  }, [videoRef, data.videoId, syncPlayerVolume]);
+  }, [videoRef, data.videoId, seriesMode, seriesTotalDuration, syncPlayerVolume]);
+
+  useEffect(() => {
+    if (seriesMode) setTotal(seriesTotalDuration || 0);
+  }, [seriesMode, seriesTotalDuration]);
 
   const controlsPinned = volumeOpen || rateOpen || ratioOpen || resOpen || commentOpen || pinned;
   const panelsOpen = volumeOpen || rateOpen || ratioOpen || resOpen || commentOpen;
@@ -601,7 +637,7 @@ export default function DramaControls({
     setDanmakuLoading(true);
     setDanmakuError(false);
     api
-      .dramaDanmaku(data.videoId, data.seriesId, 0, episodeDuration)
+      .dramaDanmaku(displayVideoId, data.seriesId, 0, episodeDuration)
       .then((res) => {
         if (!alive) return;
         setDanmakuItems(normalizeDanmaku(res?.items));
@@ -617,7 +653,7 @@ export default function DramaControls({
     return () => {
       alive = false;
     };
-  }, [data.videoId, data.seriesId, episodeDuration]);
+  }, [displayVideoId, data.seriesId, episodeDuration]);
 
   const togglePlay = () => {
     const el = videoRef.current;
@@ -718,8 +754,10 @@ export default function DramaControls({
     if (!text || commentSending) return;
     setCommentSending(true);
     try {
-      const offset = Math.max(0, Math.round((videoRef.current?.currentTime || 0) * 1000));
-      await api.dramaDanmakuAdd(data.videoId, data.seriesId, text, offset);
+      const rawNow = videoRef.current?.currentTime || 0;
+      const localNow = seriesMode ? Math.max(0, rawNow - (seriesEpisodeOffset || 0)) : rawNow;
+      const offset = Math.max(0, Math.round(localNow * 1000));
+      await api.dramaDanmakuAdd(displayVideoId, data.seriesId, text, offset);
       // 不等下一次拉取：交给 DanmakuLayer 直接上屏
       setSelfDanmaku({ key: Date.now(), text });
       setCommentText('');
@@ -735,6 +773,10 @@ export default function DramaControls({
   const seek = (sec: number) => {
     const el = videoRef.current;
     if (!el || !Number.isFinite(sec)) return;
+    if (seriesMode && onSeriesSeek) {
+      onSeriesSeek(Math.min(displayTotal || Number.MAX_SAFE_INTEGER, Math.max(0, sec)));
+      return;
+    }
     el.currentTime = Math.min(el.duration || 0, Math.max(0, sec));
   };
 
@@ -801,7 +843,7 @@ export default function DramaControls({
   useEffect(() => () => window.clearTimeout(shortcutHintTimer.current), []);
 
   const stepEpisode = (dir: number) => {
-    const at = data.episodes.findIndex((e) => e.videoId === data.videoId);
+    const at = data.episodes.findIndex((e) => e.videoId === displayVideoId);
     const target = data.episodes[at + dir];
     if (target && !target.needUnlock) onSwitch(target.videoId);
   };
@@ -812,7 +854,7 @@ export default function DramaControls({
     return `${m}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
   };
 
-  const episodeAt = data.episodes.findIndex((e) => e.videoId === data.videoId);
+  const episodeAt = data.episodes.findIndex((e) => e.videoId === displayVideoId);
   const prevEpisode = episodeAt > 0 ? data.episodes[episodeAt - 1] : undefined;
   const nextEpisode = episodeAt >= 0 ? data.episodes[episodeAt + 1] : undefined;
   const autoQuality = resolutions.length
@@ -835,13 +877,14 @@ export default function DramaControls({
     <>
       <DanmakuLayer
         clockRef={videoRef}
-        videoId={data.videoId}
+        videoId={displayVideoId}
         items={danmakuItems}
         loading={danmakuLoading}
         error={danmakuError}
         enabled={danmakuOn}
         emojis={emojis}
         self={selfDanmaku}
+        timeOffsetSeconds={seriesMode ? -(seriesEpisodeOffset || 0) : 0}
       />
       <style>{COMMENT_CSS}</style>
       {shortcutHint && <div className="drama-shortcut-hint" role="status">{shortcutHint}</div>}
@@ -876,7 +919,7 @@ export default function DramaControls({
             >
               <AppstoreOutlined />
               <span>选集</span>
-              <em>第 {data.index} / {data.episodes.length} 集</em>
+              <em>第 {displayEpisodeIndex} / {data.episodes.length} 集{seriesMode ? ' · 全剧' : ''}</em>
               <UpOutlined />
             </button>
             {onToggleLeftSide && (
@@ -988,10 +1031,10 @@ export default function DramaControls({
           className="drama-controls-progress"
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            seek(((event.clientX - rect.left) / rect.width) * (total || 0));
+            seek(((event.clientX - rect.left) / rect.width) * (displayTotal || 0));
           }}
         >
-          <i style={{ width: total ? `${(cur / total) * 100}%` : '0%' }} />
+          <i style={{ width: displayTotal ? `${Math.min(100, Math.max(0, (cur / displayTotal) * 100))}%` : '0%' }} />
         </div>
         {commentOpen && (
           <div className="drama-comment-row" ref={commentRow}>
@@ -1091,8 +1134,28 @@ export default function DramaControls({
           >
             <StepForwardOutlined />
           </button>
-          <span className="drama-ctrl-time">{clock(cur)} / {clock(total)}</span>
+          <span className="drama-ctrl-time">{clock(cur)} / {clock(displayTotal)}</span>
           <div className="drama-ctrl-spacer" />
+          {onTogglePlayMode && (
+            <button
+              type="button"
+              className={`drama-ctrl drama-ctrl-playmode${seriesMode ? ' active' : ''}`}
+              title={seriesMode ? '全剧无缝播放中，点击切换为分集播放' : '点击切换为全剧无缝长片播放'}
+              aria-pressed={playMode === 'series'}
+              onClick={onTogglePlayMode}
+              style={{
+                width: 'auto',
+                minWidth: 40,
+                padding: '0 8px',
+                fontSize: 12,
+                fontWeight: 600,
+                color: seriesMode ? '#fff' : undefined,
+                background: seriesMode ? 'rgba(255, 255, 255, 0.22)' : undefined,
+              }}
+            >
+              {seriesMode ? '全剧' : '分集'}
+            </button>
+          )}
           <Popover
             title="倍速"
             trigger="click"
@@ -1179,7 +1242,7 @@ export default function DramaControls({
                     {autoIsCached && <i className="drama-res-cache">已缓存</i>}
                     <em>
                       {resolutions.length
-                        ? `最高 ${autoQuality}`
+                        ? `最高 ${autoQuality} · 优先秒开编码`
                         : qualityLoading
                           ? '正在获取…'
                           : '当前片源'}

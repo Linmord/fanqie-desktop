@@ -1,5 +1,12 @@
 import { readDramaPlayerPrefs, type DramaRatio } from './playbackPrefs';
 import { needsDramaH264Transcode } from './dramaTranscode';
+import { withDramaAuthToken } from './dramaQuality';
+import {
+  bufferedAheadSeconds,
+  isTimeBuffered,
+  nextStreamFlowState,
+  parseFmp4InitInfo,
+} from './dramaMseUtils';
 
 export { nativeHevcPlaybackSupported } from './dramaTranscode';
 
@@ -58,12 +65,37 @@ type DramaSlideDirection = 'up' | 'down';
 
 const BVC2_WORKER_URL = '/workers/bvc2-worker.js';
 const BVC2_CRF = 31;
+const BVC2_STREAM_CRF = 27;
 const BVC2_PRESET = 0;
 
 type WorkerMessage =
+  | { type: 'log'; message?: string }
   | { type: 'progress'; id: number; percent: number; seconds: number; duration: number }
   | { type: 'done'; id: number; buffer: ArrayBuffer }
-  | { type: 'error'; id: number; message?: string };
+  | { type: 'error'; id: number; message?: string }
+  | {
+      type: 'stream-init';
+      id: number;
+      data: ArrayBuffer;
+      codec?: string;
+      videoCodec?: string;
+      hasAudio?: boolean;
+      width?: number;
+      height?: number;
+      duration?: number;
+      startTime?: number;
+    }
+  | { type: 'stream-segment'; id: number; data: ArrayBuffer; startTime?: number; endTime?: number }
+  | { type: 'stream-progress'; id: number; percent: number; seconds: number; duration: number }
+  | {
+      type: 'stream-done';
+      id: number;
+      totalBytes: number;
+      duration?: number;
+      complete?: boolean;
+      buffer?: ArrayBuffer;
+    }
+  | { type: 'stream-error'; id: number; message?: string };
 
 function clampVolume(value: number): number {
   if (!Number.isFinite(value)) return 1;
@@ -91,6 +123,8 @@ function rawSourceUrl(url: URL): string {
   if (!isDramaStream(url)) return url.href;
   const raw = new URL(url.href);
   raw.pathname = raw.pathname.replace(/^\/drama-stream\//, '/drama-source/');
+  // /drama-source 保持原有 URL 规则，不带 /drama-stream 的 hevc 选档参数。
+  raw.searchParams.delete('hevc');
   return raw.href;
 }
 
@@ -231,6 +265,440 @@ export class DramaPipPlayerImpl implements DramaPipPlayer {
   }
 }
 
+
+interface MseStreamCallbacks {
+  onProgress: (percent: number | null) => void;
+  onFatal: (err: Error) => void;
+  onUpload: (target: { id: string; quality: string }, buffer: ArrayBuffer) => void;
+}
+
+interface MseQueueEntry {
+  kind: 'init' | 'segment';
+  bytes: Uint8Array;
+}
+
+function asError(err: unknown): Error {
+  if (err instanceof Error) return err;
+  return new Error(String(err || 'stream error'));
+}
+
+/**
+ * 单次 MSE 流式转码会话：MediaSource + SourceBuffer 串行 append、背压、结束与上传。
+ * 失败发生在首段可播之前时 start() 返回 false，由调用方回退到整集转码。
+ */
+class MseStreamSession {
+  private readonly video: HTMLVideoElement;
+  private readonly input: string;
+  private readonly target: { id: string; quality: string } | null;
+  private readonly jobId: number;
+  private readonly startTime: number;
+  private readonly callbacks: MseStreamCallbacks;
+
+  private worker: Worker | null = null;
+  private mediaSource: MediaSource | null = null;
+  private sourceBuffer: SourceBuffer | null = null;
+  private readonly abort = new AbortController();
+  private queue: MseQueueEntry[] = [];
+  private appending = false;
+  private pendingRemoval = false;
+  private mediaAppended = false;
+  private workerDone = false;
+  private endOfStreamSent = false;
+  private sourceOpen = false;
+  private info: { codec: string; duration: number; startTime: number; width: number; height: number } | null = null;
+  private readySettled = false;
+  private resolveReady: ((ok: boolean) => void) | null = null;
+  private producerPaused = false;
+  private flowTimer: number | undefined;
+  private timeoutTimer: number | undefined;
+  private objectUrl = '';
+  private disposed = false;
+
+  constructor(
+    video: HTMLVideoElement,
+    input: string,
+    target: { id: string; quality: string } | null,
+    jobId: number,
+    startTime: number,
+    callbacks: MseStreamCallbacks,
+  ) {
+    this.video = video;
+    this.input = input;
+    this.target = target;
+    this.jobId = jobId;
+    this.startTime = startTime > 0 ? startTime : 0;
+    this.callbacks = callbacks;
+  }
+
+  get duration(): number {
+    if (this.info && this.info.duration > 0) return this.info.duration;
+    return 0;
+  }
+
+  bufferedStart(): number {
+    const ranges = this.sourceBuffer?.buffered ?? this.video.buffered;
+    try {
+      if (ranges && ranges.length > 0) return ranges.start(0);
+    } catch {
+      /* ignore */
+    }
+    return this.startTime;
+  }
+
+  isTimeBuffered(seconds: number): boolean {
+    const ranges = this.sourceBuffer?.buffered ?? this.video.buffered;
+    return isTimeBuffered(ranges, seconds);
+  }
+
+  start(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      this.resolveReady = resolve;
+      if (typeof MediaSource === 'undefined') {
+        this.settleReady(false);
+        return;
+      }
+      try {
+        const ms = new MediaSource();
+        this.mediaSource = ms;
+        this.objectUrl = URL.createObjectURL(ms);
+        const signal = this.abort.signal;
+        ms.addEventListener('sourceopen', () => this.handleSourceOpen(), { once: true, signal });
+        ms.addEventListener('sourceclose', () => {
+          if (!this.readySettled) this.fail(new Error('MediaSource closed'));
+        }, { signal });
+        this.video.addEventListener('loadedmetadata', () => this.handleVideoMetadata(), { signal });
+        this.video.addEventListener('canplay', () => this.maybeSettleReady(), { signal });
+        this.video.addEventListener('error', () => this.handleVideoError(), { signal });
+        this.video.src = this.objectUrl;
+        this.video.load();
+
+        this.timeoutTimer = window.setTimeout(() => {
+          if (!this.readySettled) this.fail(new Error('流式转码起播超时'));
+        }, 45000);
+
+        const worker = new Worker(BVC2_WORKER_URL, { type: 'module' });
+        this.worker = worker;
+        worker.onmessage = (event: MessageEvent<WorkerMessage>) => this.handleMessage(event.data);
+        worker.onerror = (event) => this.fail(new Error(event.message || 'bvc2 stream worker failed'));
+        worker.onmessageerror = () => this.fail(new Error('bvc2 stream worker message error'));
+        worker.postMessage({
+          type: 'stream-transcode',
+          id: this.jobId,
+          source: this.input,
+          crf: BVC2_STREAM_CRF,
+          preset: BVC2_PRESET,
+          startTime: this.startTime,
+        });
+        this.flowTimer = window.setInterval(() => this.checkBackpressure(), 300);
+      } catch (err) {
+        this.fail(asError(err));
+      }
+    });
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.abort.abort();
+    if (this.timeoutTimer != null) {
+      window.clearTimeout(this.timeoutTimer);
+      this.timeoutTimer = undefined;
+    }
+    if (this.flowTimer != null) {
+      window.clearInterval(this.flowTimer);
+      this.flowTimer = undefined;
+    }
+    const worker = this.worker;
+    this.worker = null;
+    if (worker) {
+      try {
+        worker.postMessage({ type: 'stream-control', id: this.jobId, action: 'cancel' });
+      } catch {
+        /* ignore */
+      }
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      try {
+        worker.terminate();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (this.objectUrl) {
+      try {
+        URL.revokeObjectURL(this.objectUrl);
+      } catch {
+        /* ignore */
+      }
+      this.objectUrl = '';
+    }
+    this.queue = [];
+    this.sourceBuffer = null;
+    this.mediaSource = null;
+  }
+
+  private settleReady(ok: boolean): void {
+    if (this.readySettled) return;
+    this.readySettled = true;
+    if (this.timeoutTimer != null) {
+      window.clearTimeout(this.timeoutTimer);
+      this.timeoutTimer = undefined;
+    }
+    if (ok) this.callbacks.onProgress(null);
+    const resolve = this.resolveReady;
+    this.resolveReady = null;
+    resolve?.(ok);
+  }
+
+  private fail(err: Error): void {
+    if (this.disposed) return;
+    const wasReady = this.readySettled;
+    if (!wasReady) {
+      this.dispose();
+      this.settleReady(false);
+    } else {
+      this.dispose();
+      this.callbacks.onFatal(err);
+    }
+  }
+
+  private handleVideoError(): void {
+    if (this.disposed) return;
+    const code = this.video.error?.code || 0;
+    this.fail(new Error(`video error ${code}`));
+  }
+
+  private handleVideoMetadata(): void {
+    if (this.disposed) return;
+    this.applyDuration();
+    this.maybeSettleReady();
+  }
+
+  private applyDuration(): void {
+    const ms = this.mediaSource;
+    const info = this.info;
+    if (!ms || !info || ms.readyState !== 'open' || !(info.duration > 0)) return;
+    try {
+      if (!Number.isFinite(ms.duration) || ms.duration <= 0 || Math.abs(ms.duration - info.duration) > 0.5) {
+        ms.duration = info.duration;
+      }
+    } catch {
+      /* duration is advisory; buffered end will still extend the timeline */
+    }
+  }
+
+  private handleSourceOpen(): void {
+    if (this.disposed) return;
+    this.sourceOpen = true;
+    this.applyDuration();
+    this.createSourceBuffer();
+  }
+
+  private createSourceBuffer(): void {
+    if (this.disposed || this.sourceBuffer || !this.sourceOpen || !this.mediaSource || !this.info) return;
+    const mime = this.info.codec;
+    if (typeof MediaSource.isTypeSupported === 'function' && !MediaSource.isTypeSupported(mime)) {
+      this.fail(new Error(`MSE 不支持编码 ${mime}`));
+      return;
+    }
+    let sb: SourceBuffer;
+    try {
+      sb = this.mediaSource.addSourceBuffer(mime);
+    } catch (err) {
+      this.fail(asError(err));
+      return;
+    }
+    try {
+      sb.mode = 'segments';
+    } catch {
+      /* default */
+    }
+    const offset = this.info.startTime > 0 ? this.info.startTime : this.startTime;
+    if (offset > 0) {
+      try {
+        // 转码输出 fMP4 的 tfdt 从 0 开始；seek 重启时用 timestampOffset 对齐到目标时间轴。
+        sb.timestampOffset = offset;
+      } catch {
+        /* ignore */
+      }
+    }
+    this.sourceBuffer = sb;
+    const signal = this.abort.signal;
+    sb.addEventListener('updateend', () => this.handleUpdateEnd(), { signal });
+    sb.addEventListener('error', () => this.fail(new Error('SourceBuffer error')), { signal });
+    this.applyDuration();
+    this.pumpAppend();
+  }
+
+  private handleMessage(data: WorkerMessage | undefined): void {
+    if (this.disposed || !data) return;
+    if (!('id' in data) || data.id !== this.jobId) return;
+    if (data.type === 'stream-init') {
+      const bytes = new Uint8Array(data.data);
+      let mimeCodec = data.codec || '';
+      try {
+        mimeCodec = parseFmp4InitInfo(bytes).mimeCodec;
+      } catch {
+        /* fall back to worker-provided codec string */
+      }
+      if (!mimeCodec) {
+        this.fail(new Error('无法解析 fMP4 编码信息'));
+        return;
+      }
+      this.info = {
+        codec: mimeCodec,
+        duration: Number(data.duration) || 0,
+        startTime: Number.isFinite(Number(data.startTime)) ? Number(data.startTime) : this.startTime,
+        width: Number(data.width) || 0,
+        height: Number(data.height) || 0,
+      };
+      this.queue.push({ kind: 'init', bytes });
+      this.applyDuration();
+      this.createSourceBuffer();
+      this.pumpAppend();
+      return;
+    }
+    if (data.type === 'stream-segment') {
+      this.queue.push({ kind: 'segment', bytes: new Uint8Array(data.data) });
+      this.pumpAppend();
+      return;
+    }
+    if (data.type === 'stream-progress') {
+      if (!this.readySettled) {
+        this.callbacks.onProgress(Math.max(0, Math.min(100, Math.round(Number(data.percent) || 0))));
+      }
+      return;
+    }
+    if (data.type === 'stream-done') {
+      this.workerDone = true;
+      if (this.flowTimer != null) {
+        window.clearInterval(this.flowTimer);
+        this.flowTimer = undefined;
+      }
+      const worker = this.worker;
+      this.worker = null;
+      if (worker) {
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+        try {
+          worker.terminate();
+        } catch {
+          /* ignore */
+        }
+      }
+      // 只有从头完整转码的结果才能作为整集缓存上传；seek 重启产生的后半段不能覆盖缓存。
+      if (data.buffer && this.target && this.startTime === 0) {
+        this.callbacks.onUpload(this.target, data.buffer);
+      }
+      if (!this.readySettled && !this.mediaAppended && this.queue.every((item) => item.kind === 'init')) {
+        this.fail(new Error('流式转码未产出媒体分段'));
+        return;
+      }
+      this.pumpAppend();
+      return;
+    }
+    if (data.type === 'stream-error') {
+      this.fail(new Error(data.message || 'stream transcode failed'));
+    }
+  }
+
+  private pumpAppend(): void {
+    if (this.disposed) return;
+    const sb = this.sourceBuffer;
+    if (!sb || sb.updating || this.appending || this.pendingRemoval) return;
+    const next = this.queue[0];
+    if (!next) {
+      if (this.workerDone && this.mediaAppended && !this.endOfStreamSent) {
+        this.endOfStreamSent = true;
+        try {
+          if (this.mediaSource && this.mediaSource.readyState === 'open') this.mediaSource.endOfStream();
+        } catch {
+          /* stream may already be closed */
+        }
+      }
+      return;
+    }
+    this.appending = true;
+    try {
+      const payload = new Uint8Array(next.bytes.byteLength);
+      payload.set(next.bytes);
+      sb.appendBuffer(payload);
+    } catch (err) {
+      this.appending = false;
+      this.handleAppendError(err);
+    }
+  }
+
+  private handleUpdateEnd(): void {
+    if (this.disposed) return;
+    if (this.pendingRemoval) {
+      this.pendingRemoval = false;
+      this.pumpAppend();
+      return;
+    }
+    this.appending = false;
+    const done = this.queue.shift();
+    if (done && done.kind === 'segment') this.mediaAppended = true;
+    this.maybeSettleReady();
+    this.checkBackpressure();
+    this.pumpAppend();
+  }
+
+  private handleAppendError(err: unknown): void {
+    const sb = this.sourceBuffer;
+    const current = this.video.currentTime || 0;
+    const quota = err && typeof err === 'object' && (err as { name?: string }).name === 'QuotaExceededError';
+    if (quota && sb && !sb.updating) {
+      try {
+        const buffered = sb.buffered;
+        if (buffered.length > 0 && current > 5 && buffered.start(0) < current - 5) {
+          this.pendingRemoval = true;
+          sb.remove(buffered.start(0), current - 5);
+          return;
+        }
+      } catch {
+        /* fall through to failure */
+      }
+    }
+    this.fail(asError(err));
+  }
+
+  private maybeSettleReady(): void {
+    if (this.disposed || this.readySettled) return;
+    if (!this.mediaAppended) return;
+    if (this.video.readyState >= 1 || this.video.videoWidth > 0) {
+      this.settleReady(true);
+    }
+  }
+
+  private postControl(action: 'pause' | 'resume', bufferedAheadSec: number): void {
+    const worker = this.worker;
+    if (!worker) return;
+    try {
+      worker.postMessage({ type: 'stream-control', id: this.jobId, action, bufferedAheadSec });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private checkBackpressure(): void {
+    if (this.disposed || this.workerDone) return;
+    const ranges = this.sourceBuffer?.buffered ?? this.video.buffered;
+    const current = Math.max(this.video.currentTime || 0, this.info?.startTime ?? this.startTime);
+    const ahead = bufferedAheadSeconds(ranges, current);
+    const action = nextStreamFlowState(this.producerPaused, ahead);
+    if (action === 'pause') {
+      this.producerPaused = true;
+      this.postControl('pause', ahead);
+    } else if (action === 'resume') {
+      this.producerPaused = false;
+      this.postControl('resume', ahead);
+    }
+  }
+}
+
 class NativeVideoPlayer {
   readonly video: HTMLVideoElement;
   private readonly onProgress: (percent: number | null) => void;
@@ -239,6 +707,7 @@ class NativeVideoPlayer {
   private worker: Worker | null = null;
   private workerCancel: (() => void) | null = null;
   private workerJob = 0;
+  private streamSession: MseStreamSession | null = null;
   private loadSeq = 0;
   private blobUrl = '';
   private source = '';
@@ -298,7 +767,9 @@ class NativeVideoPlayer {
 
   getDuration(): number {
     const value = this.video.duration;
-    return Number.isFinite(value) && value > 0 ? value * 1000 : 0;
+    if (Number.isFinite(value) && value > 0) return value * 1000;
+    const fallback = this.streamSession?.duration ?? 0;
+    return fallback > 0 ? fallback * 1000 : 0;
   }
 
   getStats(): { width: number; height: number } {
@@ -324,7 +795,10 @@ class NativeVideoPlayer {
 
   setPlaybackRate(rate: number): void {
     try {
-      this.video.playbackRate = clampRate(rate);
+      const next = clampRate(rate);
+      // 原地复用同一个 <video> 换源时，load() 会按规范把 playbackRate 重置回 defaultPlaybackRate。
+      this.video.defaultPlaybackRate = next;
+      this.video.playbackRate = next;
     } catch {
       /* ignore */
     }
@@ -346,6 +820,9 @@ class NativeVideoPlayer {
 
   async load(source: string): Promise<void> {
     const seq = ++this.loadSeq;
+    // 取消上一轮还没结束的 metadata 等待，避免旧 loadedmetadata / 超时回调串到新源。
+    this.loadCancel?.();
+    this.loadCancel = null;
     this.workerCancel?.();
     this.workerCancel = null;
     try {
@@ -354,6 +831,7 @@ class NativeVideoPlayer {
       /* ignore */
     }
     this.worker = null;
+    this.disposeStreaming();
     this.source = source;
     this.loaded = false;
     this.firstFrameEmitted = false;
@@ -364,7 +842,7 @@ class NativeVideoPlayer {
 
     const url = new URL(source, window.location.href);
     if (isDramaStream(url)) {
-      const response = await fetch(url.href, {
+      const response = await fetch(withDramaAuthToken(url.href), {
         method: 'HEAD',
         cache: 'no-store',
         signal: this.abort.signal,
@@ -375,7 +853,17 @@ class NativeVideoPlayer {
       }
       const codec = (response.headers.get('X-Drama-Codec') || '').trim().toLowerCase();
       if (needsDramaH264Transcode(codec)) {
-        await this.useTranscodedSource(url, seq);
+        let streamed = false;
+        try {
+          streamed = await this.useStreamingTranscodedSource(url, seq);
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          streamed = false;
+        }
+        if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
+        if (!streamed) {
+          await this.useTranscodedSource(url, seq);
+        }
         if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
         this.markLoaded();
         return;
@@ -414,8 +902,17 @@ class NativeVideoPlayer {
   }
 
   seek(ms: number): Promise<void> {
-    const video = this.video;
     const seconds = Math.max(0, ms / 1000);
+    const session = this.streamSession;
+    if (session) {
+      if (session.isTimeBuffered(seconds)) return this.seekVideoTo(seconds);
+      return this.restartStreamingAt(seconds);
+    }
+    return this.seekVideoTo(seconds);
+  }
+
+  private seekVideoTo(seconds: number): Promise<void> {
+    const video = this.video;
     return new Promise((resolve) => {
       let done = false;
       const abort = new AbortController();
@@ -444,6 +941,7 @@ class NativeVideoPlayer {
     this.loadCancel = null;
     this.workerCancel?.();
     this.workerCancel = null;
+    this.disposeStreaming();
     if (this.worker) {
       try {
         this.worker.terminate();
@@ -483,11 +981,100 @@ class NativeVideoPlayer {
     if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
   }
 
+  private disposeStreaming(): void {
+    const session = this.streamSession;
+    this.streamSession = null;
+    session?.dispose();
+  }
+
+  private async useStreamingTranscodedSource(
+    original: URL,
+    seq: number,
+    startTime = 0,
+  ): Promise<boolean> {
+    if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
+    if (typeof MediaSource === 'undefined') return false;
+    this.transcodeAttempted = true;
+    this.disposeStreaming();
+    const target = dramaTarget(original);
+    const input = withDramaAuthToken(rawSourceUrl(original));
+    let session!: MseStreamSession;
+    session = new MseStreamSession(
+      this.video,
+      input,
+      target,
+      ++this.workerJob,
+      startTime,
+      {
+        onProgress: (percent) => {
+          if (this.streamSession === session) this.onProgress(percent);
+        },
+        onFatal: () => {
+          if (this.streamSession === session && !this.destroyed) this.emit('error');
+        },
+        onUpload: (uploadTarget, buffer) => {
+          void this.cacheTranscoded(uploadTarget.id, uploadTarget.quality, buffer);
+        },
+      },
+    );
+    this.streamSession = session;
+    this.onProgress(0);
+    const ok = await session.start();
+    if (this.destroyed || seq !== this.loadSeq) {
+      session.dispose();
+      if (this.streamSession === session) this.streamSession = null;
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!ok) {
+      session.dispose();
+      if (this.streamSession === session) this.streamSession = null;
+      return false;
+    }
+    return true;
+  }
+
+  private async restartStreamingAt(seconds: number): Promise<void> {
+    const seq = this.loadSeq;
+    let url: URL;
+    try {
+      url = new URL(this.source, window.location.href);
+    } catch {
+      return this.seekVideoTo(seconds);
+    }
+    const wasPlaying = !this.video.paused;
+    let ok = false;
+    try {
+      ok = await this.useStreamingTranscodedSource(url, seq, seconds);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      ok = false;
+    }
+    if (this.destroyed || seq !== this.loadSeq) return;
+    if (!ok) {
+      try {
+        await this.useTranscodedSource(url, seq);
+        if (this.destroyed || seq !== this.loadSeq) return;
+        this.markLoaded();
+        await this.seekVideoTo(seconds);
+        if (wasPlaying) void this.video.play().catch(() => undefined);
+      } catch {
+        /* keep old position */
+      }
+      return;
+    }
+    const active = this.streamSession;
+    const start = active?.bufferedStart() ?? seconds;
+    const target = Math.max(seconds, start);
+    await this.seekVideoTo(target);
+    if (this.destroyed || seq !== this.loadSeq) return;
+    if (wasPlaying) void this.video.play().catch(() => undefined);
+  }
+
   private async useTranscodedSource(original: URL, seq: number): Promise<void> {
     if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
     this.transcodeAttempted = true;
     const target = dramaTarget(original);
-    const input = rawSourceUrl(original);
+    const input = withDramaAuthToken(rawSourceUrl(original));
     this.onProgress(0);
     const buffer = await this.runWorker(input);
     this.onProgress(null);
@@ -510,6 +1097,9 @@ class NativeVideoPlayer {
       const cleanup = () => {
         if (this.workerCancel === cancel) this.workerCancel = null;
         this.abort.signal.removeEventListener('abort', onAbort);
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
         if (this.worker === worker) this.worker = null;
         try {
           worker.terminate();
@@ -528,10 +1118,14 @@ class NativeVideoPlayer {
       const cancel = () => finish(new DOMException('Aborted', 'AbortError'));
       this.workerCancel = cancel;
       this.abort.signal.addEventListener('abort', onAbort, { once: true });
-      worker.onerror = (event) => finish(new Error(event.message || 'bvc2 worker failed'));
+      worker.onerror = (event) => {
+        if (settled) return;
+        finish(new Error(event.message || 'bvc2 worker failed'));
+      };
       worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+        if (settled || this.destroyed) return;
         const data = event.data;
-        if (!data || data.id !== job) return;
+        if (!data || data.type === 'log' || data.id !== job) return;
         if (data.type === 'progress') {
           this.onProgress(Math.max(0, Math.min(100, Math.round(data.percent))));
           return;
@@ -555,7 +1149,7 @@ class NativeVideoPlayer {
   private async cacheTranscoded(id: string, quality: string, buffer: ArrayBuffer): Promise<void> {
     try {
       const query = quality ? `?q=${encodeURIComponent(quality)}` : '';
-      await fetch(`/drama-cache/${encodeURIComponent(id)}${query}`, {
+      await fetch(withDramaAuthToken(`/drama-cache/${encodeURIComponent(id)}${query}`), {
         method: 'POST',
         headers: { 'Content-Type': 'video/mp4' },
         body: buffer,
@@ -598,11 +1192,15 @@ class NativeVideoPlayer {
 
   private async handleVideoError(): Promise<void> {
     if (this.destroyed || !this.loaded || this.transcodeAttempted) return;
+    const seq = this.loadSeq;
     try {
       const url = new URL(this.source, window.location.href);
-      await this.useTranscodedSource(url, this.loadSeq);
+      await this.useTranscodedSource(url, seq);
+      if (this.destroyed || seq !== this.loadSeq) return;
       this.markLoaded();
     } catch {
+      // 旧集失败回调不能在新集已开始加载后误报 error。
+      if (this.destroyed || seq !== this.loadSeq) return;
       this.emit('error');
     }
   }
@@ -643,6 +1241,8 @@ export class DramaMediaController implements DramaMediaElement {
   private cleanupTimer: number | undefined;
   private retiredPlayers = new WeakMap<NativeVideoPlayer, Promise<void>>();
   private playerLoads = new WeakMap<NativeVideoPlayer, Promise<void>>();
+  private externalVideo: HTMLVideoElement | null = null;
+  private externalListeners: Array<[string, EventListener]> = [];
   private source = '';
   private token = 0;
   private loading = false;
@@ -686,6 +1286,10 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   get currentTime(): number {
+    if (this.externalVideo) {
+      const t = this.externalVideo.currentTime;
+      return Number.isFinite(t) && t >= 0 ? t : this.currentValue;
+    }
     if (this.pendingSeekMs != null) return this.pendingSeekMs / 1000;
     if (this.player && this.loaded) {
       try {
@@ -703,14 +1307,20 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   get duration(): number {
+    if (this.externalVideo) {
+      const d = this.externalVideo.duration;
+      if (Number.isFinite(d) && d > 0) return d;
+    }
     return this.durationValue;
   }
 
   get paused(): boolean {
+    if (this.externalVideo) return this.externalVideo.paused;
     return !this.playing;
   }
 
   get ended(): boolean {
+    if (this.externalVideo) return this.externalVideo.ended;
     return this.endedValue;
   }
 
@@ -722,7 +1332,15 @@ export class DramaMediaController implements DramaMediaElement {
     const next = clampRate(value);
     if (Math.abs(next - this.rateValue) < 0.0001) return;
     this.rateValue = next;
-    if (this.player && this.loaded) this.player.setPlaybackRate(next);
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.playbackRate = next;
+      } catch {
+        /* ignore */
+      }
+    } else if (this.player && this.loaded) {
+      this.player.setPlaybackRate(next);
+    }
   }
 
   get volume(): number {
@@ -752,7 +1370,183 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   getVideoElement(): HTMLVideoElement | null {
-    return this.player?.video ?? null;
+    return this.externalVideo ?? this.player?.video ?? null;
+  }
+
+  /**
+   * 全剧长片模式接管：停掉分集 NativeVideoPlayer，在同一个 stage 挂一个新的
+   * <video> 作为外部托管元素。全剧播放期间由外部（DramaSeriesEngine）管理 src/MSE，
+   * 本 controller 只代理 UI 需要的播放控制与事件，避免双播放器抢音/抢事件。
+   */
+  takeOverExternalVideo(): HTMLVideoElement | null {
+    if (typeof document === 'undefined' || !this.stage) return null;
+    if (this.externalVideo) this.releaseExternalVideo();
+    this.token += 1;
+    this.stopTick();
+    this.clearTransitionTimers();
+    const old = this.player;
+    this.player = null;
+    if (old) {
+      try {
+        void old.pause().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.discardPlayers();
+    try {
+      this.stage.replaceChildren();
+    } catch {
+      /* ignore */
+    }
+    const video = document.createElement('video');
+    video.className = 'drama-video drama-video-visible';
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.preload = 'auto';
+    video.controls = false;
+    video.disablePictureInPicture = false;
+    video.style.width = '100%';
+    video.style.height = '100%';
+    video.style.display = 'block';
+    video.style.objectFit = this.ratio;
+    this.stage.appendChild(video);
+    this.externalVideo = video;
+    this.loading = false;
+    this.loaded = true;
+    this.playing = false;
+    this.endedValue = false;
+    this.pendingSeekMs = null;
+    this.seekPromise = null;
+    this.playPromise = null;
+    this.failed = false;
+    this.canPlayFired = false;
+    this.durationValue = 0;
+    this.currentValue = 0;
+    this.bindExternalVideoEvents(video);
+    try {
+      video.playbackRate = this.rateValue;
+    } catch {
+      /* ignore */
+    }
+    this.applyVolume();
+    this.layout();
+    return video;
+  }
+
+  private bindExternalVideoEvents(video: HTMLVideoElement): void {
+    const add = (type: string, listener: EventListener) => {
+      video.addEventListener(type, listener);
+      this.externalListeners.push([type, listener]);
+    };
+    add('play', () => {
+      this.playing = true;
+      this.endedValue = false;
+      this.emit('play');
+      this.handlers.onPlay?.();
+    });
+    add('playing', () => {
+      this.playing = true;
+      this.emit('playing');
+    });
+    add('pause', () => {
+      this.playing = false;
+      this.emit('pause');
+      this.handlers.onPause?.();
+    });
+    add('timeupdate', () => {
+      this.currentValue = video.currentTime || 0;
+      this.emit('timeupdate');
+      this.handlers.onTimeUpdate?.();
+    });
+    add('durationchange', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        this.durationValue = video.duration;
+      }
+      this.emit('durationchange');
+    });
+    add('loadedmetadata', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) this.durationValue = video.duration;
+      if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+      this.emit('loadedmetadata');
+      this.handlers.onLoadedMetadata?.();
+    });
+    add('resize', () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+    });
+    add('canplay', () => {
+      this.canPlayFired = true;
+      this.emit('canplay');
+      this.handlers.onCanPlay?.();
+    });
+    add('seeking', () => this.emit('seeking'));
+    add('seeked', () => {
+      this.currentValue = video.currentTime || 0;
+      this.emit('seeked');
+    });
+    add('waiting', () => this.emit('waiting'));
+    add('ended', () => {
+      this.playing = false;
+      this.endedValue = true;
+      this.emit('pause');
+      this.emit('ended');
+      this.emitTimeUpdate();
+      this.handlers.onEnded?.();
+    });
+    add('error', () => {
+      this.emit('error');
+      this.handlers.onError?.();
+    });
+  }
+
+  /** 退出全剧模式：解绑并移除外部托管的 video，恢复 controller 对分集播放器的正常控制。 */
+  releaseExternalVideo(): void {
+    const video = this.externalVideo;
+    if (!video) return;
+    this.token += 1;
+    for (const [type, listener] of this.externalListeners) {
+      try {
+        video.removeEventListener(type, listener);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.externalListeners = [];
+    try {
+      video.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (video.parentElement) video.parentElement.removeChild(video);
+    } catch {
+      /* ignore */
+    }
+    try {
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      /* ignore */
+    }
+    this.externalVideo = null;
+    this.loading = false;
+    this.loaded = false;
+    this.playing = false;
+    this.endedValue = false;
+    this.pendingSeekMs = null;
+    this.seekPromise = null;
+    this.playPromise = null;
+    this.failed = false;
+    this.canPlayFired = false;
+    this.durationValue = 0;
+    this.currentValue = 0;
+    if (this.stage) {
+      try {
+        this.stage.replaceChildren();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   attach(host: HTMLElement, stage: HTMLElement) {
@@ -797,10 +1591,12 @@ export class DramaMediaController implements DramaMediaElement {
   setRatio(value: DramaRatio) {
     if (value === this.ratio) return;
     this.ratio = value;
+    if (this.externalVideo) this.externalVideo.style.objectFit = value;
     this.layout();
   }
 
   unload() {
+    if (this.externalVideo) this.releaseExternalVideo();
     this.token += 1;
     this.stopTick();
     this.clearTransitionTimers();
@@ -832,6 +1628,7 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   load(): void {
+    if (this.externalVideo) return;
     const token = ++this.token;
     this.stopTick();
     this.clearTransitionTimers();
@@ -845,6 +1642,7 @@ export class DramaMediaController implements DramaMediaElement {
       this.handlers.onPause?.();
     }
     const old = this.player;
+    const reusable = pipPlayer || this.reusablePlayer(old);
     this.player = null;
     if (old) void old.pause().catch(() => undefined);
     this.loading = true;
@@ -861,11 +1659,19 @@ export class DramaMediaController implements DramaMediaElement {
     this.seekPromise = null;
     this.playPromise = null;
     this.handlers.onTranscodeProgress?.(null);
-    if (pipPlayer) {
-      void this.reloadInPlace(token, pipPlayer);
+    if (reusable) {
+      // 普通切集/换档与系统原生 PiP 一样原地复用同一个 <video>：
+      // 不再每次新建元素、滑屏 380ms 和延迟销毁旧节点。
+      void this.reloadInPlace(token, reusable);
       return;
     }
     void this.openSource(token, this.source);
+  }
+
+  private reusablePlayer(player: NativeVideoPlayer | null): NativeVideoPlayer | null {
+    if (!player || !this.stage || !this.players.has(player)) return null;
+    if (player.video.parentElement !== this.stage) return null;
+    return player;
   }
 
   private pictureInPicturePlayer(): NativeVideoPlayer | null {
@@ -887,11 +1693,12 @@ export class DramaMediaController implements DramaMediaElement {
       return;
     }
     try {
-      player.clearListeners();
       this.player = player;
       this.players.add(player);
       this.revealedPlayers.add(player);
       this.playerDirections.set(player, this.slideDirection);
+      // 复用路径不需要滑屏过渡，直接把其他残留节点同步退场，保留当前 video 可见。
+      this.cleanupOldPlayers(player);
       const video = player.video;
       video.classList.remove(
         'drama-video-enter-up',
@@ -900,6 +1707,7 @@ export class DramaMediaController implements DramaMediaElement {
         'drama-video-leave-down',
       );
       video.classList.add('drama-video-visible');
+      player.clearListeners();
       this.bindPlayerEvents(player, token);
       const loadTask = player.load(this.source);
       this.playerLoads.set(player, loadTask.then(() => undefined, () => undefined));
@@ -913,7 +1721,8 @@ export class DramaMediaController implements DramaMediaElement {
       this.loading = false;
       this.syncDurationFromPlayer();
       this.applyVolume();
-      if (this.rateValue !== 1) player.setPlaybackRate(this.rateValue);
+      // 原地复用也要恢复倍速/音量/静音与现有画面比例（controller.ratio 由 layout 沿用）。
+      player.setPlaybackRate(this.rateValue);
       this.layout();
       this.emit('durationchange');
       this.emit('loadedmetadata');
@@ -936,6 +1745,15 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   async play(): Promise<void> {
+    if (this.externalVideo) {
+      this.wantPlaying = true;
+      try {
+        await this.externalVideo.play();
+      } catch {
+        /* autoplay blocked */
+      }
+      return;
+    }
     if (!this.source) return;
     this.wantPlaying = true;
     if (this.loading || !this.loaded || !this.player) {
@@ -948,6 +1766,14 @@ export class DramaMediaController implements DramaMediaElement {
   pause(): void {
     this.pendingPlay = false;
     this.wantPlaying = false;
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.pause();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     const player = this.player;
     if (!player || !this.loaded) return;
     let status = 0;
@@ -1026,7 +1852,7 @@ export class DramaMediaController implements DramaMediaElement {
       this.loading = false;
       this.syncDurationFromPlayer();
       this.applyVolume();
-      if (this.rateValue !== 1) player.setPlaybackRate(this.rateValue);
+      player.setPlaybackRate(this.rateValue);
       this.layout();
       this.emit('durationchange');
       this.emit('loadedmetadata');
@@ -1244,6 +2070,18 @@ export class DramaMediaController implements DramaMediaElement {
 
   private seek(seconds: number) {
     if (!Number.isFinite(seconds)) return;
+    if (this.externalVideo) {
+      const video = this.externalVideo;
+      const max = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number.MAX_SAFE_INTEGER;
+      const next = Math.min(max, Math.max(0, seconds));
+      this.currentValue = next;
+      try {
+        video.currentTime = next;
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     const max = this.durationValue > 0 ? this.durationValue : Number.MAX_SAFE_INTEGER;
     const next = Math.min(max, Math.max(0, seconds));
     const targetMs = Math.max(0, Math.round(next * 1000));
@@ -1322,6 +2160,15 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   private applyVolume() {
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.muted = this.mutedValue;
+        this.externalVideo.volume = this.mutedValue ? 0 : this.volumeValue;
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     if (!this.player || !this.loaded) return;
     try {
       this.player.setVolume(this.mutedValue ? 0 : this.volumeValue);

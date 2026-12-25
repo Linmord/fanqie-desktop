@@ -18,8 +18,8 @@ emcc "$HERE/transcode.c" \
   -sEXPORT_ES6=1 \
   -sEXPORT_NAME=createBvc2Core \
   -sENVIRONMENT=worker \
-  -sEXPORTED_FUNCTIONS=_malloc,_free,_bvc2_transcode \
-  -sEXPORTED_RUNTIME_METHODS=FS \
+  -sEXPORTED_FUNCTIONS=_malloc,_free,_bvc2_transcode,_bvc2_stream_open,_bvc2_stream_pump,_bvc2_stream_provide,_bvc2_stream_need_start,_bvc2_stream_need_end,_bvc2_stream_output_ptr,_bvc2_stream_output_len,_bvc2_stream_output_consume,_bvc2_stream_duration,_bvc2_stream_position,_bvc2_stream_width,_bvc2_stream_height,_bvc2_stream_has_audio,_bvc2_stream_close \
+  -sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,ccall \
   -sALLOW_MEMORY_GROWTH=1 \
   -sINITIAL_MEMORY=134217728 \
   -sMAXIMUM_MEMORY=1073741824 \

@@ -1,10 +1,29 @@
 import type { DramaResolution } from '@/types';
+import { readAuthToken } from './ws.ts';
 
 /** 从 1080p / 540P / 4K 这类标签里取高度；取不到时按 0 处理。 */
 export function resolutionHeight(label: string): number {
   const match = String(label || '').match(/(\d{3,4})/);
   if (match) return Number(match[1]);
   return /4k/i.test(label) ? 2160 : 0;
+}
+
+let nativeHevcSupport: boolean | null = null;
+
+/**
+ * 浏览器是否支持原生 HEVC（hvc1）播放。
+ * 全模块共用同一份缓存结果：流地址 hevc=0/1 选档与转码判断必须一致。
+ */
+export function nativeHevcPlaybackSupported(): boolean {
+  if (nativeHevcSupport != null) return nativeHevcSupport;
+  if (typeof document === 'undefined') return false;
+  try {
+    const video = document.createElement('video');
+    nativeHevcSupport = !!video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+  } catch {
+    nativeHevcSupport = false;
+  }
+  return nativeHevcSupport;
 }
 
 const VVC_CODECS = new Set(['vvc', 'vvc1', 'vvc2', 'vvc3', 'h266', 'bvc2', 'bytevc2']);
@@ -153,16 +172,60 @@ export function latchDramaStreamQuality(
  * 播放流地址只由锁定的档位决定，与分辨率列表是否已补齐无关。
  * 否则未缓存新剧起播后补回分辨率列表时，同一集的 src 会从无参变成带 ?q=，
  * 原生 video 会重新加载并从开头重播。
+ *
+ * 在线流一律带 hevc=0/1 参数（与后端 /drama-stream 选档契约一致）：
+ * hevc=1 表示浏览器原生支持 HEVC，后端优先选免转码编码；
+ * hevc=0 表示不支持，后端优先选 H.264，避免前端拿到 HEVC 后再整集转码。
  */
 export function dramaStreamUrl(
   videoId: string,
   lockedQuality: string,
   online = true,
+  nativeHevc: boolean = nativeHevcPlaybackSupported(),
 ): string {
   const id = String(videoId || '').trim();
   if (!id) return '';
   const path = `/drama-stream/${encodeURIComponent(id)}`;
+  if (!online) return path;
   const quality = String(lockedQuality || '').trim();
-  if (!online || !quality) return path;
-  return `${path}?q=${encodeURIComponent(quality)}`;
+  const hevc = nativeHevc ? '1' : '0';
+  if (!quality) return `${path}?hevc=${hevc}`;
+  return `${path}?q=${encodeURIComponent(quality)}&hevc=${hevc}`;
+}
+
+/**
+ * 给媒体/接口 URL 拼上鉴权 `token` query 参数（后端对 drama-* 路由带 token 放行）。
+ * 拿不到 token 或 URL 已带 token 时原样返回，不破坏已有相对地址与测试断言。
+ */
+export function withDramaAuthToken(url: string, token: string = readAuthToken()): string {
+  const raw = String(url || '');
+  if (!raw) return raw;
+  const trimmed = String(token || '').trim();
+  if (!trimmed) return raw;
+  const hashIndex = raw.indexOf('#');
+  const base = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
+  const hash = hashIndex >= 0 ? raw.slice(hashIndex) : '';
+  if (/(?:[?&])token=/.test(base)) return raw;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}token=${encodeURIComponent(trimmed)}${hash}`;
+}
+
+/** 从 /drama-stream 地址里取回 videoId，用于判断是否同集换源。 */
+export function dramaStreamVideoId(url: string): string {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  let pathname = raw;
+  try {
+    pathname = new URL(raw, 'http://localhost').pathname;
+  } catch {
+    /* keep raw */
+  }
+  const prefix = '/drama-stream/';
+  if (!pathname.startsWith(prefix)) return '';
+  const segment = pathname.slice(prefix.length).split('/')[0] || '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
