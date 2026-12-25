@@ -523,6 +523,237 @@ export function offsetFmp4Tfdt(
   return out;
 }
 
+const INIT_VISUAL_ENTRY_TYPES = new Set(['avc1', 'avc3', 'hvc1', 'hev1', 'vvc1', 'vvi1']);
+const INIT_AUDIO_ENTRY_TYPES = new Set(['mp4a', 'enca', 'ac-3', 'ec-3', 'Opus']);
+const INIT_IGNORED_STSD_CHILDREN = new Set(['free', 'skip', 'btrt']);
+
+function initSigPush(parts: Uint8Array[], type: string, payload: Uint8Array): void {
+  const out = new Uint8Array(8 + payload.length);
+  writeU32(out, 0, out.length);
+  out[4] = type.charCodeAt(0);
+  out[5] = type.charCodeAt(1);
+  out[6] = type.charCodeAt(2);
+  out[7] = type.charCodeAt(3);
+  out.set(payload, 8);
+  parts.push(out);
+}
+
+function initSigConcat(parts: Uint8Array[]): Uint8Array {
+  return concatBytes(parts);
+}
+
+function initFixedPayload(bytes: Uint8Array, box: BoxInfo): Uint8Array {
+  return bytes.subarray(box.start + box.headerSize, box.end);
+}
+
+function esdsSizeBytes(size: number): number[] {
+  const digits: number[] = [size & 0x7f];
+  size >>>= 7;
+  while (size > 0) {
+    digits.unshift(0x80 | (size & 0x7f));
+    size >>>= 7;
+  }
+  return digits;
+}
+
+function encodeEsdsDescriptor(tag: number, content: Uint8Array): Uint8Array {
+  const sizeBytes = esdsSizeBytes(content.length);
+  const out = new Uint8Array(1 + sizeBytes.length + content.length);
+  out[0] = tag;
+  out.set(sizeBytes, 1);
+  out.set(content, 1 + sizeBytes.length);
+  return out;
+}
+
+function normalizeEsdsDescriptors(bytes: Uint8Array, start: number, end: number): Uint8Array | null {
+  const parts: Uint8Array[] = [];
+  let pos = start;
+  while (pos < end) {
+    const tag = bytes[pos];
+    pos += 1;
+    let size = 0;
+    let count = 0;
+    let done = false;
+    while (pos < end && count < 4) {
+      const b = bytes[pos];
+      pos += 1;
+      size = (size << 7) | (b & 0x7f);
+      count += 1;
+      if ((b & 0x80) === 0) {
+        done = true;
+        break;
+      }
+    }
+    if (!done) return null;
+    const descStart = pos;
+    const descEnd = descStart + size;
+    if (descEnd > end) return null;
+    let content: Uint8Array;
+    if (tag === 0x03) {
+      if (descEnd - descStart < 3) return null;
+      const flags = bytes[descStart + 2];
+      let nestedStart = descStart + 3;
+      if (flags & 0x80) nestedStart += 2;
+      if (flags & 0x40) {
+        if (nestedStart >= descEnd) return null;
+        nestedStart += 1 + bytes[nestedStart];
+      }
+      if (flags & 0x20) nestedStart += 2;
+      if (nestedStart > descEnd) return null;
+      const nested = normalizeEsdsDescriptors(bytes, nestedStart, descEnd);
+      if (!nested) return null;
+      content = concatBytes([bytes.slice(descStart, nestedStart), nested]);
+    } else if (tag === 0x04) {
+      // DecoderConfigDescriptor: 对象类型 + 流类型 + bufferSize(5B) 后是 max/avgBitrate(8B)，
+      // 码率会随每集画面复杂度变化，不属于解码器初始化配置。
+      if (descEnd - descStart < 13) return null;
+      const nested = normalizeEsdsDescriptors(bytes, descStart + 13, descEnd);
+      if (!nested) return null;
+      content = concatBytes([bytes.slice(descStart, descStart + 5), nested]);
+    } else {
+      content = bytes.slice(descStart, descEnd);
+    }
+    parts.push(encodeEsdsDescriptor(tag, content));
+    pos = descEnd;
+  }
+  return pos === end ? concatBytes(parts) : null;
+}
+
+function normalizeEsdsPayload(payload: Uint8Array): Uint8Array {
+  if (payload.length < 5) return payload;
+  const norm = normalizeEsdsDescriptors(payload, 4, payload.length);
+  if (!norm) return payload;
+  return concatBytes([payload.slice(0, 4), norm]);
+}
+
+function normalizeStsdForInit(bytes: Uint8Array, stsd: BoxInfo): Uint8Array | null {
+  const payload = initFixedPayload(bytes, stsd);
+  if (payload.length < 8) return null;
+  const parts: Uint8Array[] = [payload.slice(0, 8)];
+  let offset = stsd.start + stsd.headerSize + 8;
+  while (offset + 8 <= stsd.end) {
+    const entry = readBox(bytes, offset, stsd.end);
+    if (!entry) return null;
+    const isVisual = INIT_VISUAL_ENTRY_TYPES.has(entry.type);
+    const isAudio = INIT_AUDIO_ENTRY_TYPES.has(entry.type);
+    const headerFields = isVisual ? 78 : isAudio ? 28 : 0;
+    let childStart = entry.start + entry.headerSize + headerFields;
+    if (!isVisual && !isAudio) {
+      // 未知 sample entry 无法区分固定头与子 box，保守纳入全部字节。
+      initSigPush(parts, entry.type, bytes.subarray(entry.start + entry.headerSize, entry.end));
+      offset = entry.end;
+      continue;
+    }
+    if (childStart > entry.end) return null;
+    initSigPush(parts, entry.type, bytes.subarray(entry.start + entry.headerSize, childStart));
+    let childParts: Uint8Array[] = [];
+    while (childStart + 8 <= entry.end) {
+      const child = readBox(bytes, childStart, entry.end);
+      if (!child) return null;
+      if (!INIT_IGNORED_STSD_CHILDREN.has(child.type)) {
+        const childPayload = bytes.subarray(child.start + child.headerSize, child.end);
+        initSigPush(childParts, child.type, child.type === 'esds' ? normalizeEsdsPayload(childPayload) : childPayload);
+      }
+      childStart = child.end;
+    }
+    if (childStart !== entry.end) return null;
+    parts.push(initSigConcat(childParts));
+    offset = entry.end;
+  }
+  if (offset !== stsd.end) return null;
+  return initSigConcat(parts);
+}
+
+function normalizeTrakForInit(bytes: Uint8Array, trak: BoxInfo): Uint8Array | null {
+  const tkhd = findChild(bytes, trak.start + trak.headerSize, trak.end, 'tkhd');
+  const mdia = findChild(bytes, trak.start + trak.headerSize, trak.end, 'mdia');
+  if (!tkhd || !mdia) return null;
+  const tkhdPayload = initFixedPayload(bytes, tkhd);
+  if (tkhdPayload.length < 84) return null;
+  const tkhdVersion = tkhdPayload[0];
+  const trackIdOffset = tkhdVersion === 1 ? 20 : 12;
+  if (trackIdOffset + 4 > tkhdPayload.length) return null;
+  const parts: Uint8Array[] = [];
+  initSigPush(parts, 'tkhd', concatBytes([
+    tkhdPayload.slice(0, 4),
+    tkhdPayload.slice(trackIdOffset, trackIdOffset + 4),
+    tkhdPayload.slice(tkhdPayload.length - 60),
+  ]));
+  const hdlr = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'hdlr');
+  const mdhd = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'mdhd');
+  const minf = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'minf');
+  if (!hdlr || !mdhd || !minf) return null;
+  const hdlrPayload = initFixedPayload(bytes, hdlr);
+  initSigPush(parts, 'hdlr', hdlrPayload.slice(0, 12));
+  const mdhdPayload = initFixedPayload(bytes, mdhd);
+  if (mdhdPayload.length < 24) return null;
+  const mdhdVersion = mdhdPayload[0];
+  const timescaleOffset = mdhdVersion === 1 ? 20 : 12;
+  if (timescaleOffset + 4 > mdhdPayload.length) return null;
+  initSigPush(parts, 'mdhd', concatBytes([
+    mdhdPayload.slice(0, 4),
+    mdhdPayload.slice(timescaleOffset, timescaleOffset + 4),
+    mdhdPayload.slice(mdhdPayload.length - 4),
+  ]));
+  const stbl = findChild(bytes, minf.start + minf.headerSize, minf.end, 'stbl');
+  const stsd = stbl ? findChild(bytes, stbl.start + stbl.headerSize, stbl.end, 'stsd') : null;
+  const stsdNorm = stsd ? normalizeStsdForInit(bytes, stsd) : null;
+  if (!stsdNorm) return null;
+  initSigPush(parts, 'stsd', stsdNorm);
+  return initSigConcat(parts);
+}
+
+function initCompatibilitySignature(bytes: Uint8Array): Uint8Array | null {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 16) return null;
+  const parts: Uint8Array[] = [];
+  let moov: BoxInfo | null = null;
+  let offset = 0;
+  while (offset + 8 <= bytes.length) {
+    const box = readBox(bytes, offset, bytes.length);
+    if (!box) return null;
+    if (box.type === 'ftyp') initSigPush(parts, 'ftyp', bytes.subarray(box.start + box.headerSize, box.end));
+    else if (box.type === 'moov') moov = box;
+    offset = box.end;
+  }
+  if (!moov) return null;
+  let sawTrack = false;
+  eachChild(bytes, moov.start + moov.headerSize, moov.end, (box) => {
+    if (box.type === 'trak') {
+      const norm = normalizeTrakForInit(bytes, box);
+      if (!norm) return;
+      sawTrack = true;
+      initSigPush(parts, 'trak', norm);
+    } else if (box.type === 'mvex') {
+      eachChild(bytes, box.start + box.headerSize, box.end, (child) => {
+        // trex 携带 trackId/默认样本描述；mehd 等时长字段不参与兼容判断。
+        if (child.type === 'trex') {
+          initSigPush(parts, 'trex', bytes.subarray(child.start + child.headerSize, child.end));
+        }
+      });
+    }
+  });
+  if (!sawTrack) return null;
+  return initSigConcat(parts);
+}
+
+/**
+ * 判断两段 fMP4 init 是否可复用同一 SourceBuffer 已有的初始化段。
+ * 只比较解码配置相关字段（ftyp、trak/tkhd 轨道与几何、mdhd timescale、hdlr、
+ * stsd 子配置与 mvex/trex）；忽略每集都会变化的创建/修改/时长、edts/elst、
+ * free/skip/padding、btrt 以及 esds 内 max/avgBitrate 码率字段。跨集跳过
+ * 重复 init append，避免硬件解码器因同一配置被重新初始化而等待下一个关键帧。
+ */
+export function fmp4InitCompatible(a: Uint8Array, b: Uint8Array): boolean {
+  if (!a || !b || a.length === 0 || b.length === 0) return false;
+  const sigA = initCompatibilitySignature(a);
+  const sigB = initCompatibilitySignature(b);
+  if (!sigA || !sigB || sigA.length !== sigB.length) return false;
+  for (let i = 0; i < sigA.length; i += 1) {
+    if (sigA[i] !== sigB[i]) return false;
+  }
+  return true;
+}
+
 export function transcodeProgressPercent(seconds: number, duration: number): number {
   if (!(duration > 0) || !Number.isFinite(seconds)) return 0;
   const fraction = Math.max(0, Math.min(1, seconds / duration));

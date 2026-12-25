@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   Fmp4BoxSplitter,
   STREAM_HIGH_WATER_SEC,
+  fmp4InitCompatible,
   STREAM_LOW_WATER_SEC,
   bufferedAheadSeconds,
   bufferedEndSeconds,
@@ -377,4 +378,115 @@ test('offsetFmp4Tfdt 极端负偏移钳制到 0 不回绕，Fmp4BoxSplitter 拒�
 
   const splitter = new Fmp4BoxSplitter();
   assert.throws(() => splitter.push(new Uint8Array(65 * 1024 * 1024)), /超出大小上限/);
+});
+
+function putU32(bytes, offset, value) {
+  bytes[offset] = (value >>> 24) & 0xff;
+  bytes[offset + 1] = (value >>> 16) & 0xff;
+  bytes[offset + 2] = (value >>> 8) & 0xff;
+  bytes[offset + 3] = value & 0xff;
+}
+
+function makeCompatTrak({
+  trackId = 1,
+  timescale = 15360,
+  handler = 'vide',
+  entry = 'avc1',
+  config = [1, 0x64, 0x00, 0x28, 0xff, 0xe0, 0x00],
+  duration = 1000,
+  bitrate = 100000,
+  freeSize = 0,
+  withEdts = false,
+} = {}) {
+  const tkhd = new Uint8Array(84);
+  putU32(tkhd, 12, trackId);
+  putU32(tkhd, 20, duration);
+  putU32(tkhd, 76, 640 << 16);
+  putU32(tkhd, 80, 360 << 16);
+  const mdhd = new Uint8Array(24);
+  putU32(mdhd, 12, timescale);
+  putU32(mdhd, 16, duration);
+  mdhd[22] = 0x55;
+  mdhd[23] = 0xc4;
+  const hdlr = new Uint8Array(20);
+  hdlr.set(ascii(handler), 8);
+  const configBox = entry === 'avc1'
+    ? box('avcC', new Uint8Array(config))
+    : box('esds', new Uint8Array(config));
+  const sample = box(
+    entry,
+    new Uint8Array(entry === 'avc1' ? 78 : 28),
+    box('free', new Uint8Array(freeSize)),
+    box('btrt', u32(0), u32(bitrate), u32(bitrate)),
+    configBox,
+  );
+  const stsd = box('stsd', new Uint8Array(4), u32(1), sample);
+  const mdia = box('mdia', box('mdhd', mdhd), box('hdlr', hdlr), box('minf', box('stbl', stsd)));
+  const prefix = withEdts ? [box('edts', box('elst', new Uint8Array(4), u32(1), u32(1000), u32(1024), u32(1 << 16)))] : [];
+  return box('trak', box('tkhd', tkhd), ...prefix, mdia);
+}
+
+function makeEsdsPayload(bitrate) {
+  const maxRate = bitrate >>> 0;
+  const avgRate = Math.max(0, maxRate - 1000) >>> 0;
+  return [
+    0, 0, 0, 0,
+    0x03, 0x19, 0x00, 0x02, 0x00,
+    0x04, 0x14, 0x40, 0x15, 0x00, 0x00, 0x00,
+    (maxRate >>> 24) & 0xff, (maxRate >>> 16) & 0xff, (maxRate >>> 8) & 0xff, maxRate & 0xff,
+    (avgRate >>> 24) & 0xff, (avgRate >>> 16) & 0xff, (avgRate >>> 8) & 0xff, avgRate & 0xff,
+    0x05, 0x02, 0x11, 0x90,
+    0x06, 0x01, 0x02,
+  ];
+}
+
+function makeCompatInit({
+  audio = true,
+  videoTimescale = 15360,
+  audioTimescale = 44100,
+  duration = 1000,
+  videoConfig = [1, 0x64, 0x00, 0x28, 0xff, 0xe0, 0x00],
+  audioConfig = null,
+  bitrate = 100000,
+  freeSize = 0,
+  withEdts = false,
+  withTrex = true,
+} = {}) {
+  const video = makeCompatTrak({
+    trackId: 1, timescale: videoTimescale, handler: 'vide', entry: 'avc1',
+    config: videoConfig, duration, bitrate, freeSize, withEdts,
+  });
+  const tracks = [video];
+  let trex = new Uint8Array(0);
+  let trex2 = new Uint8Array(0);
+  if (audio) {
+    tracks.push(makeCompatTrak({
+      trackId: 2, timescale: audioTimescale, handler: 'soun', entry: 'mp4a',
+      config: audioConfig ?? makeEsdsPayload(bitrate), duration, bitrate, freeSize, withEdts,
+    }));
+    trex = box('trex', new Uint8Array(4), u32(2), u32(1), u32(0), u32(0));
+    trex2 = u32(1);
+  }
+  const mvhd = box('mvhd', new Uint8Array(4), u32(0), u32(0), u32(1000), u32(duration));
+  const mvex = withTrex ? box('mvex', box('trex', new Uint8Array(4), u32(1), u32(1), u32(0), u32(0)), audio ? trex : trex2) : new Uint8Array(0);
+  const ftyp = box('ftyp', ascii('isom'), u32(0), ascii('isom'), ascii('iso6'), ascii('mp41'));
+  return concat([ftyp, box('moov', mvhd, ...tracks, mvex)]);
+}
+
+test('fmp4InitCompatible 忽略每集时长/elst/填充/码率差异，保留解码配置差异', () => {
+  const base = makeCompatInit();
+  const nextEpisode = makeCompatInit({
+    duration: 158640, bitrate: 880000, freeSize: 48, withEdts: true,
+  });
+  assert.equal(fmp4InitCompatible(base, base), true);
+  assert.equal(fmp4InitCompatible(base, nextEpisode), true);
+  assert.equal(fmp4InitCompatible(nextEpisode, base), true);
+
+  assert.equal(fmp4InitCompatible(base, makeCompatInit({ videoConfig: [1, 0x4d, 0x40, 0x1f, 0xff, 0xe0, 0x00] })), false);
+  assert.equal(fmp4InitCompatible(base, makeCompatInit({ audioConfig: [1, 2, 3, 5] })), false);
+  assert.equal(fmp4InitCompatible(base, makeCompatInit({ videoTimescale: 12800 })), false);
+  assert.equal(fmp4InitCompatible(base, makeCompatInit({ audioTimescale: 48000 })), false);
+  assert.equal(fmp4InitCompatible(base, makeCompatInit({ audio: false })), false);
+  assert.equal(fmp4InitCompatible(base, new Uint8Array(0)), false);
+  assert.equal(fmp4InitCompatible(base, ascii('not-an-mp4')), false);
 });
