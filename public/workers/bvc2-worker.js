@@ -84,7 +84,7 @@ async function runOffline(message) {
       encode | 0,
     );
     if (rc < 0) {
-      throw new Error(`WASM 转码失败 (${rc})`);
+      throw new Error(transcodeErrorMessage('WASM 转码失败', rc));
     }
     const output = core.FS.readFile('/work/out.mp4');
     const buffer = output.buffer.slice(output.byteOffset, output.byteOffset + output.byteLength);
@@ -98,6 +98,13 @@ async function runOffline(message) {
   } catch (err) {
     self.postMessage({ type: 'error', id, message: errText(err) });
   }
+}
+
+function transcodeErrorMessage(prefix, rc) {
+  if (rc === -48 || rc === -542398533) {
+    return `${prefix}：设备内存不足，无法转码该 1080p VVC 分集 (${rc})`;
+  }
+  return `${prefix} (${rc})`;
 }
 
 function errText(err) {
@@ -444,7 +451,7 @@ async function executeStream(job) {
       if (installed.has(idx) || !core) continue;
       const bytes = pageCache.get(idx);
       if (!bytes || bytes.length <= 0) continue;
-      const ptr = core._malloc(bytes.length);
+      const ptr = core._malloc(bytes.length) >>> 0;
       if (!ptr) throw new Error('WASM 内存分配失败');
       try {
         core.HEAPU8.set(bytes, ptr);
@@ -552,7 +559,7 @@ async function executeStream(job) {
       for (;;) {
         const length = core._bvc2_stream_output_len();
         if (length <= 0) break;
-        const ptr = core._bvc2_stream_output_ptr();
+        const ptr = core._bvc2_stream_output_ptr() >>> 0;
         const bytes = core.HEAPU8.slice(ptr, ptr + length);
         core._bvc2_stream_output_consume(length);
         const chunks = splitter.push(bytes);
@@ -710,7 +717,7 @@ async function executeStream(job) {
           retry = true;
           break;
         }
-        throw new Error(`WASM 流式转码失败 (${rc})`);
+        throw new Error(transcodeErrorMessage('WASM 流式转码失败', rc));
       }
       if (job.cancelled) return;
       if (retry) continue;
