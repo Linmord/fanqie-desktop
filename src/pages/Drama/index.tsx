@@ -81,8 +81,16 @@ import {
 } from '@/services/dramaPipLogic';
 import {
   DramaMediaController,
+  nativeHevcPlaybackSupported,
   type DramaMediaElement,
 } from '@/services/dramaMedia';
+import {
+  DramaSeriesEngine,
+  buildSeriesTimeline,
+  type SeriesEngineState,
+  type SeriesEpisode,
+} from '@/services/dramaSeriesPlayer';
+import type { DramaPlayMode } from '@/services/playbackPrefs';
 import {
   applyOptimisticEpisodeData,
   isCurrentEpisodeSwitch,
@@ -248,6 +256,21 @@ function readQuality(): string {
 
 function writeQuality(quality: string) {
   writeDramaQualityPreference(quality);
+}
+
+/** 全剧模式播放列表：按集数升序，duration 缺失按 0 占位（后续由 init 头真实时长修正）。 */
+function toSeriesEpisodes(d: DramaPlay | null | undefined): SeriesEpisode[] {
+  if (!d) return [];
+  return (d.episodes || [])
+    .filter((ep) => !!ep.videoId)
+    .map((ep, i) => ({
+      videoId: ep.videoId,
+      index: Number.isFinite(Number(ep.index)) && Number(ep.index) > 0 ? Number(ep.index) : i + 1,
+      duration: Number(ep.duration) || 0,
+      needUnlock: !!ep.needUnlock,
+      title: ep.title || '',
+    }))
+    .sort((a, b) => a.index - b.index);
 }
 
 // 剧↔原著映射缓存：从原著页返回时先用缓存把原著条显示回来，后台再刷新；刷新失败/返回空也不冲掉已有的条
@@ -501,6 +524,18 @@ export default function Drama() {
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [shortcutTipsOpen, setShortcutTipsOpen] = useState(false);
   const [autoNext, setAutoNext] = useState(() => readDramaPlayerPrefs().autoNext);
+  // 全剧无缝长片模式（方案 A）：单 video + 单条全剧时间轴，默认分集不改变老行为
+  const [playMode, setPlayMode] = useState<DramaPlayMode>(() => readDramaPlayerPrefs().playMode);
+  const [seriesActive, setSeriesActive] = useState(false);
+  const seriesActiveRef = useRef(false);
+  const [seriesState, setSeriesState] = useState<SeriesEngineState | null>(null);
+  const seriesStateRef = useRef<SeriesEngineState | null>(null);
+  const [seriesUnlockIndex, setSeriesUnlockIndex] = useState<number | null>(null);
+  const [seriesError, setSeriesError] = useState('');
+  const seriesEngineRef = useRef<DramaSeriesEngine | null>(null);
+  const seriesEngineSeriesRef = useRef('');
+  const seriesStateSnapshotRef = useRef<SeriesEngineState | null>(null);
+  const [seriesReloadNonce, setSeriesReloadNonce] = useState(0);
   // 全屏布局：页内全屏只铺满播放页；播放器全屏还切窗体全屏。
   // 最窄宽度自动全屏只合成 effective*，不改手动位，拉宽即恢复。
   const [fullscreen, setFullscreen] = useState(false);
@@ -811,15 +846,18 @@ export default function Drama() {
     const videoEl = videoRef.current?.getVideoElement?.() ?? null;
     const liveSnap = useDramaPip.getState().snapshot;
     const sameEpisode = liveSnap?.seriesId === (data.seriesId || seriesId) && liveSnap?.videoId === data.videoId;
-    const liveTime = videoEl && Number.isFinite(videoEl.currentTime)
-      ? videoEl.currentTime
-      : (videoRef.current?.currentTime || 0);
+    const series = seriesActiveRef.current ? seriesStateRef.current : null;
+    const liveTime = series
+      ? series.localTime
+      : (videoEl && Number.isFinite(videoEl.currentTime)
+        ? videoEl.currentTime
+        : (videoRef.current?.currentTime || 0));
     // 播放器已被拆掉（离开页面卸载中）时退到上一拍写下的快照进度，避免从头播。
     const time = liveTime > 0 ? liveTime : (sameEpisode ? (liveSnap?.time || 0) : 0);
     return {
       seriesId: data.seriesId || seriesId,
-      videoId: data.videoId,
-      index: data.index,
+      videoId: series ? (series.episodeVideoId || data.videoId) : data.videoId,
+      index: series ? (series.episodeNumber || data.index) : data.index,
       title: data.title,
       time,
       playing: typeof playingOverride === 'boolean' ? playingOverride : (!!videoEl && !videoEl.paused && !videoEl.ended),
@@ -840,6 +878,8 @@ export default function Drama() {
 
   const enterInPagePip = useCallback(() => {
     if (pipMode) return;
+    // 全剧模式由单个 MSE video 承载连续时间轴，页内浮窗（独立分集播放器）暂不接管。
+    if (seriesActiveRef.current) return;
     // 原生画中画（桌面壳窗口 / 浏览器原生视频 PiP）正在播时不叠页内浮窗，避免双播。
     if (nativePipActiveRef.current || videoPipActiveRef.current) return;
     const snap = buildPipSnapshot();
@@ -924,6 +964,8 @@ export default function Drama() {
     lastRestoredPipSeq = pipSeq;
     inPagePipEnteredRef.current = false;
     useDramaPip.getState().setSavedView(null);
+    // 全剧模式由引擎维护同一 video 的全局进度，不被浮窗快照的分集进度覆盖。
+    if (seriesActiveRef.current) return;
     setPortrait(savedView.portrait);
     writePortrait(seriesId, savedView.portrait);
     setFullscreen(savedView.fullscreen);
@@ -1770,29 +1812,30 @@ export default function Drama() {
     }
   }, [data?.index, data?.videoId, theater]);
 
-  const persistWatch = useCallback((time: number, force = false) => {
-    if (!data) return;
+  const persistWatchTarget = useCallback((videoId: string, index: number, time: number, force = false) => {
+    if (!data || !videoId) return;
     const now = Date.now();
     if (!force && now - lastSave.current < 3000) return;
     lastSave.current = now;
-    writeProgress(seriesId, { videoId: data.videoId, index: data.index, time });
+    const totalCount = data.episodeCount || data.episodes.length;
+    writeProgress(seriesId, { videoId, index, time });
     rememberDramaWatch({
       seriesId,
       title: data.title,
       cover: data.cover,
       intro: data.intro,
-      index: data.index,
-      total: data.episodeCount || data.episodes.length,
-      videoId: data.videoId,
+      index,
+      total: totalCount,
+      videoId,
       time,
     });
     if (useBookshelf.getState().isInShelf(seriesId)) {
       void useBookshelf.getState().updateProgress(
         seriesId,
-        data.videoId,
-        `第${data.index}集`,
-        data.index - 1,
-        data.episodeCount || data.episodes.length,
+        videoId,
+        `第${index}集`,
+        index - 1,
+        totalCount,
       ).catch(() => undefined);
     }
     if (!loggedIn) return;
@@ -1801,33 +1844,50 @@ export default function Drama() {
     lastCloudSave.current = now;
     const episodes = data.episodes || [];
     const currentDuration =
-      Number(episodes.find((episode) => episode.videoId === data.videoId)?.duration) ||
+      Number(episodes.find((episode) => episode.videoId === videoId)?.duration) ||
       Number(videoRef.current?.duration) ||
       0;
     const before = episodes
-      .filter((episode) => episode.index < data.index)
+      .filter((episode) => episode.index < index)
       .reduce((sum, episode) => sum + (Number(episode.duration) || 0), 0);
     const all = episodes.reduce((sum, episode) => sum + (Number(episode.duration) || 0), 0);
     const totalSec =
-      all || currentDuration * Math.max(1, data.episodeCount || episodes.length);
+      all || currentDuration * Math.max(1, totalCount);
     api
       .updateVideoCloudProgress(
         seriesId,
-        data.videoId,
-        data.index,
+        videoId,
+        index,
         Math.round(time * 1000),
         Math.round((before + time) * 1000),
         Math.round(totalSec * 1000),
-        data.episodeCount || episodes.length,
+        totalCount,
       )
       .catch(() => undefined);
   }, [data, seriesId, loggedIn]);
+
+  const persistWatch = useCallback((time: number, force = false) => {
+    if (!data) return;
+    persistWatchTarget(data.videoId, data.index, time, force);
+  }, [data, persistWatchTarget]);
 
   // 换集：重新要一次播放地址（每次地址都不同，过期也不怕）
   const playEpisode = useCallback(
     (videoId: string) => {
       const current = dataRef.current;
       if (!videoId || !current) return;
+      // 全剧模式：任何“切集”都变成在全剧时间轴上 seek 到该集起点，不销毁播放器。
+      if (seriesActiveRef.current && seriesEngineRef.current) {
+        const target = (current.episodes || []).find((item) => item.videoId === videoId);
+        if (!target) return;
+        if (target.needUnlock) {
+          setError('这一集要解锁才能看');
+          return;
+        }
+        setError('');
+        void seriesEngineRef.current.seekEpisode(videoId, 0);
+        return;
+      }
       // 已经在目标集（含乐观切集已生效）时不再重复触发 load。
       if (videoId === current.videoId) return;
       const targetEpisode = (current.episodes || []).find((item) => item.videoId === videoId);
@@ -1921,12 +1981,236 @@ export default function Drama() {
     const current = episodes.find((episode) => episode.videoId === data?.videoId);
     if (!episodes.length || !current) return false;
     if (episodes.some((episode) => episode.index > current.index)) return false;
-    const v = videoRef.current;
-    if (v) persistWatch(v.currentTime, true);
+    const seriesState = seriesActiveRef.current ? seriesStateRef.current : null;
+    if (seriesState) {
+      persistWatchTarget(seriesState.episodeVideoId, seriesState.episodeNumber, seriesState.episodeDuration || seriesState.localTime, true);
+    } else {
+      const v = videoRef.current;
+      if (v) persistWatch(v.currentTime, true);
+    }
     autoFirstSeriesRef.current = nextId;
     nav(`/drama/${encodeURIComponent(nextId)}`);
     return true;
-  }, [data?.episodes, data?.videoId, nav, nextSeason, persistWatch, seriesId]);
+  }, [data?.episodes, data?.videoId, nav, nextSeason, persistWatch, persistWatchTarget, seriesId]);
+
+  // 全剧无缝模式：销毁引擎并（可选）回到分集播放器，保留当前集与集内进度。
+  const stopSeriesMode = useCallback((opts?: {
+    resumeEpisode?: boolean;
+    targetVideoId?: string;
+    targetTime?: number;
+  }) => {
+    const engine = seriesEngineRef.current;
+    const state = seriesStateRef.current;
+    seriesEngineRef.current = null;
+    seriesEngineSeriesRef.current = '';
+    seriesActiveRef.current = false;
+    seriesStateRef.current = null;
+    seriesStateSnapshotRef.current = null;
+    setSeriesActive(false);
+    setSeriesState(null);
+    setSeriesUnlockIndex(null);
+    setSeriesError('');
+    if (engine) {
+      try { engine.dispose(); } catch { /* ignore */ }
+    }
+    mediaController.releaseExternalVideo();
+    if (!opts?.resumeEpisode) return;
+    const cur = dataRef.current;
+    if (!cur) return;
+    const allEpisodes = cur.episodes || [];
+    let videoId = opts.targetVideoId || state?.episodeVideoId || cur.videoId;
+    let target = allEpisodes.find((ep) => ep.videoId === videoId);
+    let localTime = Math.max(0, opts.targetTime ?? state?.localTime ?? 0);
+    if (!videoId || !target || target.needUnlock) {
+      // 停在未解锁集时回退到上一个已解锁集末尾，避免切回分集后无源可放。
+      const pos = allEpisodes.findIndex((ep) => ep.videoId === videoId);
+      let fallback: (typeof allEpisodes)[number] | undefined;
+      for (let i = (pos >= 0 ? pos - 1 : allEpisodes.length - 1); i >= 0; i -= 1) {
+        if (!allEpisodes[i].needUnlock) { fallback = allEpisodes[i]; break; }
+      }
+      if (!fallback) return;
+      videoId = fallback.videoId;
+      target = fallback;
+      localTime = Math.max(0, Number(fallback.duration) || 0);
+    }
+    pendingSeekRef.current = localTime > 0.05 ? localTime : null;
+    savedRef.current = null;
+    watchTick.current = 0;
+    if (cur.videoId !== videoId) {
+      const next = applyOptimisticEpisodeData(cur, videoId, playbackQuality, online);
+      dataRef.current = next;
+      setData(next);
+    }
+    loadedStreamRef.current = '';
+    setPreparing(true);
+    setVideoError('');
+    setSeriesReloadNonce((value) => value + 1);
+  }, [mediaController, playbackQuality, online]);
+
+  // 全剧无缝模式：以当前季全部分集初始化引擎，从 startGlobal（默认当前集+集内进度）起播。
+  const startSeriesMode = useCallback((opts?: { startGlobal?: number; quality?: string; autoPlay?: boolean }) => {
+    const cur = dataRef.current;
+    if (!cur) return;
+    const episodes = toSeriesEpisodes(cur);
+    if (!episodes.length) return;
+    const timeline = buildSeriesTimeline(episodes);
+    const quality = opts?.quality ?? playbackQuality ?? effectiveQuality ?? '';
+    let startGlobal = opts?.startGlobal;
+    if (startGlobal == null) {
+      const idx = timeline.episodes.findIndex((ep) => ep.videoId === cur.videoId);
+      const el = videoRef.current?.getVideoElement?.() ?? null;
+      const live = el && Number.isFinite(el.currentTime) ? Math.max(0, el.currentTime) : 0;
+      const saved = savedRef.current;
+      const savedIdx = saved ? timeline.episodes.findIndex((ep) => ep.videoId === saved.videoId) : -1;
+      const savedTime = saved && savedIdx >= 0 ? Math.max(0, saved.time || 0) : 0;
+      const savedDuration = savedIdx >= 0 ? (timeline.episodes[savedIdx].duration || 0) : 0;
+      const savedUsable = !!(saved && savedIdx >= 0 && savedTime > 3
+        && (savedDuration <= 0 || savedTime < savedDuration - 3));
+      if (idx >= 0 && live > 0.05) {
+        startGlobal = timeline.episodes[idx].start + live;
+      } else if (savedUsable && savedIdx >= 0) {
+        startGlobal = timeline.episodes[savedIdx].start + savedTime;
+      } else if (idx >= 0) {
+        startGlobal = timeline.episodes[idx].start + live;
+      } else {
+        startGlobal = 0;
+      }
+    }
+    const old = seriesEngineRef.current;
+    if (old) {
+      seriesEngineRef.current = null;
+      try { old.dispose(); } catch { /* ignore */ }
+    }
+    const targetSeries = cur.seriesId || seriesId;
+    seriesActiveRef.current = true;
+    seriesEngineSeriesRef.current = targetSeries;
+    setSeriesActive(true);
+    setSeriesUnlockIndex(null);
+    setSeriesError('');
+    setError('');
+    setVideoError('');
+    setPreparing(false);
+    setSwitching(false);
+    setWasmProgress(null);
+    window.clearTimeout(prewarmTimerRef.current);
+    pendingSeekRef.current = null;
+    loadedStreamRef.current = '';
+    const video = mediaController.takeOverExternalVideo();
+    if (!video) {
+      seriesActiveRef.current = false;
+      seriesEngineSeriesRef.current = '';
+      setSeriesActive(false);
+      setSeriesError('全剧模式初始化失败：播放器未就绪');
+      return;
+    }
+    const engine: DramaSeriesEngine = new DramaSeriesEngine({
+      video,
+      episodes,
+      seriesId: targetSeries,
+      quality,
+      hevc: nativeHevcPlaybackSupported(),
+      startTime: Math.max(0, startGlobal),
+      autoPlay: opts?.autoPlay !== false,
+      onState: (state) => {
+        if (seriesEngineRef.current !== engine) return;
+        seriesStateRef.current = state;
+        const prev = seriesStateSnapshotRef.current;
+        if (!prev
+          || prev.episodeIndex !== state.episodeIndex
+          || prev.unlockIndex !== state.unlockIndex
+          || prev.playing !== state.playing
+          || prev.ended !== state.ended
+          || prev.buffering !== state.buffering
+          || Math.abs(prev.duration - state.duration) > 0.05
+          || Math.abs(prev.globalTime - state.globalTime) >= 0.25) {
+          seriesStateSnapshotRef.current = state;
+          setSeriesState(state);
+        }
+        setSeriesUnlockIndex((prevUnlock) => (prevUnlock === state.unlockIndex ? prevUnlock : state.unlockIndex));
+      },
+      onEpisodeChange: (_episodeIndex, ep) => {
+        if (seriesEngineRef.current !== engine) return;
+        const latest = dataRef.current;
+        if (!latest || latest.videoId === ep.videoId) return;
+        const next = applyOptimisticEpisodeData(latest, ep.videoId, quality, online);
+        dataRef.current = next;
+        setData(next);
+      },
+      onNeedUnlock: (episodeIndex) => {
+        if (seriesEngineRef.current !== engine) return;
+        setSeriesUnlockIndex(episodeIndex);
+      },
+      onEnded: () => {
+        if (seriesEngineRef.current !== engine) return;
+        const state = seriesStateRef.current;
+        if (state) persistWatchTarget(state.episodeVideoId, state.episodeNumber, state.episodeDuration || state.localTime, true);
+      },
+      onError: (error) => {
+        if (seriesEngineRef.current !== engine) return;
+        setSeriesError(humanizeError(error, '全剧播放出错'));
+      },
+    });
+    seriesEngineRef.current = engine;
+    void engine.start().catch((error) => {
+      if (seriesEngineRef.current !== engine) return;
+      if (error && (error as { name?: string }).name === 'AbortError') return;
+      setSeriesError(humanizeError(error as Error, '全剧起播失败'));
+    });
+  }, [mediaController, playbackQuality, effectiveQuality, seriesId, online, persistWatchTarget]);
+
+  const handleTogglePlayMode = useCallback(() => {
+    const next: DramaPlayMode = playMode === 'series' ? 'episode' : 'series';
+    patchDramaPlayerPrefs({ playMode: next });
+    setPlayMode(next);
+  }, [playMode]);
+
+  // 全剧模式进度上报：停在未解锁集边界时，进度记在上一集末尾，不写到未解锁集上。
+  const persistSeriesWatch = useCallback((force = false) => {
+    const series = seriesStateRef.current;
+    if (!series) return;
+    const eps = toSeriesEpisodes(dataRef.current);
+    const locked = series.unlockIndex != null;
+    const epIdx = locked ? Math.max(0, series.unlockIndex! - 1) : series.episodeIndex;
+    const ep = eps[epIdx];
+    if (!ep) return;
+    const time = locked ? (ep.duration || series.localTime) : series.localTime;
+    persistWatchTarget(ep.videoId, ep.index, time, force);
+  }, [persistWatchTarget]);
+
+  // 全剧模式开关：切换时保留当前集与集内进度无缝衔接；首屏若偏好为全剧则按进度自动进入。
+  useEffect(() => {
+    if (!data) {
+      if (seriesActiveRef.current) stopSeriesMode();
+      return;
+    }
+    if (pipMode) return;
+    const curSeries = data.seriesId || seriesId;
+    if (playMode === 'series') {
+      if (!seriesActiveRef.current) {
+        startSeriesMode();
+      } else if (seriesEngineSeriesRef.current !== curSeries) {
+        stopSeriesMode();
+        startSeriesMode();
+      }
+    } else if (seriesActiveRef.current) {
+      stopSeriesMode({ resumeEpisode: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playMode, data?.seriesId, data?.videoId, pipMode, seriesReloadNonce]);
+
+  // 离开页面卸载时销毁全剧引擎并释放外部托管的 video。
+  useEffect(() => () => {
+    const engine = seriesEngineRef.current;
+    seriesEngineRef.current = null;
+    seriesEngineSeriesRef.current = '';
+    seriesActiveRef.current = false;
+    seriesStateRef.current = null;
+    seriesStateSnapshotRef.current = null;
+    if (engine) {
+      try { engine.dispose(); } catch { /* ignore */ }
+    }
+    mediaController.releaseExternalVideo();
+  }, [mediaController]);
 
   dataRef.current = data;
   seriesIdRef.current = seriesId;
@@ -2269,6 +2553,8 @@ export default function Drama() {
     const v = videoRef.current;
     const saved = savedRef.current;
     if (!v || !data) return;
+    // 全剧模式的外部 video 由引擎负责 seek/恢复，这里不能按分集逻辑处理全局 currentTime。
+    if (seriesActiveRef.current) return;
     if (pendingSeekRef.current != null) {
       v.currentTime = pendingSeekRef.current;
       pendingSeekRef.current = null;
@@ -2293,13 +2579,18 @@ export default function Drama() {
     });
     setQuality(next);
     writeQuality(next);
+    if (seriesActiveRef.current) {
+      const globalTime = seriesStateRef.current?.globalTime ?? (Number.isFinite(curTime) ? curTime : 0);
+      startSeriesMode({ startGlobal: globalTime, quality: next });
+      return;
+    }
     // 同步给独立画中画窗口：它那边同集换源并 seek 回当前进度。
     if (!pipMode && nativePipBridge) {
       (window as unknown as { goPipCommand?: (payload: string) => void }).goPipCommand?.(
         JSON.stringify({ type: 'prefs', quality: next }),
       );
     }
-  }, [data?.videoId, resolutions, pipMode, nativePipBridge]);
+  }, [data?.videoId, resolutions, pipMode, nativePipBridge, startSeriesMode]);
 
   // 进度每 3 秒落一次盘，别给 localStorage 添麻烦。
   // 同时按实际播放墙钟累计观看时长，发送评论时回传 watch_duration。
@@ -2315,20 +2606,25 @@ export default function Drama() {
     } else {
       watchTick.current = now;
     }
-    persistWatch(v.currentTime);
+    if (seriesActiveRef.current) {
+      persistSeriesWatch();
+    } else {
+      persistWatch(v.currentTime);
+    }
   };
 
   // 换集或首次进页后进入「准备中」，能播了再收起来
   const currentVideoId = data?.videoId;
   useEffect(() => {
     if (!currentVideoId) return;
+    if (seriesActiveRef.current) return;
     setPreparing(true);
     setVideoError('');
   }, [currentVideoId]);
 
   // 准备进度：/drama-stream 首次会下载并解密片源，轮询后端真实百分比
   useEffect(() => {
-    if (!currentVideoId || switching || !preparing) {
+    if (!currentVideoId || switching || !preparing || seriesActiveRef.current) {
       setPrepProgress(null);
       return;
     }
@@ -2366,6 +2662,7 @@ export default function Drama() {
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !currentVideoId || !videoSrc) return;
+    if (seriesActiveRef.current) return;
     if (loadedStreamRef.current === videoSrc) return;
     const sameEpisode = !!loadedStreamRef.current &&
       dramaStreamVideoId(loadedStreamRef.current) === currentVideoId;
@@ -2384,7 +2681,7 @@ export default function Drama() {
     } catch {
       /* 自动播放被拦时用户点一下播放键即可 */
     }
-  }, [currentVideoId, mediaController, videoSrc]);
+  }, [currentVideoId, mediaController, videoSrc, seriesReloadNonce]);
 
   // 浏览器原生视频 PiP 的进出状态：跟随 <video> 的 enter/leave 事件，按钮 active 与图标同步；
   // 用户在系统/浏览器小窗上点关闭时，主播放器仍在同一元素上，当前集/进度/播放态自然延续。
@@ -2462,7 +2759,7 @@ export default function Drama() {
   }, [data?.videoId, seriesId]);
 
   const schedulePrewarm = useCallback(() => {
-    if (!data || prewarmKeyRef.current === data.videoId) return;
+    if (!data || seriesActiveRef.current || prewarmKeyRef.current === data.videoId) return;
     const future = data.episodes.find((episode) => episode.index > data.index && !episode.needUnlock);
     const nextSeasonId = nextSeason?.seriesId || '';
     // 本季最后一集没有下一集可预热，改预热下一季首集（服务端 DramaPlay 会顺带备好其第二集）
@@ -2489,6 +2786,10 @@ export default function Drama() {
       if (at < 0) return false;
       const target = data.episodes[at + dir];
       if (!target) return dir > 0 ? goNextSeason() : false;
+      if (seriesActiveRef.current && seriesEngineRef.current) {
+        void seriesEngineRef.current.seekEpisode(target.videoId, 0);
+        return true;
+      }
       if (target.needUnlock) return false;
       playEpisode(target.videoId);
       return true;
@@ -2955,6 +3256,10 @@ export default function Drama() {
     setShortcutTipsOpen(false);
     if (!episodeVideoId) return;
     if (browsingSeasonId === currentSeriesId) {
+      if (seriesActiveRef.current && seriesEngineRef.current) {
+        void seriesEngineRef.current.seekEpisode(episodeVideoId, 0);
+        return;
+      }
       if (episodeVideoId !== data?.videoId) playEpisode(episodeVideoId);
       return;
     }
@@ -2967,6 +3272,8 @@ export default function Drama() {
   const onEnded = () => {
     watchTick.current = 0;
     syncMediaPlaybackState();
+    // 全剧模式：整部剧结束由引擎 onEnded 处理，不触发分集自动下一集。
+    if (seriesActiveRef.current) return;
     if (nextEpisode) {
       if (!nextEpisode.needUnlock && readDramaPlayerPrefs().autoNext) {
         playEpisode(nextEpisode.videoId);
@@ -2983,6 +3290,7 @@ export default function Drama() {
 
   const onMediaError = () => {
     if (!data) return;
+    if (seriesActiveRef.current) return;
     if (!useBackup && data.backupUrl) {
       pendingSeekRef.current = mediaController.currentTime;
       setUseBackup(true);
@@ -3018,6 +3326,7 @@ export default function Drama() {
       onCanPlay: () => {
         setWasmProgress(null);
         setPreparing(false);
+        if (seriesActiveRef.current) return;
         schedulePrewarm();
         if (!data || episodeIntroShownRef.current === data.videoId) return;
         episodeIntroShownRef.current = data.videoId;
@@ -3043,6 +3352,10 @@ export default function Drama() {
       onPause: () => {
         watchTick.current = 0;
         syncMediaPlaybackState();
+        if (seriesActiveRef.current) {
+          persistSeriesWatch(true);
+          return;
+        }
         if (switching || preparing) return;
         const v = videoRef.current;
         if (v) persistWatch(v.currentTime, true);
@@ -3673,7 +3986,7 @@ export default function Drama() {
                 + (epState === 'failed' ? ' ep-failed' : '')
                 + (epState === 'downloading' ? ' ep-downloading' : '')
               }
-              disabled={ep.needUnlock}
+              disabled={ep.needUnlock && !seriesActive}
               title={
                 ep.needUnlock
                   ? '这一集要解锁才能看'
@@ -4036,6 +4349,117 @@ export default function Drama() {
                   <span>第 {episodeIntro.index} 集</span>
                 </div>
               )}
+              {seriesActive && (
+                <div className="drama-series-badge" role="status">
+                  全剧连播 · 第 {seriesState?.episodeNumber || data.index} / 共 {totalEpisodes} 集
+                  {seriesState?.episodeTitle ? ` · ${seriesState.episodeTitle}` : ''}
+                </div>
+              )}
+              {seriesActive && seriesUnlockIndex != null && (() => {
+                const eps = toSeriesEpisodes(data);
+                const ep = eps[seriesUnlockIndex];
+                if (!ep) return null;
+                return (
+                  <div
+                    className="drama-series-unlock"
+                    role="dialog"
+                    aria-label="剧集未解锁"
+                    onClick={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                  >
+                    <div className="drama-series-unlock-card">
+                      <p className="drama-series-unlock-title">第 {ep.index} 集需解锁后继续观看</p>
+                      {(error || seriesError) && <p className="drama-series-unlock-note">{seriesError || error}</p>}
+                      <div className="drama-series-unlock-actions">
+                        <button
+                          type="button"
+                          className="drama-series-unlock-btn primary"
+                          onClick={() => {
+                            setError('');
+                            setSeriesError('');
+                            playEpisode(ep.videoId);
+                          }}
+                        >
+                          去解锁
+                        </button>
+                        <button
+                          type="button"
+                          className="drama-series-unlock-btn"
+                          onClick={() => {
+                            setError('');
+                            setSeriesError('');
+                            const engine = seriesEngineRef.current;
+                            if (!engine) return;
+                            void engine.playNextUnlocked().then((idx) => {
+                              if (idx < 0) setSeriesError('后面没有可播放的剧集了');
+                            }).catch((err) => {
+                              setSeriesError(humanizeError(err as Error, '跳转失败'));
+                            });
+                          }}
+                        >
+                          播放下一已解锁集
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+              {seriesActive && seriesState?.ended && seriesUnlockIndex == null && (
+                <div
+                  className="drama-series-unlock"
+                  role="dialog"
+                  aria-label="本季已播完"
+                  onClick={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                >
+                  <div className="drama-series-unlock-card">
+                    <p className="drama-series-unlock-title">本季已播完</p>
+                    <div className="drama-series-unlock-actions">
+                      <button
+                        type="button"
+                        className="drama-series-unlock-btn primary"
+                        onClick={() => {
+                          const engine = seriesEngineRef.current;
+                          if (!engine) return;
+                          void engine.seekGlobal(0).then(() => engine.play());
+                        }}
+                      >
+                        重播本季
+                      </button>
+                      {nextSeason && (
+                        <button type="button" className="drama-series-unlock-btn" onClick={() => goNextSeason()}>
+                          播放下一季
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {seriesActive && seriesError && seriesUnlockIndex == null && !seriesState?.ended && (
+                <div
+                  className="drama-series-unlock"
+                  role="alert"
+                  onClick={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                >
+                  <div className="drama-series-unlock-card">
+                    <p className="drama-series-unlock-title">全剧播放出错</p>
+                    <p className="drama-series-unlock-note">{seriesError}</p>
+                    <div className="drama-series-unlock-actions">
+                      <button
+                        type="button"
+                        className="drama-series-unlock-btn primary"
+                        onClick={() => {
+                          patchDramaPlayerPrefs({ playMode: 'episode' });
+                          setPlayMode('episode');
+                        }}
+                      >
+                        切回分集播放
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               <DramaControls
                 videoRef={videoRef}
                 data={data}
@@ -4055,6 +4479,15 @@ export default function Drama() {
                 onToggleInPageFullscreen={toggleInPageFullscreen}
                 onTogglePortrait={togglePortraitMode}
                 onSwitch={(videoId) => playEpisode(videoId)}
+                seriesMode={seriesActive}
+                seriesVideoId={seriesState?.episodeVideoId || data.videoId}
+                seriesIndex={seriesState?.episodeNumber || data.index}
+                seriesTitle={seriesState?.episodeTitle || ''}
+                seriesEpisodeOffset={seriesState?.episodeStart || 0}
+                seriesTotalDuration={seriesState?.duration || 0}
+                onSeriesSeek={(sec) => { void seriesEngineRef.current?.seekGlobal(sec); }}
+                playMode={playMode}
+                onTogglePlayMode={handleTogglePlayMode}
                 onPlayingChange={setPlayingNow}
                 pinned={episodesOpen}
                 onPanelOpenChange={setPlayerPanelOpen}
@@ -4115,7 +4548,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                     className="drama-ep-rail-btn"
                     title="上一集"
                     aria-label="上一集"
-                    disabled={!prevEpisode || prevEpisode.needUnlock}
+                    disabled={!prevEpisode || (!seriesActive && prevEpisode.needUnlock)}
                     onClick={() => switchEpisodeByStep(-1)}
                   >
                     <UpOutlined />
@@ -4128,7 +4561,7 @@ onCommentOpenChange={setDanmakuRowOpen}
                     className="drama-ep-rail-btn"
                     title="下一集"
                     aria-label="下一集"
-                    disabled={(!nextEpisode && !nextSeason) || !!nextEpisode?.needUnlock}
+                    disabled={(!nextEpisode && !nextSeason) || (!seriesActive && !!nextEpisode?.needUnlock)}
                     onClick={() => switchEpisodeByStep(1)}
                   >
                     <DownOutlined />

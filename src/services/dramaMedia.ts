@@ -1240,6 +1240,8 @@ export class DramaMediaController implements DramaMediaElement {
   private cleanupTimer: number | undefined;
   private retiredPlayers = new WeakMap<NativeVideoPlayer, Promise<void>>();
   private playerLoads = new WeakMap<NativeVideoPlayer, Promise<void>>();
+  private externalVideo: HTMLVideoElement | null = null;
+  private externalListeners: Array<[string, EventListener]> = [];
   private source = '';
   private token = 0;
   private loading = false;
@@ -1283,6 +1285,10 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   get currentTime(): number {
+    if (this.externalVideo) {
+      const t = this.externalVideo.currentTime;
+      return Number.isFinite(t) && t >= 0 ? t : this.currentValue;
+    }
     if (this.pendingSeekMs != null) return this.pendingSeekMs / 1000;
     if (this.player && this.loaded) {
       try {
@@ -1300,14 +1306,20 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   get duration(): number {
+    if (this.externalVideo) {
+      const d = this.externalVideo.duration;
+      if (Number.isFinite(d) && d > 0) return d;
+    }
     return this.durationValue;
   }
 
   get paused(): boolean {
+    if (this.externalVideo) return this.externalVideo.paused;
     return !this.playing;
   }
 
   get ended(): boolean {
+    if (this.externalVideo) return this.externalVideo.ended;
     return this.endedValue;
   }
 
@@ -1319,7 +1331,15 @@ export class DramaMediaController implements DramaMediaElement {
     const next = clampRate(value);
     if (Math.abs(next - this.rateValue) < 0.0001) return;
     this.rateValue = next;
-    if (this.player && this.loaded) this.player.setPlaybackRate(next);
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.playbackRate = next;
+      } catch {
+        /* ignore */
+      }
+    } else if (this.player && this.loaded) {
+      this.player.setPlaybackRate(next);
+    }
   }
 
   get volume(): number {
@@ -1349,7 +1369,183 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   getVideoElement(): HTMLVideoElement | null {
-    return this.player?.video ?? null;
+    return this.externalVideo ?? this.player?.video ?? null;
+  }
+
+  /**
+   * 全剧长片模式接管：停掉分集 NativeVideoPlayer，在同一个 stage 挂一个新的
+   * <video> 作为外部托管元素。全剧播放期间由外部（DramaSeriesEngine）管理 src/MSE，
+   * 本 controller 只代理 UI 需要的播放控制与事件，避免双播放器抢音/抢事件。
+   */
+  takeOverExternalVideo(): HTMLVideoElement | null {
+    if (typeof document === 'undefined' || !this.stage) return null;
+    if (this.externalVideo) this.releaseExternalVideo();
+    this.token += 1;
+    this.stopTick();
+    this.clearTransitionTimers();
+    const old = this.player;
+    this.player = null;
+    if (old) {
+      try {
+        void old.pause().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.discardPlayers();
+    try {
+      this.stage.replaceChildren();
+    } catch {
+      /* ignore */
+    }
+    const video = document.createElement('video');
+    video.className = 'drama-video drama-video-visible';
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.preload = 'auto';
+    video.controls = false;
+    video.disablePictureInPicture = false;
+    video.style.width = '100%';
+    video.style.height = '100%';
+    video.style.display = 'block';
+    video.style.objectFit = this.ratio;
+    this.stage.appendChild(video);
+    this.externalVideo = video;
+    this.loading = false;
+    this.loaded = true;
+    this.playing = false;
+    this.endedValue = false;
+    this.pendingSeekMs = null;
+    this.seekPromise = null;
+    this.playPromise = null;
+    this.failed = false;
+    this.canPlayFired = false;
+    this.durationValue = 0;
+    this.currentValue = 0;
+    this.bindExternalVideoEvents(video);
+    try {
+      video.playbackRate = this.rateValue;
+    } catch {
+      /* ignore */
+    }
+    this.applyVolume();
+    this.layout();
+    return video;
+  }
+
+  private bindExternalVideoEvents(video: HTMLVideoElement): void {
+    const add = (type: string, listener: EventListener) => {
+      video.addEventListener(type, listener);
+      this.externalListeners.push([type, listener]);
+    };
+    add('play', () => {
+      this.playing = true;
+      this.endedValue = false;
+      this.emit('play');
+      this.handlers.onPlay?.();
+    });
+    add('playing', () => {
+      this.playing = true;
+      this.emit('playing');
+    });
+    add('pause', () => {
+      this.playing = false;
+      this.emit('pause');
+      this.handlers.onPause?.();
+    });
+    add('timeupdate', () => {
+      this.currentValue = video.currentTime || 0;
+      this.emit('timeupdate');
+      this.handlers.onTimeUpdate?.();
+    });
+    add('durationchange', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        this.durationValue = video.duration;
+      }
+      this.emit('durationchange');
+    });
+    add('loadedmetadata', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) this.durationValue = video.duration;
+      if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+      this.emit('loadedmetadata');
+      this.handlers.onLoadedMetadata?.();
+    });
+    add('resize', () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+    });
+    add('canplay', () => {
+      this.canPlayFired = true;
+      this.emit('canplay');
+      this.handlers.onCanPlay?.();
+    });
+    add('seeking', () => this.emit('seeking'));
+    add('seeked', () => {
+      this.currentValue = video.currentTime || 0;
+      this.emit('seeked');
+    });
+    add('waiting', () => this.emit('waiting'));
+    add('ended', () => {
+      this.playing = false;
+      this.endedValue = true;
+      this.emit('pause');
+      this.emit('ended');
+      this.emitTimeUpdate();
+      this.handlers.onEnded?.();
+    });
+    add('error', () => {
+      this.emit('error');
+      this.handlers.onError?.();
+    });
+  }
+
+  /** 退出全剧模式：解绑并移除外部托管的 video，恢复 controller 对分集播放器的正常控制。 */
+  releaseExternalVideo(): void {
+    const video = this.externalVideo;
+    if (!video) return;
+    this.token += 1;
+    for (const [type, listener] of this.externalListeners) {
+      try {
+        video.removeEventListener(type, listener);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.externalListeners = [];
+    try {
+      video.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (video.parentElement) video.parentElement.removeChild(video);
+    } catch {
+      /* ignore */
+    }
+    try {
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      /* ignore */
+    }
+    this.externalVideo = null;
+    this.loading = false;
+    this.loaded = false;
+    this.playing = false;
+    this.endedValue = false;
+    this.pendingSeekMs = null;
+    this.seekPromise = null;
+    this.playPromise = null;
+    this.failed = false;
+    this.canPlayFired = false;
+    this.durationValue = 0;
+    this.currentValue = 0;
+    if (this.stage) {
+      try {
+        this.stage.replaceChildren();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   attach(host: HTMLElement, stage: HTMLElement) {
@@ -1394,10 +1590,12 @@ export class DramaMediaController implements DramaMediaElement {
   setRatio(value: DramaRatio) {
     if (value === this.ratio) return;
     this.ratio = value;
+    if (this.externalVideo) this.externalVideo.style.objectFit = value;
     this.layout();
   }
 
   unload() {
+    if (this.externalVideo) this.releaseExternalVideo();
     this.token += 1;
     this.stopTick();
     this.clearTransitionTimers();
@@ -1429,6 +1627,7 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   load(): void {
+    if (this.externalVideo) return;
     const token = ++this.token;
     this.stopTick();
     this.clearTransitionTimers();
@@ -1545,6 +1744,15 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   async play(): Promise<void> {
+    if (this.externalVideo) {
+      this.wantPlaying = true;
+      try {
+        await this.externalVideo.play();
+      } catch {
+        /* autoplay blocked */
+      }
+      return;
+    }
     if (!this.source) return;
     this.wantPlaying = true;
     if (this.loading || !this.loaded || !this.player) {
@@ -1557,6 +1765,14 @@ export class DramaMediaController implements DramaMediaElement {
   pause(): void {
     this.pendingPlay = false;
     this.wantPlaying = false;
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.pause();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     const player = this.player;
     if (!player || !this.loaded) return;
     let status = 0;
@@ -1853,6 +2069,18 @@ export class DramaMediaController implements DramaMediaElement {
 
   private seek(seconds: number) {
     if (!Number.isFinite(seconds)) return;
+    if (this.externalVideo) {
+      const video = this.externalVideo;
+      const max = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Number.MAX_SAFE_INTEGER;
+      const next = Math.min(max, Math.max(0, seconds));
+      this.currentValue = next;
+      try {
+        video.currentTime = next;
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     const max = this.durationValue > 0 ? this.durationValue : Number.MAX_SAFE_INTEGER;
     const next = Math.min(max, Math.max(0, seconds));
     const targetMs = Math.max(0, Math.round(next * 1000));
@@ -1931,6 +2159,15 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   private applyVolume() {
+    if (this.externalVideo) {
+      try {
+        this.externalVideo.muted = this.mutedValue;
+        this.externalVideo.volume = this.mutedValue ? 0 : this.volumeValue;
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     if (!this.player || !this.loaded) return;
     try {
       this.player.setVolume(this.mutedValue ? 0 : this.volumeValue);

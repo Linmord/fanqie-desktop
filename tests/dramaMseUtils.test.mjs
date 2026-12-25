@@ -9,7 +9,10 @@ import {
   bufferedEndSeconds,
   isTimeBuffered,
   nextStreamFlowState,
+  offsetFmp4Tfdt,
   parseFmp4InitInfo,
+  parseFmp4TrackTimescales,
+  parseFmp4TrackTimescalesDetailed,
   transcodeProgressPercent,
 } from '../src/services/dramaMseUtils.ts';
 
@@ -153,4 +156,214 @@ test('buffered 区间工具与进度百分比', () => {
   assert.equal(transcodeProgressPercent(6, 12), 50);
   assert.equal(transcodeProgressPercent(0, 0), 0);
   assert.equal(transcodeProgressPercent(20, 12), 100);
+});
+
+
+function u64(value) {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(value), false);
+  return out;
+}
+
+function readBoxType(bytes, offset) {
+  return String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+}
+
+function readBoxSize(bytes, offset) {
+  return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
+}
+
+function makeTrak({ trackId, timescale, handler, sampleEntry }) {
+  // tkhd v0: version+flags(4) creation(4) modification(4) trackId(4) ... 补齐 24 字节 payload
+  const tkhd = box('tkhd', new Uint8Array(4), u32(0), u32(0), u32(trackId), new Uint8Array(8));
+  // mdhd v0: version+flags(4) creation(4) modification(4) timescale(4) duration(4)
+  const mdhd = box('mdhd', new Uint8Array(4), u32(0), u32(0), u32(timescale), u32(0));
+  // hdlr: version+flags(4) pre_defined(4) handler_type(4) reserved(12) name
+  const hdlr = box('hdlr', new Uint8Array(4), u32(0), ascii(handler), new Uint8Array(12), new Uint8Array([0]));
+  const stsd = box('stsd', new Uint8Array(4), u32(1), box(sampleEntry, new Uint8Array(16)));
+  const stbl = box('stbl', stsd);
+  const minf = box('minf', stbl);
+  const mdia = box('mdia', mdhd, hdlr, minf);
+  return box('trak', tkhd, mdia);
+}
+
+function makeTrackedInit({ videoTimescale = 90000, audioTimescale = 48000 } = {}) {
+  const ftyp = box('ftyp', ascii('isom'), u32(0), ascii('isom'));
+  const video = makeTrak({ trackId: 1, timescale: videoTimescale, handler: 'vide', sampleEntry: 'avc1' });
+  const audio = makeTrak({ trackId: 2, timescale: audioTimescale, handler: 'soun', sampleEntry: 'mp4a' });
+  return concat([ftyp, box('moov', video, audio)]);
+}
+
+function makeTfdtV0(value) {
+  return box('tfdt', new Uint8Array([0, 0, 0, 0]), u32(value));
+}
+
+function makeTfdtV1(value) {
+  return box('tfdt', new Uint8Array([1, 0, 0, 0]), u64(value));
+}
+
+function makeTraf(trackId, tfdtBox, extra = new Uint8Array(0)) {
+  const tfhd = box('tfhd', new Uint8Array([0, 0, 0, 0]), u32(trackId));
+  return box('traf', tfhd, tfdtBox, extra);
+}
+
+function makeMoofSegment(trafs, mdatFill = 0x5a) {
+  return concat([box('moof', ...trafs), box('mdat', new Uint8Array(32).fill(mdatFill))]);
+}
+
+function findChildBox(bytes, parentStart, parentSize, type) {
+  const end = parentStart + parentSize;
+  let offset = parentStart;
+  while (offset + 8 <= end) {
+    const size = readBoxSize(bytes, offset);
+    if (size < 8) break;
+    if (readBoxType(bytes, offset) === type) return { offset, size };
+    offset += size;
+  }
+  return null;
+}
+
+function readTfdt(bytes, moofOffset) {
+  const moofSize = readBoxSize(bytes, moofOffset);
+  let offset = moofOffset + 8;
+  while (offset < moofOffset + moofSize) {
+    const size = readBoxSize(bytes, offset);
+    const type = readBoxType(bytes, offset);
+    if (type === 'traf') {
+      const tfdt = findChildBox(bytes, offset, size, 'tfdt');
+      if (tfdt) {
+        const payload = tfdt.offset + 8;
+        const version = bytes[payload];
+        if (version === 1) {
+          return { version, value: new DataView(bytes.buffer, bytes.byteOffset + payload + 4, 8).getBigUint64(0, false), size: tfdt.size };
+        }
+        return { version, value: new DataView(bytes.buffer, bytes.byteOffset + payload + 4, 4).getUint32(0, false), size: tfdt.size };
+      }
+    }
+    offset += size;
+  }
+  return null;
+}
+
+test('parseFmp4TrackTimescales 解析每轨 trackId/kind/timescale', () => {
+  const init = makeTrackedInit({ videoTimescale: 90000, audioTimescale: 48000 });
+  const detailed = parseFmp4TrackTimescalesDetailed(init);
+  assert.equal(detailed.video, 90000);
+  assert.equal(detailed.audio, 48000);
+  assert.deepEqual(detailed.tracks, [
+    { trackId: 1, kind: 'video', timescale: 90000 },
+    { trackId: 2, kind: 'audio', timescale: 48000 },
+  ]);
+  assert.deepEqual(parseFmp4TrackTimescales(init), { video: 90000, audio: 48000 });
+
+  const empty = box('ftyp', ascii('isom'), u32(0), ascii('isom'));
+  assert.deepEqual(parseFmp4TrackTimescales(empty), { video: 0, audio: 0 });
+});
+
+test('offsetFmp4Tfdt 按各轨 timescale 平移 v0 tfdt，音视频互不影响', () => {
+  const init = makeTrackedInit({ videoTimescale: 90000, audioTimescale: 48000 });
+  const timescales = parseFmp4TrackTimescalesDetailed(init);
+  const segment = makeMoofSegment([
+    makeTraf(1, makeTfdtV0(1000)),
+    makeTraf(2, makeTfdtV0(2000)),
+  ]);
+  const originalMdat = segment.slice(segment.length - 40);
+  const shifted = offsetFmp4Tfdt(segment, 10, timescales);
+  assert.notEqual(shifted, segment);
+  // moof 大小不变，mdat 原样保留
+  assert.equal(readBoxSize(shifted, 0), readBoxSize(segment, 0));
+  assert.deepEqual(shifted.slice(shifted.length - 40), originalMdat);
+  const moofSize = readBoxSize(shifted, 0);
+  const traf1 = findChildBox(shifted, 8, moofSize - 8, 'traf');
+  const traf2 = findChildBox(shifted, traf1.offset + traf1.size, moofSize - 8 - traf1.size, 'traf');
+  assert.ok(traf2);
+  // 直接按 traf 读 tfdt
+  const readTrafTfdt = (bytes, traf) => {
+    const tfdt = findChildBox(bytes, traf.offset + 8, traf.size - 8, 'tfdt');
+    const payload = tfdt.offset + 8;
+    return { version: bytes[payload], value: new DataView(bytes.buffer, bytes.byteOffset + payload + 4, 4).getUint32(0, false), size: tfdt.size };
+  };
+  assert.deepEqual(readTrafTfdt(shifted, traf1), { version: 0, value: 1000 + 900000, size: 16 });
+  assert.deepEqual(readTrafTfdt(shifted, traf2), { version: 0, value: 2000 + 480000, size: 16 });
+});
+
+test('offsetFmp4Tfdt 支持 v1 64 位 tfdt 并保持 moof/traf 大小正确', () => {
+  const init = makeTrackedInit();
+  const timescales = parseFmp4TrackTimescalesDetailed(init);
+  const segment = makeMoofSegment([
+    makeTraf(1, makeTfdtV1(1000000000n)),
+    makeTraf(2, makeTfdtV1(500000000n)),
+  ]);
+  const shifted = offsetFmp4Tfdt(segment, 12, timescales);
+  const moofSize = readBoxSize(shifted, 0);
+  assert.equal(moofSize, readBoxSize(segment, 0));
+  const traf1 = findChildBox(shifted, 8, moofSize - 8, 'traf');
+  const traf2 = findChildBox(shifted, traf1.offset + traf1.size, moofSize - 8 - traf1.size, 'traf');
+  const tfdt1 = findChildBox(shifted, traf1.offset + 8, traf1.size - 8, 'tfdt');
+  const tfdt2 = findChildBox(shifted, traf2.offset + 8, traf2.size - 8, 'tfdt');
+  const readV1 = (bytes, boxInfo) => {
+    const payload = boxInfo.offset + 8;
+    assert.equal(bytes[payload], 1);
+    return new DataView(bytes.buffer, bytes.byteOffset + payload + 4, 8).getBigUint64(0, false);
+  };
+  assert.equal(readV1(shifted, tfdt1), 1000000000n + 12n * 90000n);
+  assert.equal(readV1(shifted, tfdt2), 500000000n + 12n * 48000n);
+  assert.equal(tfdt1.size, 20);
+});
+
+test('offsetFmp4Tfdt v0 溢出时升级为 v1 并重建父 box 大小', () => {
+  const init = makeTrackedInit({ videoTimescale: 1000, audioTimescale: 1000 });
+  const timescales = parseFmp4TrackTimescalesDetailed(init);
+  const old = 0xfffffff0;
+  const segment = makeMoofSegment([makeTraf(1, makeTfdtV0(old))]);
+  const shifted = offsetFmp4Tfdt(segment, 0.1, timescales); // +100 units → 溢出 32 位
+  const oldMoof = readBoxSize(segment, 0);
+  const newMoof = readBoxSize(shifted, 0);
+  assert.equal(newMoof, oldMoof + 4);
+  assert.equal(shifted.length, segment.length + 4);
+  // traf 也要是新的更大尺寸
+  const traf = findChildBox(shifted, 8, newMoof - 8, 'traf');
+  assert.equal(traf.size, readBoxSize(shifted, 8));
+  const tfdt = findChildBox(shifted, traf.offset + 8, traf.size - 8, 'tfdt');
+  assert.equal(tfdt.size, 20);
+  const payload = tfdt.offset + 8;
+  assert.equal(shifted[payload], 1);
+  assert.equal(new DataView(shifted.buffer, shifted.byteOffset + payload + 4, 8).getBigUint64(0, false), BigInt(old) + 100n);
+  // mdat 原样跟在 moof 之后
+  assert.equal(readBoxType(shifted, newMoof), 'mdat');
+  assert.equal(readBoxSize(shifted, newMoof), readBoxSize(segment, oldMoof));
+});
+
+test('offsetFmp4Tfdt 缺省 timescales 兜底与 0/非法 delta 行为', () => {
+  const segment = makeMoofSegment([makeTraf(1, makeTfdtV0(0))]);
+  const shifted = offsetFmp4Tfdt(segment, 2, { video: 90000, audio: 48000 });
+  const moofSize = readBoxSize(shifted, 0);
+  const traf = findChildBox(shifted, 8, moofSize - 8, 'traf');
+  const tfdt = findChildBox(shifted, traf.offset + 8, traf.size - 8, 'tfdt');
+  assert.equal(new DataView(shifted.buffer, shifted.byteOffset + tfdt.offset + 12, 4).getUint32(0, false), 180000);
+  const same = offsetFmp4Tfdt(segment, 0, { video: 90000, audio: 48000 });
+  assert.deepEqual(same, segment);
+  assert.notEqual(same, segment);
+  const noTimescale = offsetFmp4Tfdt(makeMoofSegment([makeTraf(7, makeTfdtV0(5))]), 1.5);
+  const nsMoof = readBoxSize(noTimescale, 0);
+  const nsTraf = findChildBox(noTimescale, 8, nsMoof - 8, 'traf');
+  const nsTfdt = findChildBox(noTimescale, nsTraf.offset + 8, nsTraf.size - 8, 'tfdt');
+  assert.equal(new DataView(noTimescale.buffer, noTimescale.byteOffset + nsTfdt.offset + 12, 4).getUint32(0, false), 5 + 1500);
+});
+
+test('offsetFmp4Tfdt 保留 moof 内非 traf 子 box 与多片段', () => {
+  const mfhd = box('mfhd', new Uint8Array([0, 0, 0, 0]), u32(1));
+  const seg1 = concat([box('moof', mfhd, makeTraf(1, makeTfdtV0(10))), box('mdat', new Uint8Array(8).fill(1))]);
+  const seg2 = concat([box('moof', mfhd, makeTraf(1, makeTfdtV0(20))), box('mdat', new Uint8Array(8).fill(2))]);
+  const both = concat([seg1, seg2]);
+  const shifted = offsetFmp4Tfdt(both, 4, { video: 1000, audio: 1000 });
+  assert.equal(shifted.length, both.length);
+  const moof1Size = readBoxSize(shifted, 0);
+  assert.equal(readBoxType(shifted, 8), 'mfhd');
+  const moof2Offset = moof1Size + 16;
+  const moof2Size = readBoxSize(shifted, moof2Offset);
+  const traf2 = findChildBox(shifted, moof2Offset + 8, moof2Size - 8, 'traf');
+  const tfdt2 = findChildBox(shifted, traf2.offset + 8, traf2.size - 8, 'tfdt');
+  assert.equal(new DataView(shifted.buffer, shifted.byteOffset + tfdt2.offset + 12, 4).getUint32(0, false), 20 + 4000);
+  assert.equal(readBoxType(shifted, moof2Offset + moof2Size), 'mdat');
 });

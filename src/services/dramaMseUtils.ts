@@ -282,6 +282,233 @@ export function isTimeBuffered(ranges: BufferedRangesLike | null | undefined, ti
   return false;
 }
 
+export interface Fmp4TrackTimescaleEntry {
+  trackId: number;
+  kind: 'video' | 'audio' | 'other';
+  timescale: number;
+}
+
+export interface Fmp4TrackTimescalesDetailed {
+  video: number;
+  audio: number;
+  tracks: Fmp4TrackTimescaleEntry[];
+}
+
+export interface Fmp4TrackTimescales {
+  video: number;
+  audio: number;
+}
+
+/** 从 fMP4 init（ftyp+moov）解析每条轨道的 track_ID、类型与 media timescale。 */
+export function parseFmp4TrackTimescalesDetailed(bytes: Uint8Array): Fmp4TrackTimescalesDetailed {
+  const tracks: Fmp4TrackTimescaleEntry[] = [];
+  let video = 0;
+  let audio = 0;
+  eachChild(bytes, 0, bytes.length, (top) => {
+    if (top.type !== 'moov') return;
+    eachChild(bytes, top.start + top.headerSize, top.end, (trak) => {
+      if (trak.type !== 'trak') return;
+      const tkhd = findChild(bytes, trak.start + trak.headerSize, trak.end, 'tkhd');
+      const mdia = findChild(bytes, trak.start + trak.headerSize, trak.end, 'mdia');
+      if (!mdia) return;
+      let trackId = tracks.length + 1;
+      if (tkhd && tkhd.end - tkhd.start >= tkhd.headerSize + 24) {
+        const payload = tkhd.start + tkhd.headerSize;
+        const version = bytes[payload];
+        trackId = version === 1 ? readU32(bytes, payload + 20) : readU32(bytes, payload + 12);
+      }
+      let kind: Fmp4TrackTimescaleEntry['kind'] = 'other';
+      const hdlr = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'hdlr');
+      if (hdlr && hdlr.end - hdlr.start >= hdlr.headerSize + 12) {
+        const handler = boxType(bytes, hdlr.start + hdlr.headerSize + 8);
+        if (handler === 'vide') kind = 'video';
+        else if (handler === 'soun') kind = 'audio';
+      }
+      if (kind === 'other') {
+        const minf = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'minf');
+        const stbl = minf ? findChild(bytes, minf.start + minf.headerSize, minf.end, 'stbl') : null;
+        const stsd = stbl ? findChild(bytes, stbl.start + stbl.headerSize, stbl.end, 'stsd') : null;
+        if (stsd) {
+          const entriesStart = stsd.start + stsd.headerSize + 8;
+          eachChild(bytes, entriesStart, stsd.end, (entry) => {
+            if (entry.type === 'avc1' || entry.type === 'avc3' || entry.type === 'hvc1' || entry.type === 'hev1') {
+              if (kind === 'other') kind = 'video';
+            } else if (entry.type === 'mp4a') {
+              if (kind === 'other') kind = 'audio';
+            }
+          });
+        }
+      }
+      let timescale = 0;
+      const mdhd = findChild(bytes, mdia.start + mdia.headerSize, mdia.end, 'mdhd');
+      if (mdhd && mdhd.end - mdhd.start >= mdhd.headerSize + 16) {
+        const payload = mdhd.start + mdhd.headerSize;
+        const version = bytes[payload];
+        const offset = version === 1 ? payload + 20 : payload + 12;
+        if (offset + 4 <= mdhd.end) timescale = readU32(bytes, offset);
+      }
+      if (timescale > 0) {
+        tracks.push({ trackId, kind, timescale });
+        if (kind === 'video' && !video) video = timescale;
+        if (kind === 'audio' && !audio) audio = timescale;
+      }
+    });
+  });
+  return { video, audio, tracks };
+}
+
+/** 解析视频轨与音频轨的 media timescale；没有对应轨道时为 0。 */
+export function parseFmp4TrackTimescales(bytes: Uint8Array): Fmp4TrackTimescales {
+  const detailed = parseFmp4TrackTimescalesDetailed(bytes);
+  return { video: detailed.video, audio: detailed.audio };
+}
+
+function writeU32(bytes: Uint8Array, offset: number, value: number): void {
+  bytes[offset] = (value >>> 24) & 0xff;
+  bytes[offset + 1] = (value >>> 16) & 0xff;
+  bytes[offset + 2] = (value >>> 8) & 0xff;
+  bytes[offset + 3] = value & 0xff;
+}
+
+function makeBoxBytes(type: string, payload: Uint8Array): Uint8Array {
+  const out = new Uint8Array(8 + payload.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, out.length);
+  out[4] = type.charCodeAt(0);
+  out[5] = type.charCodeAt(1);
+  out[6] = type.charCodeAt(2);
+  out[7] = type.charCodeAt(3);
+  out.set(payload, 8);
+  return out;
+}
+
+function rewriteTfdtPayload(payload: Uint8Array, deltaUnits: number): Uint8Array {
+  if (payload.length < 8) return payload;
+  const version = payload[0];
+  if (version === 0) {
+    const old = readU32(payload, 4);
+    const next = old + deltaUnits;
+    if (next >= 0 && next <= 0xffffffff) {
+      const out = payload.slice();
+      writeU32(out, 4, next);
+      return out;
+    }
+    // version 0 只有 32 位，溢出时升级为 version 1（64 位 baseMediaDecodeTime）。
+    const out = new Uint8Array(12);
+    out[0] = 1;
+    out[1] = payload[1];
+    out[2] = payload[2];
+    out[3] = payload[3];
+    new DataView(out.buffer).setBigUint64(4, BigInt(next), false);
+    return out;
+  }
+  if (payload.length < 12) return payload;
+  const out = payload.slice();
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const old = view.getBigUint64(4, false);
+  view.setBigUint64(4, old + BigInt(deltaUnits), false);
+  return out;
+}
+
+/**
+ * 把 fMP4 media segment 中每个 moof/traf/tfdt 的 baseMediaDecodeTime 平移 deltaSeconds。
+ * tfdt 的单位是各自 track 的 media timescale，所以必须传入从该集 init 解析出的
+ * `parseFmp4TrackTimescalesDetailed(initBytes)`（或 `{video, audio}`）。
+ * 缺失 timescales 时按 track_ID 1=视频、2=音频兜底；都没有则视作 1000。
+ * version 0 溢出 32 位时自动升为 version 1，并重建 tfdt/traf/moof 的 box 大小。
+ */
+export function offsetFmp4Tfdt(
+  bytes: Uint8Array,
+  deltaSeconds: number,
+  timescales?: Fmp4TrackTimescales | Fmp4TrackTimescalesDetailed,
+): Uint8Array {
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds === 0) return bytes.slice();
+  const detailed = timescales && 'tracks' in timescales ? timescales : null;
+  const basic = timescales && 'video' in timescales ? timescales : { video: 0, audio: 0 };
+  let trafOrdinal = 0;
+  const resolveTimescale = (trackId: number): number => {
+    if (detailed) {
+      const found = detailed.tracks.find((track) => track.trackId === trackId);
+      if (found) return found.timescale;
+      if (detailed.video > 0) return detailed.video;
+      if (detailed.audio > 0) return detailed.audio;
+    }
+    if (basic.video > 0 || basic.audio > 0) {
+      if (trackId === 1 && basic.video > 0) return basic.video;
+      if (trackId === 2 && basic.audio > 0) return basic.audio;
+      if (trafOrdinal === 0 && basic.video > 0) return basic.video;
+      if (basic.audio > 0) return basic.audio;
+      return basic.video;
+    }
+    return 1000;
+  };
+  const parts: Uint8Array[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const top = readBox(bytes, offset, bytes.length);
+    if (!top) {
+      parts.push(bytes.slice(offset));
+      break;
+    }
+    offset = top.end;
+    if (top.type !== 'moof') {
+      parts.push(bytes.slice(top.start, top.end));
+      continue;
+    }
+    const moofChildren: Uint8Array[] = [];
+    eachChild(bytes, top.start + top.headerSize, top.end, (child) => {
+      if (child.type !== 'traf') {
+        moofChildren.push(bytes.slice(child.start, child.end));
+        return;
+      }
+      const tfhd = findChild(bytes, child.start + child.headerSize, child.end, 'tfhd');
+      let trackId = trafOrdinal + 1;
+      if (tfhd && tfhd.end - tfhd.start >= tfhd.headerSize + 8) {
+        trackId = readU32(bytes, tfhd.start + tfhd.headerSize + 4);
+      }
+      const timescale = resolveTimescale(trackId);
+      const deltaUnits = Math.round(deltaSeconds * timescale);
+      trafOrdinal += 1;
+      const trafChildren: Uint8Array[] = [];
+      eachChild(bytes, child.start + child.headerSize, child.end, (grand) => {
+        if (grand.type === 'tfdt') {
+          const payload = bytes.slice(grand.start + grand.headerSize, grand.end);
+          trafChildren.push(makeBoxBytes('tfdt', rewriteTfdtPayload(payload, deltaUnits)));
+        } else {
+          trafChildren.push(bytes.slice(grand.start, grand.end));
+        }
+      });
+      let payloadLen = 0;
+      for (const part of trafChildren) payloadLen += part.length;
+      const trafPayload = new Uint8Array(payloadLen);
+      let cursor = 0;
+      for (const part of trafChildren) {
+        trafPayload.set(part, cursor);
+        cursor += part.length;
+      }
+      moofChildren.push(makeBoxBytes('traf', trafPayload));
+    });
+    let moofPayloadLen = 0;
+    for (const part of moofChildren) moofPayloadLen += part.length;
+    const moofPayload = new Uint8Array(moofPayloadLen);
+    let cursor = 0;
+    for (const part of moofChildren) {
+      moofPayload.set(part, cursor);
+      cursor += part.length;
+    }
+    parts.push(makeBoxBytes('moof', moofPayload));
+  }
+  let total = 0;
+  for (const part of parts) total += part.length;
+  const out = new Uint8Array(total);
+  let cursor = 0;
+  for (const part of parts) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
+}
+
 export function transcodeProgressPercent(seconds: number, duration: number): number {
   if (!(duration > 0) || !Number.isFinite(seconds)) return 0;
   const fraction = Math.max(0, Math.min(1, seconds / duration));

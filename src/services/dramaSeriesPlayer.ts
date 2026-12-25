@@ -1,0 +1,1567 @@
+/**
+ * 全剧无缝长片播放引擎（方案 A）。
+ *
+ * 一条全剧时间轴 = 各集时长累加；单个 <video> + 单个 MediaSource + 单个
+ * SourceBuffer（mode='segments'）从第 1 集连续 append 到最后一集：
+ * - 无损 remux 路径（H.264/浏览器原生支持编码）：后端 /drama-remux/<id>/segment
+ *   请求带 `base=<该集全局起点秒数>`，后端把全局 base 写进 tfdt，前端
+ *   timestampOffset 保持 0，segments 模式直接按 tfdt 放到全剧时间轴。
+ * - WASM 流式转码路径（VVC / MSE 不支持 remux codec）：worker 输出的片段 tfdt
+ *   是从 0 起的集内时间，append 前用 offsetFmp4Tfdt 按各轨 timescale 平移
+ *   该集全局起点；转码供给器绝不自行 endOfStream，只有整部剧生产完毕才 EOS。
+ *
+ * 纯逻辑（时间轴映射、needUnlock 判定、背压状态机、跨集片段游标）均可直接在
+ * node:test 中测试；MSE 相关部分在真实浏览器/无头 Edge 中验证。
+ */
+
+import {
+  isTimeBuffered,
+  offsetFmp4Tfdt,
+  parseFmp4InitInfo,
+  parseFmp4TrackTimescalesDetailed,
+  type Fmp4TrackTimescalesDetailed,
+} from './dramaMseUtils.ts';
+
+export interface SeriesEpisode {
+  videoId: string;
+  index: number;
+  duration: number;
+  needUnlock?: boolean;
+  title?: string;
+}
+
+export interface SeriesTimelineEpisode extends SeriesEpisode {
+  start: number;
+  duration: number;
+  needUnlock: boolean;
+}
+
+export interface SeriesTimeline {
+  episodes: SeriesTimelineEpisode[];
+  totalDuration: number;
+}
+
+export interface SeriesLocation {
+  episodeIndex: number;
+  localTime: number;
+  globalTime: number;
+  atEnd: boolean;
+}
+
+function finiteDuration(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function rebuildTimeline(episodes: SeriesTimelineEpisode[]): SeriesTimeline {
+  let acc = 0;
+  const next = episodes.map((ep) => {
+    const start = acc;
+    acc += ep.duration;
+    return { ...ep, start };
+  });
+  return { episodes: next, totalDuration: acc };
+}
+
+export function buildSeriesTimeline(episodes: SeriesEpisode[]): SeriesTimeline {
+  const list: SeriesTimelineEpisode[] = (episodes || []).map((ep, i) => ({
+    videoId: ep.videoId,
+    index: Number.isFinite(Number(ep.index)) && Number(ep.index) > 0 ? Number(ep.index) : i + 1,
+    duration: finiteDuration(ep.duration),
+    needUnlock: !!ep.needUnlock,
+    title: ep.title || '',
+    start: 0,
+  }));
+  return rebuildTimeline(list);
+}
+
+/** 全剧时间 G -> (集下标, 集内时间)。边界归属下一集；负数/超界 clamp 到 [0, total]。 */
+export function locateGlobalTime(timeline: SeriesTimeline, globalSec: number): SeriesLocation {
+  const eps = timeline.episodes;
+  const total = timeline.totalDuration;
+  if (!eps.length) {
+    return { episodeIndex: -1, localTime: 0, globalTime: 0, atEnd: true };
+  }
+  const g = clamp(Number.isFinite(globalSec) ? globalSec : 0, 0, total);
+  let idx = 0;
+  for (let i = 0; i < eps.length; i += 1) {
+    if (g + 1e-9 >= eps[i].start) idx = i;
+    else break;
+  }
+  const ep = eps[idx];
+  const local = clamp(g - ep.start, 0, ep.duration);
+  return {
+    episodeIndex: idx,
+    localTime: local,
+    globalTime: Math.min(total, ep.start + local),
+    atEnd: g >= total - 1e-9,
+  };
+}
+
+export function findEpisodeIndex(timeline: SeriesTimeline, videoId: string): number {
+  return timeline.episodes.findIndex((ep) => ep.videoId === videoId);
+}
+
+export function episodeStartOffset(timeline: SeriesTimeline, episodeIndex: number): number {
+  return timeline.episodes[episodeIndex]?.start ?? 0;
+}
+
+/**
+ * 用 init 头返回的真实时长修正某一集时长，重建后续集起点与总时长。
+ * 已播放位置：在当前被修正的集内按比例保持；在后续集内保持同一集与集内偏移。
+ */
+export function updateTimelineForDuration(
+  timeline: SeriesTimeline,
+  episodeIndex: number,
+  newDuration: number,
+  currentGlobal: number,
+): { timeline: SeriesTimeline; globalTime: number } {
+  const ep = timeline.episodes[episodeIndex];
+  const nextDuration = finiteDuration(newDuration);
+  if (!ep || Math.abs(ep.duration - nextDuration) < 1e-6) {
+    return { timeline, globalTime: clamp(currentGlobal, 0, timeline.totalDuration) };
+  }
+  const oldDuration = ep.duration;
+  const oldLoc = locateGlobalTime(timeline, currentGlobal);
+  const updatedEpisodes = timeline.episodes.map((item, i) => (
+    i === episodeIndex ? { ...item, duration: nextDuration } : item
+  ));
+  const nextTimeline = rebuildTimeline(updatedEpisodes);
+  const nextEp = nextTimeline.episodes[episodeIndex];
+  let nextGlobal = clamp(currentGlobal, 0, timeline.totalDuration);
+  if (oldLoc.episodeIndex === episodeIndex) {
+    const fraction = oldDuration > 0 ? clamp(oldLoc.localTime / oldDuration, 0, 1) : 0;
+    nextGlobal = nextEp.start + fraction * nextDuration;
+  } else if (oldLoc.episodeIndex > episodeIndex) {
+    nextGlobal = currentGlobal + (nextDuration - oldDuration);
+  }
+  return {
+    timeline: nextTimeline,
+    globalTime: clamp(nextGlobal, 0, nextTimeline.totalDuration),
+  };
+}
+
+/** 若 globalSec 落在 needUnlock 集（含其起点边界）返回集下标，否则 null。 */
+export function lockedEpisodeAt(timeline: SeriesTimeline, globalSec: number): number | null {
+  const loc = locateGlobalTime(timeline, globalSec);
+  if (loc.episodeIndex < 0) return null;
+  return timeline.episodes[loc.episodeIndex]?.needUnlock ? loc.episodeIndex : null;
+}
+
+/** 从 fromIndex（含）开始找下一集未解锁集，找不到返回 -1。 */
+export function findUnlockedEpisodeIndex(
+  episodes: Pick<SeriesEpisode, 'needUnlock'>[],
+  fromIndex: number,
+): number {
+  const start = Math.max(0, fromIndex);
+  for (let i = start; i < episodes.length; i += 1) {
+    if (!episodes[i].needUnlock) return i;
+  }
+  return -1;
+}
+
+export const SERIES_HIGH_WATER_SEC = 45;
+export const SERIES_LOW_WATER_SEC = 15;
+
+/** 全剧拉流背压滞回：领先缓冲 >45s 暂停生产，<15s 恢复。 */
+export function nextSeriesBackpressureState(
+  paused: boolean,
+  bufferedAheadSec: number,
+): 'pause' | 'resume' | null {
+  if (!Number.isFinite(bufferedAheadSec)) return null;
+  if (!paused && bufferedAheadSec > SERIES_HIGH_WATER_SEC) return 'pause';
+  if (paused && bufferedAheadSec < SERIES_LOW_WATER_SEC) return 'resume';
+  return null;
+}
+
+export const SERIES_SEGMENT_WINDOW_SEC = 4;
+
+export interface SeriesFetchCursor {
+  episodeIndex: number;
+  localStart: number;
+}
+
+export interface SeriesSegmentRequest {
+  episodeIndex: number;
+  videoId: string;
+  localStart: number;
+  base: number;
+  windowSec: number;
+}
+
+export interface SeriesFetchPlan {
+  cursor: SeriesFetchCursor;
+  request: SeriesSegmentRequest | null;
+  blockedUnlockIndex: number | null;
+  done: boolean;
+}
+
+/**
+ * 纯函数：根据当前拉流游标给出下一段请求（跨集自动前进，遇 needUnlock 集停下）。
+ * 已超过本集时长时自动切到下一集 localStart=0。
+ */
+export function planSeriesSegmentRequest(
+  timeline: SeriesTimeline,
+  cursor: SeriesFetchCursor,
+  windowSec = SERIES_SEGMENT_WINDOW_SEC,
+): SeriesFetchPlan {
+  let idx = Math.max(0, Math.floor(cursor.episodeIndex));
+  let localStart = Math.max(0, cursor.localStart);
+  const win = windowSec > 0 ? windowSec : SERIES_SEGMENT_WINDOW_SEC;
+  while (idx < timeline.episodes.length) {
+    const ep = timeline.episodes[idx];
+    if (ep.needUnlock) {
+      return {
+        cursor: { episodeIndex: idx, localStart },
+        request: null,
+        blockedUnlockIndex: idx,
+        done: false,
+      };
+    }
+    if (ep.duration <= 0) {
+      idx += 1;
+      localStart = 0;
+      continue;
+    }
+    if (localStart >= ep.duration - 1e-6) {
+      idx += 1;
+      localStart = 0;
+      continue;
+    }
+    return {
+      cursor: { episodeIndex: idx, localStart },
+      request: {
+        episodeIndex: idx,
+        videoId: ep.videoId,
+        localStart,
+        base: ep.start,
+        windowSec: win,
+      },
+      blockedUnlockIndex: null,
+      done: false,
+    };
+  }
+  return {
+    cursor: { episodeIndex: timeline.episodes.length, localStart: 0 },
+    request: null,
+    blockedUnlockIndex: null,
+    done: true,
+  };
+}
+
+/** 一个窗口成功拉取后推进游标（后端窗口不重不漏，按 dur 步进即可）。 */
+export function advanceSeriesFetchCursor(
+  cursor: SeriesFetchCursor,
+  windowSec = SERIES_SEGMENT_WINDOW_SEC,
+): SeriesFetchCursor {
+  const next = cursor.localStart + (windowSec > 0 ? windowSec : SERIES_SEGMENT_WINDOW_SEC);
+  return { episodeIndex: cursor.episodeIndex, localStart: Math.round(next * 1000) / 1000 };
+}
+
+export function isSeriesFetchDone(timeline: SeriesTimeline, cursor: SeriesFetchCursor): boolean {
+  return planSeriesSegmentRequest(timeline, cursor).done;
+}
+
+export interface SeriesEngineState {
+  globalTime: number;
+  duration: number;
+  episodeIndex: number;
+  episodeNumber: number;
+  episodeVideoId: string;
+  episodeTitle: string;
+  episodeStart: number;
+  episodeDuration: number;
+  localTime: number;
+  playing: boolean;
+  bufferedEnd: number;
+  buffering: boolean;
+  unlockIndex: number | null;
+  ended: boolean;
+}
+
+export interface DramaSeriesEngineOptions {
+  video: HTMLVideoElement;
+  episodes: SeriesEpisode[];
+  seriesId?: string;
+  quality?: string;
+  hevc?: boolean;
+  /** 起始全剧全局秒数；默认 0 */
+  startTime?: number;
+  autoPlay?: boolean;
+  baseUrl?: string;
+  /** 流式转码 worker 的输入源地址（默认 /drama-source/<id>?q=） */
+  sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
+  fetchImpl?: typeof fetch;
+  createWorker?: () => Worker;
+  createMediaSource?: () => MediaSource;
+  onState?: (state: SeriesEngineState) => void;
+  onEpisodeChange?: (episodeIndex: number, episode: SeriesTimelineEpisode, localTime: number) => void;
+  onNeedUnlock?: (episodeIndex: number, episode: SeriesTimelineEpisode) => void;
+  onEnded?: () => void;
+  onError?: (error: Error) => void;
+}
+
+function abortError(): Error {
+  try {
+    return new DOMException('Aborted', 'AbortError');
+  } catch {
+    const err = new Error('Aborted');
+    err.name = 'AbortError';
+    return err;
+  }
+}
+
+function isAbort(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError';
+}
+
+function formatSeconds(value: number): string {
+  const rounded = Math.round(value * 1000) / 1000;
+  return String(rounded);
+}
+
+/* -------------------------------------------------------------------------- */
+/* WASM 流式转码单集供给器：复用 public/workers/bvc2-worker.js 的 stream-* 协议   */
+/* -------------------------------------------------------------------------- */
+
+type TranscodeEvent =
+  | { kind: 'init'; bytes: Uint8Array; mime: string; duration: number; timescales: Fmp4TrackTimescalesDetailed }
+  | { kind: 'segment'; bytes: Uint8Array }
+  | { kind: 'done' }
+  | { kind: 'error'; error: Error };
+
+let transcodeJobSeq = 0;
+
+class TranscodeFeeder {
+  private readonly source: string;
+  private worker: Worker | null;
+  private events: TranscodeEvent[] = [];
+  private waiters: Array<() => void> = [];
+  private done = false;
+  private disposed = false;
+  private jobId = ++transcodeJobSeq;
+  private pausedForBackpressure = false;
+  private bytesQueued = 0;
+
+  constructor(
+    source: string,
+    createWorker: () => Worker,
+  ) {
+    this.source = source;
+    this.worker = null;
+    try {
+      const worker = createWorker();
+      this.worker = worker;
+      worker.onmessage = (event: MessageEvent) => this.handleMessage(event.data);
+      worker.onerror = (event: ErrorEvent) => {
+        this.pushEvent({ kind: 'error', error: new Error(event.message || 'bvc2 stream worker failed') });
+      };
+      worker.onmessageerror = () => {
+        this.pushEvent({ kind: 'error', error: new Error('bvc2 stream worker message error') });
+      };
+      worker.postMessage({
+        type: 'stream-transcode',
+        id: this.jobId,
+        source: this.source,
+        crf: 27,
+        preset: 0,
+        startTime: 0,
+      });
+    } catch (error) {
+      this.pushEvent({ kind: 'error', error: error instanceof Error ? error : new Error(String(error)) });
+    }
+  }
+
+  private postControl(action: 'pause' | 'resume' | 'cancel'): void {
+    try {
+      this.worker?.postMessage({ type: 'stream-control', id: this.jobId, action });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private maybeBackpressure(): void {
+    if (this.disposed || this.done) return;
+    if (!this.pausedForBackpressure && this.bytesQueued > 8 * 1024 * 1024) {
+      this.pausedForBackpressure = true;
+      this.postControl('pause');
+    } else if (this.pausedForBackpressure && this.bytesQueued < 2 * 1024 * 1024) {
+      this.pausedForBackpressure = false;
+      this.postControl('resume');
+    }
+  }
+
+  private pushEvent(event: TranscodeEvent): void {
+    if (this.disposed) return;
+    this.events.push(event);
+    if (event.kind === 'segment') this.bytesQueued += event.bytes.length;
+    this.maybeBackpressure();
+    const waiter = this.waiters.shift();
+    if (waiter) waiter();
+  }
+
+  private handleMessage(data: any): void {
+    if (this.disposed || !data || data.id !== this.jobId) return;
+    if (data.type === 'stream-init') {
+      const bytes = new Uint8Array(data.data);
+      let mime = '';
+      let timescales: Fmp4TrackTimescalesDetailed = { video: 0, audio: 0, tracks: [] };
+      try {
+        mime = parseFmp4InitInfo(bytes).mimeCodec;
+        timescales = parseFmp4TrackTimescalesDetailed(bytes);
+      } catch {
+        mime = '';
+      }
+      if (!mime && typeof data.codec === 'string') mime = data.codec;
+      if (!mime) {
+        this.pushEvent({ kind: 'error', error: new Error('无法解析转码 init 的编码信息') });
+        return;
+      }
+      this.pushEvent({
+        kind: 'init',
+        bytes,
+        mime,
+        duration: finiteDuration(data.duration),
+        timescales,
+      });
+      return;
+    }
+    if (data.type === 'stream-segment') {
+      this.pushEvent({ kind: 'segment', bytes: new Uint8Array(data.data) });
+      return;
+    }
+    if (data.type === 'stream-done') {
+      this.done = true;
+      this.pushEvent({ kind: 'done' });
+      return;
+    }
+    if (data.type === 'stream-error') {
+      this.pushEvent({ kind: 'error', error: new Error(data.message || 'stream transcode failed') });
+    }
+  }
+
+  private async takeEvent(): Promise<TranscodeEvent> {
+    if (this.events.length > 0) {
+      const event = this.events.shift()!;
+      if (event.kind === 'segment') {
+        this.bytesQueued = Math.max(0, this.bytesQueued - event.bytes.length);
+        if (this.pausedForBackpressure && this.bytesQueued < 2 * 1024 * 1024) {
+          this.pausedForBackpressure = false;
+          this.postControl('resume');
+        }
+      }
+      return event;
+    }
+    if (this.disposed) throw abortError();
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+    if (this.disposed) throw abortError();
+    return this.takeEvent();
+  }
+
+  async start(): Promise<Extract<TranscodeEvent, { kind: 'init' }>> {
+    for (;;) {
+      const event = await this.takeEvent();
+      if (event.kind === 'init') return event;
+      if (event.kind === 'error') throw event.error;
+      if (event.kind === 'done') throw new Error('流式转码未产出 init 分段');
+    }
+  }
+
+  async next(): Promise<{ kind: 'segment'; bytes: Uint8Array } | { kind: 'done' }> {
+    for (;;) {
+      const event = await this.takeEvent();
+      if (event.kind === 'segment') return { kind: 'segment', bytes: event.bytes };
+      if (event.kind === 'done') return { kind: 'done' };
+      if (event.kind === 'error') throw event.error;
+      // 重复 init 忽略
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.postControl('cancel');
+    const worker = this.worker;
+    this.worker = null;
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      try {
+        worker.terminate();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.events = [];
+    const waiters = this.waiters.splice(0);
+    for (const waiter of waiters) {
+      try {
+        waiter();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 全剧 MSE 引擎                                                               */
+/* -------------------------------------------------------------------------- */
+
+interface PreparedEpisode {
+  index: number;
+  mode: 'remux' | 'transcode';
+  mime: string;
+  feeder?: TranscodeFeeder;
+  timescales?: Fmp4TrackTimescalesDetailed;
+}
+
+export class DramaSeriesEngine {
+  readonly video: HTMLVideoElement;
+  private readonly options: DramaSeriesEngineOptions;
+  private readonly fetchImpl: typeof fetch;
+  private readonly createWorker: () => Worker;
+  private readonly createMediaSource: () => MediaSource;
+  private timeline: SeriesTimeline;
+  private mediaSource: MediaSource | null = null;
+  private objectUrl = '';
+  private sourceBuffer: SourceBuffer | null = null;
+  private sourceBufferMime = '';
+  private gen = 0;
+  private disposed = false;
+  private cursor: SeriesFetchCursor = { episodeIndex: 0, localStart: 0 };
+  private prepared: PreparedEpisode | null = null;
+  private producerRunning = false;
+  private kickRequested = false;
+  private bpPaused = false;
+  private unlockIndex: number | null = null;
+  private tickTimer: number | undefined;
+  private videoListeners: Array<[string, EventListener]> = [];
+  private fetchAbort: AbortController | null = null;
+  private firstReadySettled = false;
+  private firstReadyResolve: (() => void) | null = null;
+  private firstReadyReject: ((error: Error) => void) | null = null;
+  private pendingSeekTarget: number | null = null;
+  private seekWaiters: Array<{ gen: number; resolve: () => void; reject: (error: Error) => void; timer: number }> = [];
+  private eosSent = false;
+  private lastEmittedEpisode = -2;
+  private lastState: SeriesEngineState | null = null;
+  private familyAbort = new AbortController();
+
+  constructor(options: DramaSeriesEngineOptions) {
+    this.options = options;
+    this.video = options.video;
+    this.timeline = buildSeriesTimeline(options.episodes);
+    this.fetchImpl = options.fetchImpl || ((input, init) => fetch(input, init));
+    this.createWorker = options.createWorker || (() => new Worker('/workers/bvc2-worker.js', { type: 'module' }));
+    this.createMediaSource = options.createMediaSource || (() => new MediaSource());
+  }
+
+  get episodes(): SeriesTimelineEpisode[] {
+    return this.timeline.episodes;
+  }
+
+  get totalDuration(): number {
+    return this.timeline.totalDuration;
+  }
+
+  get currentTime(): number {
+    return this.video.currentTime || 0;
+  }
+
+  get duration(): number {
+    return this.timeline.totalDuration;
+  }
+
+  get currentState(): SeriesEngineState | null {
+    return this.lastState;
+  }
+
+  get unlockEpisodeIndex(): number | null {
+    return this.unlockIndex;
+  }
+
+  private baseUrl(): string {
+    return this.options.baseUrl || '';
+  }
+
+  private quality(): string {
+    return this.options.quality || '';
+  }
+
+  private hevcFlag(): string {
+    return this.options.hevc ? '1' : '0';
+  }
+
+  private remuxInitUrl(videoId: string): string {
+    return `${this.baseUrl()}/drama-remux/${encodeURIComponent(videoId)}/init?q=${encodeURIComponent(this.quality())}&hevc=${this.hevcFlag()}`;
+  }
+
+  private remuxSegmentUrl(videoId: string, localStart: number, base: number, windowSec: number): string {
+    return `${this.baseUrl()}/drama-remux/${encodeURIComponent(videoId)}/segment`
+      + `?q=${encodeURIComponent(this.quality())}&hevc=${this.hevcFlag()}`
+      + `&start=${formatSeconds(localStart)}&dur=${formatSeconds(windowSec)}&base=${formatSeconds(base)}`;
+  }
+
+  private transcodeSourceUrl(episode: SeriesTimelineEpisode): string {
+    if (this.options.sourceUrlForEpisode) return this.options.sourceUrlForEpisode(episode, this.quality());
+    let path = `${this.baseUrl()}/drama-source/${encodeURIComponent(episode.videoId)}?q=${encodeURIComponent(this.quality())}`;
+    if (typeof window !== 'undefined' && window.location) {
+      try {
+        path = new URL(path, window.location.href).href;
+      } catch {
+        /* keep path */
+      }
+    }
+    return path;
+  }
+
+  async start(): Promise<void> {
+    if (this.disposed) return;
+    if (typeof this.options.createMediaSource !== 'function' || typeof MediaSource === 'undefined') {
+      throw new Error('当前环境不支持 MediaSource');
+    }
+    this.bindVideoEvents();
+    const ms = this.createMediaSource();
+    this.mediaSource = ms;
+    this.objectUrl = URL.createObjectURL(ms);
+    const opened = new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('MediaSource 打开超时')), 12000);
+      ms.addEventListener('sourceopen', () => {
+        window.clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      ms.addEventListener('sourceclose', () => {
+        if (!this.disposed) reject(new Error('MediaSource closed'));
+      }, { once: true });
+    });
+    this.video.src = this.objectUrl;
+    try {
+      this.video.load();
+    } catch {
+      /* ignore */
+    }
+    await opened;
+    if (this.disposed) return;
+    this.setMediaDuration(this.timeline.totalDuration);
+
+    const startGlobal = clamp(Number(this.options.startTime) || 0, 0, this.timeline.totalDuration);
+    const loc = locateGlobalTime(this.timeline, startGlobal);
+    if (loc.episodeIndex < 0) return;
+    this.tickTimer = window.setInterval(() => this.tick(), 200);
+    if (this.timeline.episodes[loc.episodeIndex]?.needUnlock) {
+      this.unlockIndex = loc.episodeIndex;
+      this.options.onNeedUnlock?.(loc.episodeIndex, this.timeline.episodes[loc.episodeIndex]);
+      this.resolveFirstReady();
+      this.emitState();
+      return;
+    }
+    this.cursor = { episodeIndex: loc.episodeIndex, localStart: loc.localTime };
+    if (startGlobal > 0.01) this.pendingSeekTarget = startGlobal;
+    const readyPromise = this.waitForFirstReady(20000);
+    const seekPromise = this.pendingSeekTarget != null ? this.waitForPendingSeek(this.gen, 20000) : Promise.resolve();
+    this.kickProducer();
+    await Promise.all([readyPromise, seekPromise]);
+    if (this.disposed || this.unlockIndex != null) return;
+    if (this.options.autoPlay !== false) {
+      try {
+        await this.video.play();
+      } catch {
+        /* autoplay may be blocked; user can press play */
+      }
+    }
+    this.emitState();
+  }
+
+  private waitForFirstReady(timeoutMs: number): Promise<void> {
+    if (this.firstReadySettled) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        reject(new Error('全剧起播超时'));
+      }, timeoutMs);
+      this.firstReadyResolve = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      this.firstReadyReject = (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      };
+    });
+  }
+
+  private resolveFirstReady(): void {
+    if (this.firstReadySettled) return;
+    this.firstReadySettled = true;
+    const resolve = this.firstReadyResolve;
+    this.firstReadyResolve = null;
+    this.firstReadyReject = null;
+    resolve?.();
+  }
+
+  private rejectReady(error: Error): void {
+    if (this.firstReadySettled) return;
+    this.firstReadySettled = true;
+    const reject = this.firstReadyReject;
+    this.firstReadyResolve = null;
+    this.firstReadyReject = null;
+    reject?.(error);
+  }
+
+  private waitForPendingSeek(gen: number, timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.seekWaiters = this.seekWaiters.filter((w) => w.timer !== timer);
+        reject(new Error('全剧跳转超时'));
+      }, timeoutMs);
+      this.seekWaiters.push({ gen, resolve, reject, timer });
+    });
+  }
+
+  private resolveSeekWaiters(): void {
+    const waiters = this.seekWaiters.splice(0);
+    for (const waiter of waiters) {
+      window.clearTimeout(waiter.timer);
+      if (waiter.gen === this.gen) waiter.resolve();
+      else waiter.reject(abortError());
+    }
+  }
+
+  private rejectSeekWaiters(error: Error): void {
+    const waiters = this.seekWaiters.splice(0);
+    for (const waiter of waiters) {
+      window.clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+  }
+
+  private bindVideoEvents(): void {
+    const add = (type: string, listener: EventListener) => {
+      this.video.addEventListener(type, listener);
+      this.videoListeners.push([type, listener]);
+    };
+    add('timeupdate', () => this.handleTime());
+    add('progress', () => this.handleTime());
+    add('play', () => {
+      this.checkBoundary();
+      if (this.unlockIndex != null) {
+        try {
+          this.video.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+      this.kickProducer();
+      this.emitState();
+    });
+    add('pause', () => this.emitState());
+    add('playing', () => this.emitState());
+    add('waiting', () => this.emitState());
+    add('canplay', () => this.emitState());
+    add('durationchange', () => this.emitState());
+    add('seeking', () => this.emitState());
+    add('seeked', () => {
+      this.checkBoundary();
+      this.emitState();
+    });
+    add('ended', () => this.handleEnded());
+    add('error', () => {
+      const code = this.video.error?.code || 0;
+      this.fail(new Error(`全剧视频播放错误 video error ${code}`));
+    });
+  }
+
+  private unbindVideoEvents(): void {
+    for (const [type, listener] of this.videoListeners) {
+      try {
+        this.video.removeEventListener(type, listener);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.videoListeners = [];
+  }
+
+  private handleTime(): void {
+    if (this.disposed) return;
+    this.checkBoundary();
+    this.emitState();
+    if (!this.bpPaused && this.bufferedAhead() < SERIES_LOW_WATER_SEC + 5) this.kickProducer();
+  }
+
+  private handleEnded(): void {
+    if (this.disposed) return;
+    this.emitState();
+    this.options.onEnded?.();
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    this.checkBoundary();
+    this.emitState();
+    if (this.unlockIndex == null) {
+      const ahead = this.bufferedAhead();
+      const action = nextSeriesBackpressureState(this.bpPaused, ahead);
+      if (action === 'pause') {
+        this.bpPaused = true;
+      } else if (action === 'resume') {
+        this.bpPaused = false;
+        this.kickProducer();
+      } else if (!this.bpPaused && ahead < SERIES_HIGH_WATER_SEC) {
+        this.kickProducer();
+      }
+    }
+  }
+
+  play(): void {
+    if (this.disposed) return;
+    this.checkBoundary();
+    if (this.unlockIndex != null) {
+      try {
+        this.video.pause();
+      } catch {
+        /* ignore */
+      }
+      const ep = this.timeline.episodes[this.unlockIndex];
+      if (ep) this.options.onNeedUnlock?.(this.unlockIndex, ep);
+      this.emitState();
+      return;
+    }
+    void this.video.play().catch(() => undefined);
+  }
+
+  pause(): void {
+    try {
+      this.video.pause();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private bufferedEnd(): number {
+    const ranges = this.video.buffered;
+    if (!ranges || ranges.length <= 0) return 0;
+    let end = 0;
+    for (let i = 0; i < ranges.length; i += 1) {
+      try {
+        const value = ranges.end(i);
+        if (Number.isFinite(value) && value > end) end = value;
+      } catch {
+        /* ignore */
+      }
+    }
+    return end;
+  }
+
+  private bufferedAhead(): number {
+    const current = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+    // 缓冲区间可能跨集连续，取当前时间之后的最大末尾
+    const ranges = this.video.buffered;
+    if (ranges && ranges.length > 0) {
+      for (let i = 0; i < ranges.length; i += 1) {
+        try {
+          if (current >= ranges.start(i) - 0.05 && current <= ranges.end(i) + 0.05) {
+            return Math.max(0, ranges.end(i) - current);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return Math.max(0, this.bufferedEnd() - current);
+  }
+
+  private setMediaDuration(seconds: number): void {
+    const ms = this.mediaSource;
+    if (!ms || ms.readyState !== 'open' || !(seconds > 0)) return;
+    try {
+      if (!Number.isFinite(ms.duration) || Math.abs(ms.duration - seconds) > 0.25) {
+        ms.duration = seconds;
+      }
+    } catch {
+      /* duration is advisory */
+    }
+  }
+
+  private async fetchWithTimeout(url: string, timeoutMs: number, gen: number): Promise<Response> {
+    const ctrl = new AbortController();
+    this.fetchAbort = ctrl;
+    const onFamilyAbort = () => ctrl.abort();
+    this.familyAbort.signal.addEventListener('abort', onFamilyAbort);
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const response = await this.fetchImpl(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (gen !== this.gen) throw abortError();
+      return response;
+    } catch (error) {
+      if (gen !== this.gen || this.disposed) throw abortError();
+      if (isAbort(error)) throw new Error('全剧片段请求超时');
+      throw error;
+    } finally {
+      window.clearTimeout(timer);
+      this.familyAbort.signal.removeEventListener('abort', onFamilyAbort);
+      if (this.fetchAbort === ctrl) this.fetchAbort = null;
+    }
+  }
+
+  private async waitSourceBufferIdle(sb: SourceBuffer | null): Promise<void> {
+    if (!sb || !sb.updating) return;
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        sb.removeEventListener('updateend', done);
+        sb.removeEventListener('error', done);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(done, 3000);
+      sb.addEventListener('updateend', done);
+      sb.addEventListener('error', done);
+    });
+  }
+
+  private async ensureSourceBuffer(mime: string, gen: number): Promise<void> {
+    if (gen !== this.gen) throw abortError();
+    const ms = this.mediaSource;
+    if (!ms || ms.readyState !== 'open') throw new Error('MediaSource 未打开');
+    if (typeof MediaSource.isTypeSupported === 'function' && !MediaSource.isTypeSupported(mime)) {
+      throw new Error(`MSE 不支持编码 ${mime}`);
+    }
+    if (this.sourceBuffer && this.sourceBufferMime === mime) return;
+    if (this.sourceBuffer) {
+      await this.waitSourceBufferIdle(this.sourceBuffer);
+      if (gen !== this.gen) throw abortError();
+      const existing = this.sourceBuffer;
+      const changeType = (existing as SourceBuffer & { changeType?: (type: string) => void }).changeType;
+      if (typeof changeType === 'function') {
+        try {
+          changeType.call(existing, mime);
+          this.sourceBufferMime = mime;
+          try {
+            existing.mode = 'segments';
+            existing.timestampOffset = 0;
+          } catch {
+            /* ignore */
+          }
+          return;
+        } catch {
+          /* fall through to replace SourceBuffer */
+        }
+      }
+      try {
+        ms.removeSourceBuffer(existing);
+      } catch {
+        /* ignore */
+      }
+      this.sourceBuffer = null;
+      this.sourceBufferMime = '';
+      // 给浏览器一个宏任务释放 SourceBuffer 槽位
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+    // Chrome 单个 MediaSource 只允许一个 SourceBuffer：removeSourceBuffer 的槽位释放是异步的，
+    // 立即 addSourceBuffer 可能报 “reached the limit of SourceBuffer objects”，这里短暂重试。
+    let sb: SourceBuffer | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      if (gen !== this.gen || this.disposed) throw abortError();
+      if (ms.readyState !== 'open') throw new Error('MediaSource 未打开');
+      try {
+        sb = ms.addSourceBuffer(mime);
+        break;
+      } catch (error) {
+        lastError = error;
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 30 * (attempt + 1)));
+      }
+    }
+    if (!sb) {
+      throw new Error(`无法创建 SourceBuffer (${mime}): ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+    }
+    try {
+      sb.mode = 'segments';
+      sb.timestampOffset = 0;
+    } catch {
+      /* default */
+    }
+    this.sourceBuffer = sb;
+    this.sourceBufferMime = mime;
+  }
+
+  private async appendBytes(bytes: Uint8Array, gen: number, retryOnQuota = true): Promise<void> {
+    if (gen !== this.gen) throw abortError();
+    const sb = this.sourceBuffer;
+    if (!sb) throw new Error('SourceBuffer 尚未创建');
+    await this.waitSourceBufferIdle(sb);
+    if (gen !== this.gen) throw abortError();
+    if (!this.sourceBuffer) throw new Error('SourceBuffer 已移除');
+    const payload = new Uint8Array(bytes.byteLength);
+    payload.set(bytes);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onEnd = () => {
+          cleanup();
+          resolve();
+        };
+        const onError = () => {
+          cleanup();
+          reject(new Error('MSE appendBuffer 失败'));
+        };
+        const cleanup = () => {
+          sb.removeEventListener('updateend', onEnd);
+          sb.removeEventListener('error', onError);
+        };
+        sb.addEventListener('updateend', onEnd);
+        sb.addEventListener('error', onError);
+        try {
+          sb.appendBuffer(payload);
+        } catch (error) {
+          cleanup();
+          reject(error);
+        }
+      });
+    } catch (error) {
+      const name = error && typeof error === 'object' ? (error as { name?: string }).name : '';
+      if (retryOnQuota && name === 'QuotaExceededError' && this.sourceBuffer) {
+        const target = this.sourceBuffer;
+        const current = this.video.currentTime || 0;
+        try {
+          const buffered = target.buffered;
+          if (buffered.length > 0 && current > 5 && buffered.start(0) < current - 5) {
+            target.remove(buffered.start(0), current - 5);
+            await this.waitSourceBufferIdle(target);
+            if (gen !== this.gen) throw abortError();
+            await this.appendBytes(bytes, gen, false);
+            return;
+          }
+        } catch {
+          /* fall through to rethrow */
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async prepareEpisode(index: number, gen: number): Promise<void> {
+    const ep = this.timeline.episodes[index];
+    if (!ep) throw new Error('全剧分集不存在');
+    let remuxInit: { bytes: Uint8Array; mime: string; duration: number } | null = null;
+    try {
+      const res = await this.fetchWithTimeout(this.remuxInitUrl(ep.videoId), 12000, gen);
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (gen !== this.gen) throw abortError();
+        const headerMime = (res.headers.get('X-Drama-Mime') || '').trim();
+        const headerDuration = Number(res.headers.get('X-Drama-Duration') || '0');
+        let mime = headerMime;
+        if (!mime) {
+          try {
+            mime = parseFmp4InitInfo(bytes).mimeCodec;
+          } catch {
+            mime = '';
+          }
+        }
+        const supported = !!mime && (
+          typeof MediaSource.isTypeSupported !== 'function' || MediaSource.isTypeSupported(mime)
+        );
+        if (supported) {
+          remuxInit = {
+            bytes,
+            mime,
+            duration: Number.isFinite(headerDuration) && headerDuration > 0 ? headerDuration : 0,
+          };
+        }
+      }
+    } catch (error) {
+      if (gen !== this.gen || isAbort(error)) throw abortError();
+      // init 请求失败时尝试转码兜底（VVC 集的后端 remux init 可能直接拒绝/失败）
+      remuxInit = null;
+    }
+    if (gen !== this.gen) throw abortError();
+    if (remuxInit) {
+      if (remuxInit.duration > 0 && Math.abs(remuxInit.duration - (this.timeline.episodes[index]?.duration || 0)) > 0.01) {
+        const updated = this.updateTimelineDuration(index, remuxInit.duration);
+        if (gen !== this.gen) throw abortError();
+        void updated;
+      }
+      await this.ensureSourceBuffer(remuxInit.mime, gen);
+      await this.appendBytes(remuxInit.bytes, gen);
+      this.prepared = { index, mode: 'remux', mime: remuxInit.mime };
+      return;
+    }
+    // WASM 流式转码兜底
+    const feeder = new TranscodeFeeder(this.transcodeSourceUrl(ep), this.createWorker);
+    let init: Awaited<ReturnType<TranscodeFeeder['start']>>;
+    try {
+      init = await feeder.start();
+    } catch (error) {
+      feeder.dispose();
+      if (gen !== this.gen) throw abortError();
+      throw error;
+    }
+    if (gen !== this.gen) {
+      feeder.dispose();
+      throw abortError();
+    }
+    if (init.duration > 0 && Math.abs(init.duration - (this.timeline.episodes[index]?.duration || 0)) > 0.01) {
+      this.updateTimelineDuration(index, init.duration);
+    }
+    await this.ensureSourceBuffer(init.mime, gen);
+    await this.appendBytes(init.bytes, gen);
+    this.prepared = {
+      index,
+      mode: 'transcode',
+      mime: init.mime,
+      feeder,
+      timescales: init.timescales,
+    };
+  }
+
+  private updateTimelineDuration(index: number, duration: number): void {
+    const current = this.currentTime;
+    const updated = updateTimelineForDuration(this.timeline, index, duration, current);
+    this.timeline = updated.timeline;
+    if (Math.abs(updated.globalTime - current) > 0.05 && isTimeBuffered(this.video.buffered, updated.globalTime)) {
+      try {
+        this.video.currentTime = updated.globalTime;
+      } catch {
+        /* ignore */
+      }
+    }
+    this.setMediaDuration(this.timeline.totalDuration);
+  }
+
+  private async fetchRemuxSegment(
+    prepared: PreparedEpisode,
+    localStart: number,
+    base: number,
+    windowSec: number,
+    gen: number,
+  ): Promise<Uint8Array | null> {
+    const ep = this.timeline.episodes[prepared.index];
+    if (!ep) return null;
+    const res = await this.fetchWithTimeout(
+      this.remuxSegmentUrl(ep.videoId, localStart, base, windowSec),
+      15000,
+      gen,
+    );
+    if (gen !== this.gen) throw abortError();
+    if (res.status === 204) return null;
+    if (!res.ok) throw new Error(`全剧片段请求失败（HTTP ${res.status}）`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (gen !== this.gen) throw abortError();
+    return bytes.length > 0 ? bytes : null;
+  }
+
+  private kickProducer(): void {
+    if (this.disposed) return;
+    if (this.producerRunning) {
+      this.kickRequested = true;
+      return;
+    }
+    this.producerRunning = true;
+    void this.produceLoop()
+      .catch((error) => {
+        if (this.disposed || isAbort(error)) return;
+        this.fail(error);
+      })
+      .finally(() => {
+        this.producerRunning = false;
+        if (this.kickRequested && !this.disposed) {
+          this.kickRequested = false;
+          this.kickProducer();
+        }
+      });
+  }
+
+  private async produceLoop(): Promise<void> {
+    const gen = this.gen;
+    while (!this.disposed && gen === this.gen) {
+      if (this.unlockIndex != null) break;
+      const ahead = this.bufferedAhead();
+      const action = nextSeriesBackpressureState(this.bpPaused, ahead);
+      if (action === 'pause') {
+        this.bpPaused = true;
+      } else if (action === 'resume') {
+        this.bpPaused = false;
+      }
+      if (this.bpPaused) break;
+
+      const plan = planSeriesSegmentRequest(this.timeline, this.cursor, SERIES_SEGMENT_WINDOW_SEC);
+      if (plan.blockedUnlockIndex != null) {
+        this.cursor = plan.cursor;
+        break;
+      }
+      if (!plan.request) {
+        this.cursor = plan.cursor;
+        if (plan.done) this.maybeEndOfStream();
+        break;
+      }
+      const request = plan.request;
+      this.cursor = plan.cursor;
+      if (!this.prepared || this.prepared.index !== request.episodeIndex) {
+        if (this.prepared?.feeder) this.prepared.feeder.dispose();
+        this.prepared = null;
+        await this.prepareEpisode(request.episodeIndex, gen);
+        if (gen !== this.gen) throw abortError();
+      }
+      const prepared = this.prepared;
+      if (!prepared) continue;
+      if (prepared.mode === 'remux') {
+        const bytes = await this.fetchRemuxSegment(
+          prepared,
+          request.localStart,
+          request.base,
+          request.windowSec,
+          gen,
+        );
+        if (gen !== this.gen) throw abortError();
+        if (!bytes) {
+          // 204 / 空 body：本集结束，转到下一集重新取 init
+          this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+          this.prepared = null;
+          continue;
+        }
+        await this.appendBytes(bytes, gen);
+        this.cursor = advanceSeriesFetchCursor(this.cursor, request.windowSec);
+      } else {
+        const feeder = prepared.feeder;
+        if (!feeder) throw new Error('转码供给器缺失');
+        const next = await feeder.next();
+        if (gen !== this.gen) throw abortError();
+        if (next.kind === 'done') {
+          this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+          this.prepared = null;
+          continue;
+        }
+        const epStart = this.timeline.episodes[request.episodeIndex]?.start ?? request.base;
+        const shifted = offsetFmp4Tfdt(next.bytes, epStart, prepared.timescales);
+        await this.appendBytes(shifted, gen);
+      }
+      this.noteMediaAppended(gen);
+      if (this.cursor.episodeIndex >= this.timeline.episodes.length) {
+        this.maybeEndOfStream();
+        break;
+      }
+    }
+  }
+
+  private noteMediaAppended(gen: number): void {
+    if (gen !== this.gen || this.disposed) return;
+    if (this.pendingSeekTarget != null) {
+      this.applyPendingSeek();
+    }
+    this.checkBoundary();
+    if (this.unlockIndex == null) this.resolveFirstReady();
+    this.emitState();
+  }
+
+  private applyPendingSeek(): void {
+    const target = this.pendingSeekTarget;
+    if (target == null) return;
+    this.pendingSeekTarget = null;
+    let desired = target;
+    const buffered = this.video.buffered;
+    if (!isTimeBuffered(buffered, target) && buffered.length > 0) {
+      let start = Number.POSITIVE_INFINITY;
+      let end = 0;
+      for (let i = 0; i < buffered.length; i += 1) {
+        try {
+          start = Math.min(start, buffered.start(i));
+          end = Math.max(end, buffered.end(i));
+        } catch {
+          /* ignore */
+        }
+      }
+      if (Number.isFinite(start)) {
+        desired = Math.max(start, Math.min(target, Math.max(start, end - 0.05)));
+      }
+    }
+    try {
+      this.video.currentTime = desired;
+    } catch {
+      /* ignore */
+    }
+    this.resolveSeekWaiters();
+  }
+
+  private maybeEndOfStream(): void {
+    if (this.eosSent || this.disposed) return;
+    const ms = this.mediaSource;
+    if (!ms || ms.readyState !== 'open') return;
+    if (this.unlockIndex != null) return;
+    const plan = planSeriesSegmentRequest(this.timeline, this.cursor);
+    if (!plan.done) return;
+    if (this.sourceBuffer?.updating || this.producerRunning) {
+      // 等当前 append 收尾后再 EOS
+      window.setTimeout(() => this.maybeEndOfStream(), 80);
+      return;
+    }
+    try {
+      ms.endOfStream();
+      this.eosSent = true;
+    } catch {
+      /* stream may already be closed */
+    }
+  }
+
+  private checkBoundary(): void {
+    if (this.disposed) return;
+    const eps = this.timeline.episodes;
+    if (!eps.length) return;
+    const g = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+    const loc = locateGlobalTime(this.timeline, g);
+    let lockedIdx: number | null = null;
+    if (loc.episodeIndex >= 0 && eps[loc.episodeIndex]?.needUnlock) {
+      lockedIdx = loc.episodeIndex;
+    } else if (loc.episodeIndex >= 0 && loc.episodeIndex + 1 < eps.length && eps[loc.episodeIndex + 1].needUnlock) {
+      const boundary = eps[loc.episodeIndex + 1].start;
+      const bufferedEnd = this.bufferedEnd();
+      const ahead = Math.max(0, Math.min(bufferedEnd, boundary) - g);
+      // 只有真的缓冲到了下一集边界（或播放位置已贴近边界）才算到达未解锁边界；
+      // 不能把集内正常缓冲不足误判成边界。
+      const bufferedToBoundary = bufferedEnd >= boundary - 0.06;
+      const nearBoundary = g >= boundary - 0.12
+        || (bufferedToBoundary && ahead <= 0.15);
+      if (nearBoundary) lockedIdx = loc.episodeIndex + 1;
+    }
+    if (lockedIdx != null) {
+      const boundary = eps[lockedIdx].start;
+      // 只在该边界已缓冲时贴齐，避免 seek 到未缓冲位置把 MSE 卡在 seeking 状态。
+      if (Math.abs(g - boundary) > 0.01 && isTimeBuffered(this.video.buffered, boundary)) {
+        try {
+          this.video.currentTime = boundary;
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!this.video.paused) {
+        try {
+          this.video.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+      const changed = this.unlockIndex !== lockedIdx;
+      this.unlockIndex = lockedIdx;
+      if (changed) this.options.onNeedUnlock?.(lockedIdx, eps[lockedIdx]);
+      this.resolveFirstReady();
+      return;
+    }
+    // 不在这里自动清 unlockIndex：用户 seek 到未解锁集时播放头可能仍停在已缓冲的别处，
+    // 解锁提示必须保持；所有正常跳转（seekGlobal/playNextUnlocked/hardSeek）都会显式清掉它。
+  }
+
+  private fail(error: unknown): void {
+    if (this.disposed) return;
+    const err = error instanceof Error ? error : new Error(String(error));
+    this.rejectReady(err);
+    this.rejectSeekWaiters(err);
+    this.options.onError?.(err);
+  }
+
+  private emitState(): void {
+    if (this.disposed) return;
+    const g = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+    const loc = locateGlobalTime(this.timeline, g);
+    const ep = loc.episodeIndex >= 0 ? this.timeline.episodes[loc.episodeIndex] : null;
+    const state: SeriesEngineState = {
+      globalTime: g,
+      duration: this.timeline.totalDuration,
+      episodeIndex: loc.episodeIndex,
+      episodeNumber: ep?.index || (loc.episodeIndex + 1),
+      episodeVideoId: ep?.videoId || '',
+      episodeTitle: ep?.title || '',
+      episodeStart: ep?.start || 0,
+      episodeDuration: ep?.duration || 0,
+      localTime: loc.localTime,
+      playing: !this.video.paused && !this.video.ended,
+      bufferedEnd: this.bufferedEnd(),
+      buffering: this.video.readyState < 3 && !this.video.paused,
+      unlockIndex: this.unlockIndex,
+      ended: this.video.ended,
+    };
+    this.lastState = state;
+    this.options.onState?.(state);
+    if (state.episodeIndex !== this.lastEmittedEpisode && state.episodeIndex >= 0 && ep) {
+      this.lastEmittedEpisode = state.episodeIndex;
+      this.options.onEpisodeChange?.(state.episodeIndex, ep, state.localTime);
+    }
+  }
+
+  /** 跳到全剧全局位置 G。未解锁集：跳到该集起点并 pause + onNeedUnlock。 */
+  async seekGlobal(globalSec: number): Promise<void> {
+    if (this.disposed) return;
+    const target = clamp(Number.isFinite(globalSec) ? globalSec : 0, 0, this.timeline.totalDuration);
+    const loc = locateGlobalTime(this.timeline, target);
+    if (loc.episodeIndex < 0) return;
+    const ep = this.timeline.episodes[loc.episodeIndex];
+    if (ep.needUnlock) {
+      this.unlockIndex = loc.episodeIndex;
+      try {
+        this.video.pause();
+      } catch {
+        /* ignore */
+      }
+      // 只有该位置已缓冲时才把播放头落到集起点；未缓冲时保持当前位置，避免挂起 seek 卡住 MSE。
+      if (isTimeBuffered(this.video.buffered, ep.start)) {
+        try {
+          if (Math.abs(this.video.currentTime - ep.start) > 0.01) this.video.currentTime = ep.start;
+        } catch {
+          /* ignore */
+        }
+      }
+      this.options.onNeedUnlock?.(loc.episodeIndex, ep);
+      this.emitState();
+      return;
+    }
+    if (this.unlockIndex != null) this.unlockIndex = null;
+    if (isTimeBuffered(this.video.buffered, target)) {
+      try {
+        this.video.currentTime = target;
+      } catch {
+        /* ignore */
+      }
+      this.emitState();
+      this.kickProducer();
+      return;
+    }
+    const wasPlaying = !this.video.paused && !this.video.ended;
+    const clampedLocal = Math.min(loc.localTime, Math.max(0, ep.duration - 0.05));
+    await this.hardSeek(loc.episodeIndex, clampedLocal, target, wasPlaying);
+  }
+
+  async seekEpisode(videoId: string, localSec = 0): Promise<void> {
+    const idx = findEpisodeIndex(this.timeline, videoId);
+    if (idx < 0) return;
+    const ep = this.timeline.episodes[idx];
+    const local = clamp(Number(localSec) || 0, 0, ep.duration);
+    await this.seekGlobal(ep.start + local);
+  }
+
+  /** 跳过当前未解锁集，跳到并播放下一已解锁集；没有下一已解锁集返回 -1。 */
+  async playNextUnlocked(): Promise<number> {
+    const from = this.unlockIndex != null
+      ? this.unlockIndex + 1
+      : locateGlobalTime(this.timeline, this.currentTime).episodeIndex + 1;
+    const idx = findUnlockedEpisodeIndex(this.timeline.episodes, from);
+    if (idx < 0) return -1;
+    const ep = this.timeline.episodes[idx];
+    await this.seekGlobal(ep.start);
+    this.play();
+    return idx;
+  }
+
+  private async hardSeek(
+    episodeIndex: number,
+    localStart: number,
+    targetGlobal: number,
+    wasPlaying: boolean,
+  ): Promise<void> {
+    this.gen += 1;
+    const gen = this.gen;
+    this.abortFetch();
+    this.bpPaused = false;
+    this.eosSent = false;
+    this.unlockIndex = null;
+    if (this.prepared?.feeder) this.prepared.feeder.dispose();
+    this.prepared = null;
+    const old = this.sourceBuffer;
+    if (old) {
+      await this.waitSourceBufferIdle(old);
+      if (gen !== this.gen || this.disposed) return;
+      try {
+        // 复用同一个 SourceBuffer 清空旧 buffered：Chrome 的 MediaSource 同时只允许一个
+        // SourceBuffer，removeSourceBuffer 后立即 addSourceBuffer 会报达到上限。
+        old.remove(0, 1e9);
+        await this.waitSourceBufferIdle(old);
+        if (gen !== this.gen || this.disposed) return;
+      } catch {
+        try {
+          this.mediaSource?.removeSourceBuffer(old);
+        } catch {
+          /* ignore */
+        }
+        this.sourceBuffer = null;
+        this.sourceBufferMime = '';
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      }
+    }
+    this.cursor = { episodeIndex, localStart: Math.max(0, localStart) };
+    this.pendingSeekTarget = targetGlobal;
+    const wait = this.waitForPendingSeek(gen, 20000);
+    this.kickProducer();
+    try {
+      await wait;
+    } catch (error) {
+      if (gen === this.gen) throw error;
+      return;
+    }
+    if (gen !== this.gen || this.disposed) return;
+    if (wasPlaying) {
+      try {
+        await this.video.play();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.emitState();
+  }
+
+  private abortFetch(): void {
+    const ctrl = this.fetchAbort;
+    this.fetchAbort = null;
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.familyAbort.abort();
+    this.familyAbort = new AbortController();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.gen += 1;
+    if (this.tickTimer != null) {
+      window.clearInterval(this.tickTimer);
+      this.tickTimer = undefined;
+    }
+    this.abortFetch();
+    if (this.prepared?.feeder) this.prepared.feeder.dispose();
+    this.prepared = null;
+    this.unbindVideoEvents();
+    this.rejectReady(abortError());
+    this.rejectSeekWaiters(abortError());
+    try {
+      this.video.pause();
+    } catch {
+      /* ignore */
+    }
+    if (this.objectUrl) {
+      try {
+        URL.revokeObjectURL(this.objectUrl);
+      } catch {
+        /* ignore */
+      }
+      this.objectUrl = '';
+    }
+    try {
+      this.video.removeAttribute('src');
+      this.video.load();
+    } catch {
+      /* ignore */
+    }
+    this.sourceBuffer = null;
+    this.mediaSource = null;
+  }
+}

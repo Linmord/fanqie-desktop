@@ -216,6 +216,7 @@ export function DanmakuLayer({
   self,
   className = '',
   travelPx,
+  timeOffsetSeconds = 0,
 }: {
   clockRef: RefObject<DanmakuClock | null>;
   /** 播放器被重建（换集/重开浮窗）时递增：即使是同一集也要重新挂事件，否则监听留在旧元素上 */
@@ -231,7 +232,15 @@ export function DanmakuLayer({
   className?: string;
   /** 小窗滚动距离（px）：不传则沿用全局 keyframes 的视口宽 */
   travelPx?: number;
+  /** 时间轴偏移（秒）：全剧模式 video.currentTime 是全剧全局秒，弹幕按集内时间轴，需传 -该集全局起点 */
+  timeOffsetSeconds?: number;
 }) {
+  const timeOffsetRef = useRef(timeOffsetSeconds || 0);
+  timeOffsetRef.current = timeOffsetSeconds || 0;
+  const clockNow = (el: DanmakuClock) => {
+    const raw = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    return raw + timeOffsetRef.current;
+  };
   const [active, setActive] = useState<ActiveDanmaku[]>([]);
   const [playing, setPlaying] = useState(false);
   // 顶部提示只短暂出现：空列表每集只提一次，加载/失败各自 3 秒后退场
@@ -255,7 +264,7 @@ export function DanmakuLayer({
       ...list,
       {
         id: `self-${self.key}`,
-        time: clockRef.current?.currentTime ?? 0,
+        time: clockRef.current ? clockNow(clockRef.current) : 0,
         text: self.text,
         color: '#fff',
         key: `self-${self.key}-${seq.current++}`,
@@ -277,10 +286,11 @@ export function DanmakuLayer({
     setActive([]);
     recentText.current.clear();
     setPlaying(!el.paused);
-    lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
+    lastTime.current = clockNow(el) > 0 ? clockNow(el) - 0.25 : -0.001;
 
     const add = (item: DanmakuItem) => {
-      const now = clockRef.current?.currentTime ?? item.time;
+      const nowEl = clockRef.current;
+      const now = nowEl ? clockNow(nowEl) : item.time;
       const previous = recentText.current.get(item.text);
       if (previous != null && Math.abs(now - previous) <= 2.2) return;
       recentText.current.set(item.text, now);
@@ -299,7 +309,7 @@ export function DanmakuLayer({
     };
 
     const tick = () => {
-      const now = el.currentTime;
+      const now = clockNow(el);
       const from = lastTime.current;
       if (now < from - 0.25) {
         setActive([]);
@@ -333,12 +343,12 @@ export function DanmakuLayer({
       stop();
       setActive([]);
       recentText.current.clear();
-      lastTime.current = Math.max(-0.001, el.currentTime - 0.25);
+      lastTime.current = Math.max(-0.001, clockNow(el) - 0.25);
     };
     const onSeeked = () => {
       setActive([]);
       recentText.current.clear();
-      lastTime.current = el.currentTime > 0 ? el.currentTime - 0.25 : -0.001;
+      lastTime.current = clockNow(el) > 0 ? clockNow(el) - 0.25 : -0.001;
       if (!el.paused) start();
     };
     const onEnded = () => {
