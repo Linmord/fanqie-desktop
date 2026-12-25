@@ -263,6 +263,21 @@ export function advanceSeriesFetchCursor(
   return { episodeIndex: cursor.episodeIndex, localStart: Math.round(next * 1000) / 1000 };
 }
 
+/**
+ * 后端 remux 窗口按关键帧对齐后可能比请求的 windowSec 长（关键帧稀疏时甚至跨多个窗口）。
+ * 优先按响应头 X-Drama-Segment-End（本集实际窗口尾）推进，缺失或异常时退回固定窗口步进。
+ */
+export function advanceSeriesFetchCursorTo(
+  cursor: SeriesFetchCursor,
+  endSec: number | null,
+  windowSec = SERIES_SEGMENT_WINDOW_SEC,
+): SeriesFetchCursor {
+  if (endSec != null && Number.isFinite(endSec) && endSec > cursor.localStart + 1e-6) {
+    return { episodeIndex: cursor.episodeIndex, localStart: Math.round(endSec * 1000) / 1000 };
+  }
+  return advanceSeriesFetchCursor(cursor, windowSec);
+}
+
 export function isSeriesFetchDone(timeline: SeriesTimeline, cursor: SeriesFetchCursor): boolean {
   return planSeriesSegmentRequest(timeline, cursor).done;
 }
@@ -539,6 +554,8 @@ export class DramaSeriesEngine {
   private prepared: PreparedEpisode | null = null;
   private producerRunning = false;
   private kickRequested = false;
+  /** hardSeek 清缓冲/重置游标期间禁止启动新生产循环，避免旧游标抢先 append 到旧时间线。 */
+  private hardSeeking = false;
   private bpPaused = false;
   private unlockIndex: number | null = null;
   private tickTimer: number | undefined;
@@ -624,7 +641,7 @@ export class DramaSeriesEngine {
 
   async start(): Promise<void> {
     if (this.disposed) return;
-    if (typeof this.options.createMediaSource !== 'function' || typeof MediaSource === 'undefined') {
+    if (typeof MediaSource === 'undefined') {
       throw new Error('当前环境不支持 MediaSource');
     }
     this.bindVideoEvents();
@@ -1046,6 +1063,7 @@ export class DramaSeriesEngine {
       }
       throw error;
     }
+    if (gen !== this.gen) throw abortError();
   }
 
   private async prepareEpisode(index: number, gen: number): Promise<void> {
@@ -1143,7 +1161,7 @@ export class DramaSeriesEngine {
     base: number,
     windowSec: number,
     gen: number,
-  ): Promise<Uint8Array | null> {
+  ): Promise<{ bytes: Uint8Array; end: number | null } | null> {
     const ep = this.timeline.episodes[prepared.index];
     if (!ep) return null;
     const res = await this.fetchWithTimeout(
@@ -1154,13 +1172,20 @@ export class DramaSeriesEngine {
     if (gen !== this.gen) throw abortError();
     if (res.status === 204) return null;
     if (!res.ok) throw new Error(`全剧片段请求失败（HTTP ${res.status}）`);
+    const endRaw = res.headers.get('X-Drama-Segment-End');
+    const endNum = endRaw != null && endRaw.trim() !== '' ? Number(endRaw) : Number.NaN;
+    const end = Number.isFinite(endNum) ? endNum : null;
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (gen !== this.gen) throw abortError();
-    return bytes.length > 0 ? bytes : null;
+    return bytes.length > 0 ? { bytes, end } : null;
   }
 
   private kickProducer(): void {
     if (this.disposed) return;
+    if (this.hardSeeking) {
+      this.kickRequested = true;
+      return;
+    }
     if (this.producerRunning) {
       this.kickRequested = true;
       return;
@@ -1214,7 +1239,7 @@ export class DramaSeriesEngine {
       const prepared = this.prepared;
       if (!prepared) continue;
       if (prepared.mode === 'remux') {
-        const bytes = await this.fetchRemuxSegment(
+        const fetched = await this.fetchRemuxSegment(
           prepared,
           request.localStart,
           request.base,
@@ -1222,14 +1247,16 @@ export class DramaSeriesEngine {
           gen,
         );
         if (gen !== this.gen) throw abortError();
-        if (!bytes) {
+        if (!fetched) {
           // 204 / 空 body：本集结束，转到下一集重新取 init
           this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
           this.prepared = null;
           continue;
         }
-        await this.appendBytes(bytes, gen);
-        this.cursor = advanceSeriesFetchCursor(this.cursor, request.windowSec);
+        await this.appendBytes(fetched.bytes, gen);
+        // append 期间可能发生切集/seek（gen 已变），旧生产循环不能再推进游标。
+        if (gen !== this.gen) throw abortError();
+        this.cursor = advanceSeriesFetchCursorTo(this.cursor, fetched.end, request.windowSec);
       } else {
         const feeder = prepared.feeder;
         if (!feeder) throw new Error('转码供给器缺失');
@@ -1243,6 +1270,7 @@ export class DramaSeriesEngine {
         const epStart = this.timeline.episodes[request.episodeIndex]?.start ?? request.base;
         const shifted = offsetFmp4Tfdt(next.bytes, epStart, prepared.timescales);
         await this.appendBytes(shifted, gen);
+        if (gen !== this.gen) throw abortError();
       }
       this.noteMediaAppended(gen);
       if (this.cursor.episodeIndex >= this.timeline.episodes.length) {
@@ -1464,6 +1492,8 @@ export class DramaSeriesEngine {
     targetGlobal: number,
     wasPlaying: boolean,
   ): Promise<void> {
+    this.hardSeeking = true;
+    this.kickRequested = false;
     this.gen += 1;
     const gen = this.gen;
     this.abortFetch();
@@ -1496,11 +1526,15 @@ export class DramaSeriesEngine {
     this.cursor = { episodeIndex, localStart: Math.max(0, localStart) };
     this.pendingSeekTarget = targetGlobal;
     const wait = this.waitForPendingSeek(gen, 20000);
+    this.hardSeeking = false;
     this.kickProducer();
     try {
       await wait;
     } catch (error) {
-      if (gen === this.gen) throw error;
+      if (gen === this.gen) {
+        this.hardSeeking = false;
+        throw error;
+      }
       return;
     }
     if (gen !== this.gen || this.disposed) return;

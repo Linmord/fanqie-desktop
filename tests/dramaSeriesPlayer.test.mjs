@@ -6,6 +6,7 @@ import {
   SERIES_LOW_WATER_SEC,
   SERIES_SEGMENT_WINDOW_SEC,
   advanceSeriesFetchCursor,
+  advanceSeriesFetchCursorTo,
   buildSeriesTimeline,
   episodeStartOffset,
   findEpisodeIndex,
@@ -266,4 +267,25 @@ test('advanceSeriesFetchCursor 按窗口步进并保留三位小数', () => {
   const nextPlan = planSeriesSegmentRequest(timeline, atEnd);
   assert.equal(nextPlan.request.episodeIndex, 1);
   assert.equal(nextPlan.request.localStart, 0);
+});
+
+test('advanceSeriesFetchCursorTo 按后端实际窗口尾推进，避免关键帧稀疏时跳集', () => {
+  // 后端关键帧在 0/12/24s：请求 [0,4) 返回 0..12s，游标必须推进到 12 而不是 4
+  assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 0 }, 12, 4), {
+    episodeIndex: 0, localStart: 12,
+  });
+  // 12.0007 这类毫秒舍入值保留三位小数
+  assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 12 }, 24.0007, 4), {
+    episodeIndex: 0, localStart: 24.001,
+  });
+  // 响应头缺失或异常时退回固定窗口步进
+  assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 4 }, null, 4), {
+    episodeIndex: 0, localStart: 8,
+  });
+  assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 4 }, Number.NaN, 4), {
+    episodeIndex: 0, localStart: 8,
+  });
+  assert.deepEqual(advanceSeriesFetchCursorTo({ episodeIndex: 0, localStart: 4 }, 4, 4), {
+    episodeIndex: 0, localStart: 8,
+  });
 });
