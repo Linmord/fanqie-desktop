@@ -91,17 +91,22 @@ import {
   dramaAdaptationCategory,
   dramaSeasonLabel,
   isAudiobookAdaptation,
-  nextDramaSeason,
   splitDramaAdaptationLayout,
   type DramaAdaptationKind,
 } from '@/services/dramaAdaptationGroups';
+import {
+  loadDramaSeasons,
+  selectEpisodePanelSeasons,
+  selectNextSeason,
+  toAlbumSeasonItems,
+  type AlbumSeasonAdaptation,
+} from '@/services/dramaSeasons';
 import {
   clearSelectionForSeason,
   currentSeasonIndex as episodeCurrentSeasonIndex,
   downloadableSelectedEpisodes,
   downloadEpisodeState,
   downloadSelectionKey,
-  episodePanelSeasons,
   seasonLabelFor,
   seasonScrollHint,
   seasonScrollStep,
@@ -565,6 +570,8 @@ export default function Drama() {
   const narrationStartRef = useRef(0);
   // 带标题/集数的改编剧列表；video_cover_map 缺字段时用封面表兜底
   const [switchItems, setSwitchItems] = useState<DramaAdaptation[]>([]);
+  // 后端合集季列表（dramaSeasons RPC）：无原著时也能拿到同一合集的有序季列表
+  const [albumSeasonItems, setAlbumSeasonItems] = useState<AlbumSeasonAdaptation[]>([]);
   // 清晰度：'' = 自动（最高档）；设置过的档位会按高度找最接近的一档
   const [quality, setQuality] = useState(() => (pipBoot?.quality || readQuality()));
   const [downloadQuality, setDownloadQuality] = useState(readQuality);
@@ -635,17 +642,16 @@ export default function Drama() {
   // 真正的下一季要按详情返回的稳定 seriesId 查；抽屉里的封面候选可能在列表还没探活完成时
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
   const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
-  const nextSeason = nextDramaSeason(seriesLayout, currentSeriesId);
-  // 选集面板季条：只认当前剧所属系列分组（≥2 季才显示），单季/独立改编不占位
-  const episodePanelSeasonList = useMemo(() => {
-    const group = seriesLayout.series.find((g) => g.items.some((it) => it.seriesId === currentSeriesId));
-    if (!group) return [];
-    return episodePanelSeasons(group.items.map((it) => ({
-      seriesId: it.seriesId,
-      label: dramaSeasonLabel(it.title),
-      title: it.title,
-    })));
-  }, [seriesLayout, currentSeriesId]);
+  // 下一季优先按合集季列表顺序取，不在合集里时回退原著改编剧的系列分组
+  const nextSeason = useMemo(
+    () => selectNextSeason(albumSeasonItems, seriesLayout, currentSeriesId),
+    [albumSeasonItems, seriesLayout, currentSeriesId],
+  );
+  // 选集面板季条：合集季列表 ≥2 且含当前剧时优先用它，否则回退系列分组（≥2 季才显示）
+  const episodePanelSeasonList = useMemo(
+    () => selectEpisodePanelSeasons(albumSeasonItems, seriesLayout, currentSeriesId),
+    [albumSeasonItems, seriesLayout, currentSeriesId],
+  );
   const episodePanelSeasonIndex = episodeCurrentSeasonIndex(episodePanelSeasonList, currentSeriesId);
   const browsingSeasonId = episodesOpen && episodePanelSeasonId
     && episodePanelSeasonList.some((s) => s.seriesId === episodePanelSeasonId)
@@ -711,6 +717,24 @@ export default function Drama() {
   // 选集面板点别季某一集时记下目标 videoId，切季回来直接播那一集
   const pendingNavEpisodeRef = useRef('');
   const seriesKey = data?.seriesId || seriesId;
+  // 合集季列表：按当前剧 seriesId 拉取，切剧时清理旧数据并丢弃过期响应
+  useEffect(() => {
+    const id = String(seriesKey || '').trim();
+    setAlbumSeasonItems([]);
+    if (!id) return;
+    let alive = true;
+    loadDramaSeasons(id)
+      .then((res) => {
+        if (!alive) return;
+        setAlbumSeasonItems(toAlbumSeasonItems(res, id));
+      })
+      .catch(() => {
+        if (alive) setAlbumSeasonItems([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [seriesKey]);
   const user = useAccount((s) => s.user);
   const currentAccountId = useAccount((s) => s.currentAccountId);
   const loggedIn = !!user;
