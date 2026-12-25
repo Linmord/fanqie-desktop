@@ -63,6 +63,10 @@ import {
   resolveCurrentDramaTranscodePlan,
   writeDramaQualityPreference,
 } from '@/services/playbackPrefs';
+import {
+  resolveDramaOrientationPortrait,
+  type DramaOrientation,
+} from '@/services/dramaOrientation';
 import { parseDramaCommentPage, parseDramaTimePoint } from '@/services/dramaParse';
 import {
   dramaStreamUrl,
@@ -163,7 +167,6 @@ import {
 } from '@/services/fullscreenFlow';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
-const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42; // 宽屏触摸门槛；窄屏拖拽见 dramaNarrowMode
 /** 已消费的页内浮窗交棒序号（模块级，页面重新挂载后仍记得，避免同一快照恢复两次）。 */
@@ -254,19 +257,6 @@ function writeProgress(seriesId: string, p: Progress) {
     : {};
   map[seriesId] = p;
   patchAccountState({ [PROGRESS_STATE_KEY]: map });
-}
-
-function readPortrait(seriesId: string): boolean | null {
-  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
-  const raw = saved && typeof saved === 'object' ? saved[seriesId] : undefined;
-  return typeof raw === 'boolean' ? raw : null;
-}
-
-function writePortrait(seriesId: string, portrait: boolean) {
-  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
-  patchAccountState({
-    [PORTRAIT_STATE_KEY]: { ...(saved && typeof saved === 'object' ? saved : {}), [seriesId]: portrait },
-  });
 }
 
 /** 清晰度偏好按账号保存，不分剧：同一账号选过 1080p，换一部也尽量用 1080p。 */
@@ -541,7 +531,15 @@ export default function Drama() {
   const [videoError, setVideoError] = useState('');
   // 主地址放不出来时退到备用地址
   const [useBackup, setUseBackup] = useState(false);
-  const [portrait, setPortrait] = useState(false);
+  const [portrait, setPortrait] = useState(() => resolveDramaOrientationPortrait(
+    readDramaPlayerPrefs().orientation,
+    0,
+    0,
+  ));
+  /** 本次播放页会话生效的播放方向设置（打开/换剧时从全局偏好读取）。 */
+  const orientationRef = useRef<DramaOrientation>('auto');
+  /** 用户本次播放页会话是否手动切过横竖屏；手动切换只影响当前页面，不写全局设置。 */
+  const manualPortraitOverrideRef = useRef(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const [liked, setLiked] = useState(false);
@@ -1062,7 +1060,7 @@ export default function Drama() {
     // 全剧模式由引擎维护同一 video 的全局进度，不被浮窗快照的分集进度覆盖。
     if (seriesActiveRef.current) return;
     setPortrait(savedView.portrait);
-    writePortrait(seriesId, savedView.portrait);
+    manualPortraitOverrideRef.current = true;
     setFullscreen(savedView.fullscreen);
     setInPageFullscreen(savedView.inPageFullscreen);
     if (pipSnapshot.videoId && pipSnapshot.videoId !== data.videoId) {
@@ -1728,7 +1726,10 @@ export default function Drama() {
     setStreamChoice({ videoId: '', quality: '' });
     setQualityLoading(false);
     setQualityError('');
-    setPortrait(readPortrait(seriesId) === true);
+    const orientation = readDramaPlayerPrefs().orientation;
+    orientationRef.current = orientation;
+    manualPortraitOverrideRef.current = false;
+    setPortrait(resolveDramaOrientationPortrait(orientation, 0, 0));
     setDownloadMode(false);
     setDownloadSelected(new Set());
     setEpisodePanelSeasonId('');
@@ -1772,8 +1773,9 @@ export default function Drama() {
           res.episodes.map((episode) => episode.videoId),
           initialQuality,
         ).catch(() => undefined);
-        if (readPortrait(seriesId) == null) {
-          setPortrait(res.height > 0 && res.height >= res.width);
+        if (!manualPortraitOverrideRef.current) {
+          // metadata 就绪前先用响应宽高临时判定，真实 <video> 宽高到达后再校准。
+          setPortrait(resolveDramaOrientationPortrait(orientationRef.current, res.width, res.height));
         }
       })
       .catch((e: Error) => {
@@ -2967,10 +2969,23 @@ export default function Drama() {
     };
   }, [nativePipActive, pipMode]);
 
+  // 按真实 <video> 的 videoWidth/videoHeight 校准播放方向（自动档且本次会话未被手动覆盖）。
+  const syncPortraitFromVideo = () => {
+    if (manualPortraitOverrideRef.current) return;
+    const media = videoRef.current?.getVideoElement?.() ?? null;
+    if (!media) return;
+    const width = media.videoWidth;
+    const height = media.videoHeight;
+    if (!(width > 0 && height > 0)) return;
+    setPortrait(resolveDramaOrientationPortrait(orientationRef.current, width, height));
+  };
+
   // 元数据就绪后才能 seek，太靠前或快到结尾就不折腾了
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     const saved = savedRef.current;
+    // 全剧外部 video 也走这里，方向校准必须放在 seriesActiveRef 早退之前。
+    syncPortraitFromVideo();
     if (!v || !data) return;
     // 全剧模式的外部 video 由引擎负责 seek/恢复，这里不能按分集逻辑处理全局 currentTime。
     if (seriesActiveRef.current) return;
@@ -3544,11 +3559,9 @@ export default function Drama() {
   };
 
   const togglePortraitMode = () => {
-    setPortrait((value) => {
-      const next = !value;
-      writePortrait(seriesKey, next);
-      return next;
-    });
+    // 播放页内临时切换只影响当前观看布局，不写入/修改全局「播放方向」设置。
+    manualPortraitOverrideRef.current = true;
+    setPortrait((value) => !value);
   };
 
   const toggleDramaLike = async () => {
@@ -3780,6 +3793,9 @@ export default function Drama() {
       },
       onLoadedMetadata: () => {
         onLoadedMetadata();
+      },
+      onVideoResize: () => {
+        syncPortraitFromVideo();
       },
       onCanPlay: () => {
         setWasmProgress(null);

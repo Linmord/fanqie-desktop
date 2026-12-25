@@ -1,5 +1,19 @@
 import { patchAccountState, readAccountState } from './accountState';
 import {
+  DRAMA_ORIENTATIONS,
+  DRAMA_ORIENTATION_LABEL,
+  DRAMA_ORIENTATION_OPTIONS,
+  normalizeDramaOrientation,
+  type DramaOrientation,
+} from './dramaOrientation';
+
+export {
+  DRAMA_ORIENTATIONS,
+  DRAMA_ORIENTATION_LABEL,
+  DRAMA_ORIENTATION_OPTIONS,
+};
+export type { DramaOrientation };
+import {
   normalizeTranscodeCorePreference,
   readTranscodeHardware,
   resolveTranscodeJobPlan,
@@ -29,6 +43,8 @@ export interface DramaPlayerPrefs {
   autoNext: boolean;
   /** 分集播放 / 全剧无缝长片播放；旧版本地数据缺省时为分集 */
   playMode: DramaPlayMode;
+  /** 播放方向：auto 按实际视频宽高决定；landscape/portrait 强制布局。缺省/非法为 auto */
+  orientation: DramaOrientation;
 }
 
 export const DRAMA_QUALITY_OPTIONS = [
@@ -72,6 +88,7 @@ export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
     danmakuOn: record?.danmakuOn !== false,
     autoNext: record?.autoNext !== false,
     playMode: record?.playMode === 'series' ? 'series' : 'episode',
+    orientation: normalizeDramaOrientation(record),
   };
 }
 

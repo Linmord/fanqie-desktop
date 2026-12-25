@@ -37,6 +37,8 @@ export interface DramaPipPlayer {
 
 export interface DramaMediaHandlers {
   onLoadedMetadata?: () => void;
+  /** 视频固有宽高变化（如全剧 MSE 换集/换源触发 resize） */
+  onVideoResize?: () => void;
   onCanPlay?: () => void;
   onPlay?: () => void;
   onPause?: () => void;
@@ -1499,6 +1501,7 @@ export class DramaMediaController implements DramaMediaElement {
     });
     add('resize', () => {
       if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+      this.handlers.onVideoResize?.();
     });
     add('canplay', () => {
       this.canPlayFired = true;
