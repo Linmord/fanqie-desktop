@@ -15,6 +15,7 @@
  */
 
 import {
+  fmp4InitCompatible,
   isTimeBuffered,
   offsetFmp4Tfdt,
   parseFmp4InitInfo,
@@ -649,6 +650,8 @@ class TranscodeFeeder {
         crf: 27,
         preset: 0,
         startTime: 0,
+        // 全剧流式转码边转边 append，不需要 worker 在内存里拼整集缓存。
+        accumulate: false,
       });
     } catch (error) {
       this.pushEvent({ kind: 'error', error: error instanceof Error ? error : new Error(String(error)) });
@@ -810,6 +813,8 @@ export class DramaSeriesEngine {
   private objectUrl = '';
   private sourceBuffer: SourceBuffer | null = null;
   private sourceBufferMime = '';
+  /** 当前 SourceBuffer 已追加的 init 段，用于跨集复用兼容解码配置，避免重建解码器。 */
+  private appendedInit: Uint8Array | null = null;
   private gen = 0;
   private disposed = false;
   private cursor: SeriesFetchCursor = { episodeIndex: 0, localStart: 0 };
@@ -1350,6 +1355,7 @@ export class DramaSeriesEngine {
         try {
           changeType.call(existing, mime);
           this.sourceBufferMime = mime;
+          this.appendedInit = null;
           try {
             existing.mode = 'segments';
             existing.timestampOffset = 0;
@@ -1368,6 +1374,7 @@ export class DramaSeriesEngine {
       }
       this.sourceBuffer = null;
       this.sourceBufferMime = '';
+      this.appendedInit = null;
       // 给浏览器一个宏任务释放 SourceBuffer 槽位
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     }
@@ -1397,6 +1404,7 @@ export class DramaSeriesEngine {
     }
     this.sourceBuffer = sb;
     this.sourceBufferMime = mime;
+    this.appendedInit = null;
   }
 
   private async appendBytes(bytes: Uint8Array, gen: number, retryOnQuota = true): Promise<void> {
@@ -1459,6 +1467,15 @@ export class DramaSeriesEngine {
     throw new Error('MSE 缓冲回收后仍无法追加片段');
   }
 
+  private async appendInitIfNeeded(bytes: Uint8Array, gen: number): Promise<void> {
+    if (this.appendedInit && fmp4InitCompatible(this.appendedInit, bytes)) {
+      // 同一条 MSE 时间轴上跨集复用解码配置：跳过重复 init append，避免解码器重配等待下一关键帧。
+      return;
+    }
+    await this.appendBytes(bytes, gen);
+    this.appendedInit = bytes.slice();
+  }
+
   private async prepareEpisode(index: number, gen: number): Promise<void> {
     const ep = this.timeline.episodes[index];
     if (!ep) throw new Error('全剧分集不存在');
@@ -1507,7 +1524,7 @@ export class DramaSeriesEngine {
         void updated;
       }
       await this.ensureSourceBuffer(remuxInit.mime, gen);
-      await this.appendBytes(remuxInit.bytes, gen);
+      await this.appendInitIfNeeded(remuxInit.bytes, gen);
       this.prepared = { index, mode: 'remux', mime: remuxInit.mime };
       return;
     }
@@ -1529,7 +1546,7 @@ export class DramaSeriesEngine {
       this.updateTimelineDuration(index, init.duration);
     }
     await this.ensureSourceBuffer(init.mime, gen);
-    await this.appendBytes(init.bytes, gen);
+    await this.appendInitIfNeeded(init.bytes, gen);
     this.prepared = {
       index,
       mode: 'transcode',
@@ -1722,6 +1739,7 @@ export class DramaSeriesEngine {
           if (gen !== this.gen) throw abortError();
           if (next.kind === 'done') {
             this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+            feeder.dispose();
             this.prepared = null;
             skipWindow = true;
             break;

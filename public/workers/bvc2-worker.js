@@ -540,8 +540,9 @@ async function executeStream(job) {
     };
 
     const accumulate = (bytes) => {
-      // 只有从头开始的完整转码才需要拼回整集缓存；seek 重启只播半段，不占用内存也不上传。
-      if (job.startTime > 0) return;
+      // 只有从头开始且调用方需要整集缓存时才拼回；全剧边转边播传入 accumulate:false，
+      // seek 重启只播半段，同样不占用内存也不上传。
+      if (job.accumulate === false || job.startTime > 0) return;
       if (accumulatedBytes + bytes.length > MAX_ACCUMULATE_BYTES) return;
       accumulated.push(bytes.slice());
       accumulatedBytes += bytes.length;
