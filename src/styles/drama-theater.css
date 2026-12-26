@@ -54,18 +54,19 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
   display: none;
 }
 
-/* 整块背景直接用短剧封面，重度虚化后当环境底图 */
-.drama-page.theater-mode::before {
+/* 整块背景直接用短剧封面，重度虚化后当环境底图（独立图层，指针视差直接改 transform） */
+.drama-parallax-bg {
   position: absolute;
   inset: -12%;
   z-index: 0;
   background-image: var(--theater-cover, none);
   background-position: center 26%;
   background-size: cover;
-  content: '';
   filter: blur(10px) saturate(1.18) brightness(0.74);
   opacity: 0.94;
   pointer-events: none;
+  transform: translate3d(0%, 0%, 0) scale(1.06);
+  will-change: transform;
 }
 
 /* 只压顶部/底部和四角，中间露出模糊封面，保证白字可读又不把封面埋掉 */
@@ -4628,11 +4629,7 @@ body.drama-fullscreen .content:has(> .drama-page.theater-mode) {
    ============================================================ */
 
 /* ---------- 指针动效：封面视差 + 跟随光斑 ---------- */
-.drama-page.theater-mode::before {
-  transform: translate3d(calc(var(--th-mx, 0) * 1%), calc(var(--th-my, 0) * 1%), 0) scale(1.06);
-  transition: transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
-  will-change: transform;
-}
+/* 视差改为独立图层后在 JS 里直接写 transform，不再逐帧改根元素 CSS 变量，避免整棵 DOM 树样式重算 */
 .drama-pointer-glow {
   position: absolute;
   inset: 0;

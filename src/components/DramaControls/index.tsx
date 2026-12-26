@@ -463,6 +463,7 @@ export default function DramaControls({
   const commentInput = useRef<HTMLInputElement | null>(null);
   const commentBlurTimer = useRef(0);
   const controlsHideTimer = useRef(0);
+  const controlsVisibleRef = useRef(true);
   const shortcutHintTimer = useRef(0);
   const pipActive = pipActiveProp ?? false;
   const pipOwnsPlayback = pipOwnsPlaybackProp ?? pipActive;
@@ -607,34 +608,55 @@ export default function DramaControls({
     const player = videoRef.current?.parentElement;
     window.clearTimeout(controlsHideTimer.current);
     if (!playing || controlsPinned) {
+      controlsVisibleRef.current = true;
       setControlsVisible(true);
       return;
     }
-    const hideControls = () => setControlsVisible(false);
-    const showControls = () => {
-      setControlsVisible(true);
+    let lastRefresh = 0;
+    const hideControls = () => {
+      controlsVisibleRef.current = false;
+      setControlsVisible(false);
+    };
+    const armHideTimer = () => {
       window.clearTimeout(controlsHideTimer.current);
       controlsHideTimer.current = window.setTimeout(hideControls, 2600);
     };
+    const showControls = (immediate: boolean) => {
+      const now = performance.now();
+      if (!controlsVisibleRef.current) {
+        controlsVisibleRef.current = true;
+        setControlsVisible(true);
+      } else if (!immediate && now - lastRefresh < 200) {
+        // mousemove 高频事件不必每次 clearTimeout/setTimeout，最多 200ms 续一次隐藏计时
+        return;
+      }
+      lastRefresh = now;
+      armHideTimer();
+    };
+    const onMouseMove = () => showControls(false);
+    const onActivity = () => showControls(true);
     const onMouseLeave = () => {
       window.clearTimeout(controlsHideTimer.current);
       hideControls();
     };
-    showControls();
-    player?.addEventListener('mousemove', showControls, { passive: true });
+    controlsVisibleRef.current = true;
+    setControlsVisible(true);
+    lastRefresh = performance.now();
+    armHideTimer();
+    player?.addEventListener('mousemove', onMouseMove, { passive: true });
     player?.addEventListener('mouseleave', onMouseLeave);
-    player?.addEventListener('touchstart', showControls, { passive: true });
-    player?.addEventListener('focusin', showControls);
-    window.addEventListener('keydown', showControls);
-    window.addEventListener('drama-controls-wake', showControls);
+    player?.addEventListener('touchstart', onActivity, { passive: true });
+    player?.addEventListener('focusin', onActivity);
+    window.addEventListener('keydown', onActivity);
+    window.addEventListener('drama-controls-wake', onActivity);
     return () => {
       window.clearTimeout(controlsHideTimer.current);
-      player?.removeEventListener('mousemove', showControls);
+      player?.removeEventListener('mousemove', onMouseMove);
       player?.removeEventListener('mouseleave', onMouseLeave);
-      player?.removeEventListener('touchstart', showControls);
-      player?.removeEventListener('focusin', showControls);
-      window.removeEventListener('keydown', showControls);
-      window.removeEventListener('drama-controls-wake', showControls);
+      player?.removeEventListener('touchstart', onActivity);
+      player?.removeEventListener('focusin', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('drama-controls-wake', onActivity);
     };
   }, [controlsPinned, playing, videoRef]);
 
