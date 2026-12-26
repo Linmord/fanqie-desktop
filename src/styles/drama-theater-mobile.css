@@ -8,9 +8,10 @@
    · 暂停时中央半透明播放三角
    ============================================================ */
 
-/* 仅在「宽 ≤760 且高度充足」的真竖屏/手机画布启用手机 App 浮层；
-   桌面端可自由拖出的宽矮窗口（如 720×480、760×560）改走 drama-theater.css 的桌面紧凑布局。 */
-@media (max-width: 760px) and (min-height: 600px) {
+/* 窄窗基础布局覆盖全部高度：收起桌面左栏/探索栏，让画面按可用高度铺满内容区。
+   手机 App 专属浮层（top/rail/info/dock/bigplay/sheet 等）只在「宽 ≤760 且高 ≥600」启用；
+   宽 ≤760 且高 <600 的桌面窄矮窗另由 drama-theater.css 的桌面紧凑块恢复功能栏。 */
+@media (max-width: 760px) {
   /* 最窄宽度也保留应用左侧栏（220px），剧场画布占其右侧 content 区 */
 
   .drama-page.theater-mode .drama-right-card,
@@ -839,7 +840,7 @@
 }
 
 /* 窄窗下的横屏模式：画面改为整个页面宽度，其余浮层仍沿用手机剧场样式 */
-@media (max-width: 760px) and (min-height: 600px) {
+@media (max-width: 760px) {
   .drama-page.theater-mode.landscape-mode .drama-main {
     width: 100%;
     background: transparent;
