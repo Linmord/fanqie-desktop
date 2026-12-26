@@ -6017,3 +6017,55 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
     height: 30px;
   }
 }
+
+
+/* ============================================================
+ * 选集格「已预载」标识：给真实预热好首帧的下一集使用，与已下载小圆点区分。
+ * 集号单独一行、徽标在下方占位，不覆盖集号；全屏/横屏宽抽屉共用同一渲染。
+ * ============================================================ */
+.drama-page .drama-fs-drawer .drama-fs-ep-num,
+.drama-page .drama-inplayer-eps .drama-fs-ep-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1;
+}
+
+.drama-page .drama-fs-drawer .drama-fs-ep.prewarmed,
+.drama-page .drama-inplayer-eps .drama-fs-ep.prewarmed {
+  flex-direction: column;
+  gap: 2px;
+  height: auto;
+  min-height: 46px;
+  padding: 4px 4px 5px;
+}
+
+.drama-page .drama-fs-ep-prewarm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: color-mix(in srgb, var(--accent) 78%, #fff 22%);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .drama-page .drama-fs-drawer .drama-fs-ep.prewarmed,
+  .drama-page .drama-inplayer-eps .drama-fs-ep.prewarmed {
+    min-height: 42px;
+    padding: 2px 3px 3px;
+  }
+  .drama-page .drama-fs-ep-prewarm {
+    font-size: 9px;
+    padding: 1px 3px;
+  }
+}

@@ -3,8 +3,10 @@ import test from 'node:test';
 
 import {
   DRAMA_PREWARM_DELAY_MS,
+  DRAMA_PREWARM_RETRY_DELAYS_MS,
   DramaPrewarmScheduler,
   dramaPrewarmKey,
+  resolveDramaNextPrewarmEpisode,
   resolveDramaPrewarmTarget,
 } from '../src/services/dramaPrewarm.ts';
 
@@ -123,7 +125,69 @@ test('切集 reset 会取消旧定时器，换集后可正常预热且旧回调�
   assert.deepEqual(ran, ['ep2']);
 });
 
-test('预热失败后清掉去重 key，允许再次触发重试', async () => {
+test('下一集目标只认紧邻且未上锁的分集，切集后目标随当前集移动', () => {
+  assert.equal(resolveDramaNextPrewarmEpisode(makeData())?.videoId, 'vid-2');
+  assert.equal(resolveDramaNextPrewarmEpisode(makeData({ videoId: 'vid-2', index: 2 }))?.videoId, 'vid-3');
+  assert.equal(resolveDramaNextPrewarmEpisode(makeData({ videoId: 'vid-3', index: 3 })), null);
+  assert.equal(resolveDramaNextPrewarmEpisode(null), null);
+  assert.equal(resolveDramaNextPrewarmEpisode(makeData({ videoId: 'missing', index: 9 })), null);
+  const locked = makeData({
+    episodes: [
+      { videoId: 'vid-1', index: 1, needUnlock: false },
+      { videoId: 'vid-2', index: 2, needUnlock: true },
+      { videoId: 'vid-3', index: 3, needUnlock: false },
+    ],
+  });
+  assert.equal(resolveDramaNextPrewarmEpisode(locked), null);
+  const duplicated = makeData({
+    episodes: [
+      { videoId: 'vid-1', index: 1, needUnlock: false },
+      { videoId: 'vid-1', index: 2, needUnlock: false },
+    ],
+  });
+  assert.equal(resolveDramaNextPrewarmEpisode(duplicated), null);
+});
+
+test('预热失败按 2s/5s 有限退避重试，成功一次就停止重试并保留 key', async () => {
+  assert.deepEqual([...DRAMA_PREWARM_RETRY_DELAYS_MS], [2000, 5000]);
+  const clock = createClock();
+  const scheduler = new DramaPrewarmScheduler(clock);
+  let calls = 0;
+  let errors = 0;
+  const run = () => {
+    calls += 1;
+    if (calls === 1) return Promise.reject(new Error('network'));
+    return Promise.resolve('ok');
+  };
+  assert.equal(scheduler.schedule('k1', 1200, run, () => { errors += 1; }), true);
+  clock.tick(1200);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, 'k1');
+  assert.equal(scheduler.schedule('k1', 1200, run, () => { errors += 1; }), false);
+
+  // 第一次失败后等 2s 重试
+  clock.tick(1999);
+  assert.equal(calls, 1);
+  clock.tick(1);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, 'k1');
+
+  // 已成功：再等 5s 也不会重复执行/重试
+  clock.tick(5000);
+  await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, 'k1');
+  assert.equal(scheduler.schedule('k1', 1200, run, () => { errors += 1; }), false);
+});
+
+test('连续失败 3 次后不再重试，只回调一次 onError 并清掉去重 key', async () => {
   const clock = createClock();
   const scheduler = new DramaPrewarmScheduler(clock);
   let calls = 0;
@@ -137,9 +201,77 @@ test('预热失败后清掉去重 key，允许再次触发重试', async () => {
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(calls, 1);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, 'k1');
+
+  clock.tick(2000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, 'k1');
+
+  clock.tick(5000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls, 3);
   assert.equal(errors, 1);
   assert.equal(scheduler.pendingKey, '');
+
+  // 重试耗尽后清掉 key，允许之后重新触发一次新的预热
+  clock.tick(12000);
+  await Promise.resolve();
+  assert.equal(calls, 3);
+  assert.equal(errors, 1);
   assert.equal(scheduler.schedule('k1', 1200, () => { calls += 1; }, () => { errors += 1; }), true);
   clock.tick(1200);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
+});
+
+test('切集/离开 reset 会取消退避重试，旧集失败不会再执行或串台', async () => {
+  const clock = createClock();
+  const scheduler = new DramaPrewarmScheduler(clock);
+  const ran = [];
+  let errors = 0;
+  scheduler.schedule('ep1', 1200, () => {
+    ran.push('ep1');
+    return Promise.reject(new Error('network'));
+  }, () => { errors += 1; });
+  clock.tick(1200);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(ran, ['ep1']);
+  assert.equal(scheduler.pendingKey, 'ep1');
+
+  // 第一次失败后进入 2s 退避；此时切集 reset
+  scheduler.reset();
+  clock.tick(20000);
+  await Promise.resolve();
+  assert.deepEqual(ran, ['ep1']);
+  assert.equal(errors, 0);
+  assert.equal(scheduler.pendingKey, '');
+
+  // 新集正常排程，不会被旧集回调影响
+  scheduler.schedule('ep2', 1200, () => { ran.push('ep2'); }, () => { errors += 1; });
+  clock.tick(1200);
+  assert.deepEqual(ran, ['ep1', 'ep2']);
+});
+
+test('旧 key 迟到失败不会清掉新 key 或触发新 key 的重试', async () => {
+  const clock = createClock();
+  const scheduler = new DramaPrewarmScheduler(clock);
+  let rejectOld;
+  const oldRun = () => new Promise((_, reject) => { rejectOld = reject; });
+  const ran = [];
+  scheduler.schedule('ep1', 1200, oldRun, () => { ran.push('old-error'); });
+  clock.tick(1200);
+  // 未等旧请求结束就切到新集
+  scheduler.reset();
+  scheduler.schedule('ep2', 1200, () => { ran.push('ep2'); }, () => { ran.push('ep2-error'); });
+  rejectOld(new Error('late'));
+  await Promise.resolve();
+  await Promise.resolve();
+  clock.tick(20000);
+  assert.deepEqual(ran, ['ep2']);
+  assert.equal(scheduler.pendingKey, 'ep2');
 });

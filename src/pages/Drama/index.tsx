@@ -72,7 +72,9 @@ import {
   DRAMA_PREWARM_DELAY_MS,
   DramaPrewarmScheduler,
   dramaPrewarmKey,
+  resolveDramaNextPrewarmEpisode,
   resolveDramaPrewarmTarget,
+  shouldShowDramaPrewarmBadge,
 } from '@/services/dramaPrewarm';
 import {
   dramaStreamUrl,
@@ -692,6 +694,8 @@ export default function Drama() {
   const [quality, setQuality] = useState(() => (pipBoot?.quality || readQuality()));
   const [downloadQuality, setDownloadQuality] = useState(readQuality);
   const [streamChoice, setStreamChoice] = useState<DramaStreamChoice>({ videoId: '', quality: '' });
+  // 浏览器侧真正预热就绪的下一集流地址（由 MediaController 确认已拿到首帧数据后才写入）
+  const [prewarmReadySource, setPrewarmReadySource] = useState('');
   const downloadPreferenceRef = useRef(downloadQuality);
   downloadPreferenceRef.current = downloadQuality;
   const [qualityLoading, setQualityLoading] = useState(false);
@@ -1203,7 +1207,8 @@ export default function Drama() {
 
   useEffect(() => () => {
     prewarmSchedulerRef.current?.reset();
-  }, []);
+    mediaController.clearPrewarm();
+  }, [mediaController]);
 
   useEffect(() => {
     let alive = true;
@@ -2165,6 +2170,7 @@ export default function Drama() {
       savedRef.current = null; // 换集不续播，从头放
       setUseBackup(false);
       setPreparing(true);
+      setPrewarmReadySource('');
       mediaController.setSlideDirection(slideDirection);
       // 立即把播放目标切到目标集并触发 /drama-stream 加载，不再干等缓存查询与 dramaPlay RPC。
       setStreamChoice({ videoId, quality: lockedQuality });
@@ -3276,11 +3282,19 @@ export default function Drama() {
   const totalEpisodes = data ? (data.episodeCount || data.episodes.length) : 0;
 
   useEffect(() => {
-    prewarmSchedulerRef.current?.reset();
+    // 只清旧集的预热状态；下一集预热由 MediaController 在 load() 里按源地址接管或丢弃。
+    // 注意不要在 setup 里 reset 调度器：接管预热时 onCanPlay 可能同步触发 schedulePrewarm，
+    // 此时 setup 再 reset 会把刚排的新集预热取消掉。
+    setPrewarmReadySource('');
     return () => {
       prewarmSchedulerRef.current?.reset();
     };
   }, [data?.videoId, seriesId]);
+
+  const nextPrewarmEpisode = resolveDramaNextPrewarmEpisode(data);
+  const nextPrewarmSource = online && nextPrewarmEpisode
+    ? dramaStreamUrl(nextPrewarmEpisode.videoId, effectiveQuality, online)
+    : '';
 
   const schedulePrewarm = useCallback(() => {
     if (!data || seriesActiveRef.current) return;
@@ -3290,14 +3304,25 @@ export default function Drama() {
       effectiveQuality,
       nextSeason?.seriesId || '',
     );
-    if (!target) return;
+    if (!target) {
+      mediaController.clearPrewarm();
+      return;
+    }
     prewarmSchedulerRef.current?.schedule(
       dramaPrewarmKey(target),
       DRAMA_PREWARM_DELAY_MS,
       // 后端 DramaPlay 预热的是该集之后的后续集：这里传当前集 N，才会预热到下一集 N+1。
-      () => api.dramaPlay(target.seriesId, target.videoId, target.quality),
+      // 同时浏览器侧预建下一集的流解析与首段解码缓冲，切集时直接接管，避免重新起 worker。
+      async () => {
+        if (nextPrewarmSource) {
+          mediaController.prewarm(nextPrewarmSource);
+        } else {
+          mediaController.clearPrewarm();
+        }
+        await api.dramaPlay(target.seriesId, target.videoId, target.quality);
+      },
     );
-  }, [data, effectiveQuality, nextSeason?.seriesId, seriesId]);
+  }, [data, effectiveQuality, mediaController, nextPrewarmSource, nextSeason?.seriesId, seriesId]);
 
   // 就绪后再兜底触发一次预热：即使 onCanPlay 早于切集重置 effect 到达，也能在 preparing 落下后补排。
   useEffect(() => {
@@ -3894,6 +3919,12 @@ export default function Drama() {
       },
       onError: () => {
         onMediaError();
+      },
+      onPrewarmReady: (source) => {
+        setPrewarmReadySource(source);
+      },
+      onPrewarmError: (source) => {
+        setPrewarmReadySource((current) => (current === source ? '' : current));
       },
     });
   });
@@ -4515,6 +4546,16 @@ export default function Drama() {
           });
           const selected = downloadMode && downloadSelected.has(downloadSelectionKey(browsingSeasonId, ep.videoId));
           const cached = epState === 'cached';
+          // 只标浏览器侧真正拿到首帧数据、且与当前下一集流地址完全一致的预热目标。
+          const prewarmed = shouldShowDramaPrewarmBadge({
+            episodeVideoId: ep.videoId,
+            nextEpisode: nextPrewarmEpisode,
+            nextSource: nextPrewarmSource,
+            readySource: prewarmReadySource,
+            browsingSeasonId,
+            currentSeriesId,
+            isPlayingEpisode: isPlayingEp,
+          });
           return (
             <button
               key={`${browsingSeasonId}:${ep.videoId}`}
@@ -4527,6 +4568,7 @@ export default function Drama() {
                 + (ep.needUnlock ? ' locked' : '')
                 + (selected ? ' selected' : '')
                 + (cached ? ' downloaded' : '')
+                + (prewarmed ? ' prewarmed' : '')
                 + (epState === 'failed' ? ' ep-failed' : '')
                 + (epState === 'downloading' ? ' ep-downloading' : '')
               }
@@ -4535,16 +4577,18 @@ export default function Drama() {
                 ep.needUnlock
                   ? '这一集要解锁才能看'
                   : cached
-                    ? '已下载到应用数据目录'
+                    ? `已下载到应用数据目录${prewarmed ? '，下一集已预载' : ''}`
                     : epState === 'failed'
                       ? '这一集下载失败，可重试'
                       : epState === 'downloading'
                         ? '正在下载这一集'
                         : downloadMode
                           ? (selected ? '取消选择这一集' : '选择这一集下载')
-                          : `第 ${ep.index} 集`
+                          : prewarmed
+                            ? `第 ${ep.index} 集，下一集已预载`
+                            : `第 ${ep.index} 集`
               }
-              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}`}
+              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}${prewarmed ? '，已预载' : ''}`}
               aria-current={isPlayingEp ? 'true' : undefined}
               aria-pressed={downloadMode ? selected : undefined}
               onClick={() => {
@@ -4555,13 +4599,16 @@ export default function Drama() {
                 playBrowsedEpisode(ep.videoId);
               }}
             >
-              {isPlayingEp && (
-                <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
-              )}
-              {ep.index}
+              <span className="drama-fs-ep-num">
+                {isPlayingEp && (
+                  <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
+                )}
+                {ep.index}
+              </span>
               {cached && <span className="drama-fs-ep-cache" aria-hidden="true" />}
               {epState === 'failed' && !cached && <span className="drama-fs-ep-failed-dot" aria-hidden="true" />}
               {epState === 'downloading' && !cached && <span className="drama-fs-ep-downloading-dot" aria-hidden="true" />}
+              {prewarmed && <span className="drama-fs-ep-prewarm" aria-hidden="true">已预载</span>}
             </button>
           );
         }) : (

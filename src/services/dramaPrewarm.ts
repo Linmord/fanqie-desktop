@@ -18,6 +18,8 @@ export interface DramaPrewarmTarget {
 }
 
 export const DRAMA_PREWARM_DELAY_MS = 1200;
+/** 前端预热失败后的有限退避重试间隔（共最多 3 次尝试：首次 + 2 次重试）。 */
+export const DRAMA_PREWARM_RETRY_DELAYS_MS = [2000, 5000] as const;
 
 /**
  * 计算下一集预热要请求的 dramaPlay 目标。
@@ -55,6 +57,47 @@ export function resolveDramaPrewarmTarget(
   return null;
 }
 
+/**
+ * 当前分集在「本季」里紧邻的下一集（且未上锁）。
+ *
+ * 只认紧邻项，和页面「下一集 / 自动连播」的切集目标保持一致；下一集需要解锁或列表里
+ * 没有下一集时返回 null，不凭空标「已预载」。
+ */
+export function resolveDramaNextPrewarmEpisode(
+  data: DramaPrewarmData | null | undefined,
+): DramaPrewarmEpisode | null {
+  if (!data || !data.videoId) return null;
+  const episodes = data.episodes || [];
+  const currentPos = episodes.findIndex((episode) => !!episode && episode.videoId === data.videoId);
+  if (currentPos < 0) return null;
+  const next = episodes[currentPos + 1];
+  if (!next || !next.videoId || next.needUnlock) return null;
+  if (next.videoId === data.videoId) return null;
+  return next;
+}
+
+/**
+ * 选集面板「已预载」徽标的唯一判定：必须是当前季正在展示的紧邻下一集，
+ * 且浏览器侧预热的 URL 与当前环境下该集应使用的 URL 完全一致、已确认首帧就绪。
+ * 仅服务端预热过（没有浏览器首帧）不会返回 true，避免假标。
+ */
+export function shouldShowDramaPrewarmBadge(input: {
+  episodeVideoId: string;
+  nextEpisode: DramaPrewarmEpisode | null;
+  nextSource: string;
+  readySource: string;
+  browsingSeasonId: string;
+  currentSeriesId: string;
+  isPlayingEpisode: boolean;
+}): boolean {
+  const nextVideoId = input.nextEpisode?.videoId || '';
+  if (!nextVideoId || !input.nextSource || !input.readySource) return false;
+  if (input.readySource !== input.nextSource) return false;
+  if (input.episodeVideoId !== nextVideoId) return false;
+  if (!input.currentSeriesId || input.browsingSeasonId !== input.currentSeriesId) return false;
+  return !input.isPlayingEpisode;
+}
+
 export function dramaPrewarmKey(target: DramaPrewarmTarget): string {
   return `${target.seriesId}\u0001${target.videoId}\u0001${target.quality}`;
 }
@@ -65,13 +108,15 @@ interface TimerApi {
 }
 
 /**
- * 下一集预热调度器：同一集只排一次、切集/离开时取消旧定时器、
- * 失败后清掉去重 key 允许后续重试，避免旧 generation 回调串到新集。
+ * 下一集预热调度器：同一集只排一次、切集/离开时取消旧定时器（含退避重试）、
+ * 失败按 DRAMA_PREWARM_RETRY_DELAYS_MS 有限退避重试，重试耗尽后清掉去重 key 并回调 onError，
+ * 旧 generation 回调即使晚到也不会串到新集。
  */
 export class DramaPrewarmScheduler {
   private timer: unknown = undefined;
   private generation = 0;
   private key = '';
+  private attempts = 0;
   private readonly timers: TimerApi;
 
   constructor(timers?: Partial<TimerApi>) {
@@ -89,6 +134,7 @@ export class DramaPrewarmScheduler {
     this.generation += 1;
     this.clearTimer();
     this.key = '';
+    this.attempts = 0;
   }
 
   schedule(
@@ -102,25 +148,45 @@ export class DramaPrewarmScheduler {
     this.generation += 1;
     const generation = this.generation;
     this.key = key;
+    this.attempts = 0;
+    this.arm(generation, key, delayMs, run, onError);
+    return true;
+  }
+
+  private arm(
+    generation: number,
+    key: string,
+    delayMs: number,
+    run: () => Promise<unknown> | unknown,
+    onError?: (err: unknown) => void,
+  ): void {
     this.timer = this.timers.setTimeout(() => {
       this.timer = undefined;
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || this.key !== key) return;
+      this.attempts += 1;
+      const attempt = this.attempts;
+      const fail = (err: unknown) => {
+        if (generation !== this.generation || this.key !== key) return;
+        const retryDelay = DRAMA_PREWARM_RETRY_DELAYS_MS[attempt - 1];
+        if (retryDelay != null) {
+          this.arm(generation, key, retryDelay, run, onError);
+          return;
+        }
+        this.key = '';
+        this.attempts = 0;
+        onError?.(err);
+      };
       let result: Promise<unknown> | unknown;
       try {
         result = run();
       } catch (err) {
-        if (generation === this.generation && this.key === key) this.key = '';
-        onError?.(err);
+        fail(err);
         return;
       }
       if (result && typeof (result as Promise<unknown>).then === 'function') {
-        (result as Promise<unknown>).then(undefined, (err) => {
-          if (generation === this.generation && this.key === key) this.key = '';
-          onError?.(err);
-        });
+        (result as Promise<unknown>).then(undefined, fail);
       }
     }, delayMs);
-    return true;
   }
 
   private clearTimer(): void {
