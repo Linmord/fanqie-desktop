@@ -161,9 +161,12 @@ import {
 } from '@/services/dramaNarrowMode';
 import {
   beginLocalFullscreenSession,
+  createNativeFullscreenCoordinator,
   hasVisibleFullscreenOverlay,
   registerPageEscapeController,
+  resolveNativeFullscreenBaseline,
   shouldReleaseBorrowedNative,
+  type NativeFullscreenCoordinator,
 } from '@/services/fullscreenFlow';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
@@ -641,6 +644,21 @@ export default function Drama() {
   const pointerGlowRef = useRef<HTMLElement>(null);
   const fullscreenSessionRef = useRef<{ nativeWasOn: boolean } | null>(null);
   const nativeFullscreenRef = useRef(false);
+  // 异步原生全屏桥串行化：避免快速 exit→enter / enter→exit 时在途调用覆盖最新期望
+  const nativeCoordinatorRef = useRef<NativeFullscreenCoordinator | null>(null);
+  if (!nativeCoordinatorRef.current) {
+    nativeCoordinatorRef.current = createNativeFullscreenCoordinator({
+      setFullScreen: (on) => api.setFullScreen(on),
+    });
+  }
+  const nativeCoordinator = nativeCoordinatorRef.current;
+  const nativeBaseline = useCallback(
+    () => resolveNativeFullscreenBaseline(
+      nativeCoordinator.confirmed() ?? nativeFullscreenRef.current,
+      nativeCoordinator.pendingDesired(),
+    ),
+    [nativeCoordinator],
+  );
   const backgroundMotion = useBackground((s) => s.motion);
   const backgroundSpeed = useBackground((s) => s.speed);
   // 剧↔原著映射，用来出「本集原著」
@@ -1179,6 +1197,7 @@ export default function Drama() {
     void api.isFullScreen().then((on) => {
       if (!alive) return;
       nativeFullscreenRef.current = on;
+      nativeCoordinator.observeNative(on);
       setNativeFullscreen(on);
     }).catch(() => undefined).finally(() => {
       if (alive) setNativeReady(true);
@@ -1186,13 +1205,14 @@ export default function Drama() {
     const off = api.onFullScreenChange((on) => {
       if (!alive) return;
       nativeFullscreenRef.current = on;
+      nativeCoordinator.observeNative(on);
       setNativeFullscreen(on);
     });
     return () => {
       alive = false;
       off();
     };
-  }, []);
+  }, [nativeCoordinator]);
 
   // 本地全屏会话：首次进入（含窄屏自动全屏）记录进入前原生全屏是否本来就开着；
   // 退出本地全屏时仅归还「本次借用的」原生全屏。
@@ -1202,36 +1222,35 @@ export default function Drama() {
     const was = prevLocalFullscreenRef.current;
     prevLocalFullscreenRef.current = isFullscreen;
     if (isFullscreen && !was && !fullscreenSessionRef.current) {
-      fullscreenSessionRef.current = beginLocalFullscreenSession(null, nativeFullscreenRef.current);
+      fullscreenSessionRef.current = beginLocalFullscreenSession(null, nativeBaseline());
     }
     if (!isFullscreen && was) {
       const session = fullscreenSessionRef.current;
       fullscreenSessionRef.current = null;
-      if (shouldReleaseBorrowedNative(session)) void api.setFullScreen(false).catch(() => undefined);
+      if (shouldReleaseBorrowedNative(session)) void nativeCoordinator.request(false);
     }
-  }, [isFullscreen, nativeReady]);
+  }, [isFullscreen, nativeReady, nativeBaseline, nativeCoordinator]);
 
   const releaseFullscreenSession = useCallback(() => {
     const session = fullscreenSessionRef.current;
     fullscreenSessionRef.current = null;
     if (shouldReleaseBorrowedNative(session)) {
-      void api.setFullScreen(false).catch(() => undefined);
+      void nativeCoordinator.request(false);
     }
-  }, []);
+  }, [nativeCoordinator]);
 
   // 播放器全屏：播放器铺满播放页，同时进入窗体全屏；退出时只还原本次借用的窗体全屏。
   const enterPlayerFullscreen = useCallback(async () => {
     fullscreenSessionRef.current = beginLocalFullscreenSession(
       fullscreenSessionRef.current,
-      nativeFullscreenRef.current,
+      nativeBaseline(),
     );
     // 先落本地状态，再异步借窗体：中途按 Esc/F11 也能立刻退出，不会卡在 await 上
     setInPageFullscreen(false);
     setFullscreen(true);
-    if (!nativeFullscreenRef.current) {
-      await api.setFullScreen(true).catch(() => undefined);
-    }
-  }, []);
+    // 交给串行队列：若上一次 exit 仍在途，await 返回后会按最新期望补回 enter
+    await nativeCoordinator.request(true);
+  }, [nativeBaseline, nativeCoordinator]);
 
   // keepPage：从播放器全屏切到页内全屏，保留铺满播放页，只还原本次借用的窗体全屏。
   const exitPlayerFullscreen = useCallback(async (keepPage = false) => {
@@ -1245,9 +1264,9 @@ export default function Drama() {
       setFullscreen(false);
     }
     if (shouldReleaseBorrowedNative(session)) {
-      await api.setFullScreen(false).catch(() => undefined);
+      await nativeCoordinator.request(false);
     }
-  }, []);
+  }, [nativeCoordinator]);
 
   const togglePlayerFullscreen = useCallback(() => {
     if (fullscreen && !inPageFullscreen) {
@@ -1280,12 +1299,12 @@ export default function Drama() {
     }
     fullscreenSessionRef.current = beginLocalFullscreenSession(
       fullscreenSessionRef.current,
-      nativeFullscreenRef.current,
+      nativeBaseline(),
     );
     setInPageFullscreen(true);
     setFullscreen(true);
     setNarrowAutoSuppressed(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession, nativeBaseline]);
 
   const exitCurrentFullscreen = useCallback(() => {
     if (narrowMode && isInPageFullscreen && !fullscreen) {
@@ -1310,8 +1329,8 @@ export default function Drama() {
     setFullscreen(false);
     setInPageFullscreen(false);
     if (narrowMode) setNarrowAutoSuppressed(true);
-    void api.setFullScreen(false).catch(() => undefined);
-  }, [narrowMode]);
+    void nativeCoordinator.request(false);
+  }, [narrowMode, nativeCoordinator]);
 
   // 播放页右上角热区：本地全屏时退出本地+窗体全屏；否则只开关窗体全屏。
   const toggleWindowFullscreen = () => {
@@ -1319,7 +1338,7 @@ export default function Drama() {
       exitAllFullscreen();
       return;
     }
-    void api.toggleFullScreen().catch(() => undefined);
+    void nativeCoordinator.toggle();
   };
 
   // 最窄宽度→短剧模式：监听 760px 断点；初始最窄直接命中，拉宽恢复手动布局。
@@ -1338,8 +1357,8 @@ export default function Drama() {
   useEffect(() => () => {
     const session = fullscreenSessionRef.current;
     fullscreenSessionRef.current = null;
-    if (shouldReleaseBorrowedNative(session)) void api.setFullScreen(false).catch(() => undefined);
-  }, []);
+    if (shouldReleaseBorrowedNative(session)) void nativeCoordinator.request(false);
+  }, [nativeCoordinator]);
 
   useEffect(() => {
     const sync = () => setOnline(navigator.onLine);

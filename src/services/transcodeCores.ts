@@ -189,8 +189,11 @@ export function isTranscodeOutOfMemoryError(error: unknown): boolean {
   }
   if (!text) return false;
   if (/内存不足|out of memory|\bENOMEM\b/i.test(text)) return true;
-  if (/\bWASM\s+(?:流式)?转码失败\b/.test(text) && /(?:\(|-)(?:48|542398533)\b/.test(text)) return true;
-  return /\(-?(?:48|542398533)\)/.test(text);
+  // 已知完整前缀（worker 的 transcodeErrorMessage 生成）直接判定，避免依赖上下文关键字
+  if (/^WASM\s+(?:流式)?转码失败：设备内存不足，无法转码该 1080p VVC 分集 \(-?(?:48|542398533)\)/.test(text)) return true;
+  // 兜底：OOM 错误码必须出现在转码 / WASM / 内存上下文中，普通 (48) 错误不误判
+  if (!/\(-?(?:48|542398533)\)/.test(text)) return false;
+  return /转码|WASM|bvc2|ffmpeg|ENOMEM|out of memory|outofmemory/i.test(text);
 }
 
 export function formatTranscodeOomError(plan: Pick<TranscodeJobPlan, 'preference' | 'effectiveCores'>): string {

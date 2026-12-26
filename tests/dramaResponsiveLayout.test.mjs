@@ -44,8 +44,48 @@ test('窄窗基础布局覆盖全部高度，手机竖屏 App 浮层只在「宽
   }
 });
 
+const COMPACT_HEADER = '@media (max-width: 760px) and (not (min-height: 600px)) {';
+
+/** 只解析本测试关心的宽度/高度条件，用于验证两个断点区间严格互补 */
+function mediaMatchesHeightAndWidth(header, width, height) {
+  const body = header.slice(0, header.lastIndexOf('{')).replace(/^@media\s*/, '');
+  const maxWidth = /max-width:\s*([\d.]+)px/.exec(body);
+  if (maxWidth && width > Number(maxWidth[1])) return false;
+  const maxHeight = /max-height:\s*([\d.]+)px/.exec(body);
+  if (maxHeight && height > Number(maxHeight[1])) return false;
+  const minHeight = /min-height:\s*([\d.]+)px/.exec(body);
+  const negated = /not\s*\(\s*min-height/.test(body);
+  if (minHeight && !negated && height < Number(minHeight[1])) return false;
+  if (negated && minHeight && height >= Number(minHeight[1])) return false;
+  return true;
+}
+
+test('桌面窄矮窗与手机浮层门控在 599–600 CSS px 严格互补，小数高度不留缝', () => {
+  const compactLine = theaterCss.split(/\r?\n/).find((line) => line.trim() === COMPACT_HEADER);
+  assert.ok(compactLine, `compact block must use strict complement: ${COMPACT_HEADER}`);
+  assert.ok(!/max-height:\s*599px/.test(theaterCss), 'no gap-prone max-height: 599px in theater css');
+  const overlayLines = mobileCss
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('@media') && line.includes('max-width: 760px') && line.includes('min-height: 600px'));
+  assert.ok(overlayLines.length >= 3, 'mobile overlay height-gated rules must exist');
+  for (const width of [320, 760, 761]) {
+    for (const height of [0, 400, 599, 599.5, 599.99, 600, 600.5, 680, 1200]) {
+      const compact = mediaMatchesHeightAndWidth(compactLine, width, height);
+      const overlay = overlayLines.some((line) => mediaMatchesHeightAndWidth(line, width, height));
+      if (width <= 760) {
+        assert.equal(compact, !overlay, `gap or overlap at width=${width} height=${height}`);
+        if (height === 599.5) assert.equal(compact, true, '599.5px must hit compact block');
+        if (height === 600) assert.equal(overlay, true, '600px must hit mobile overlay gating');
+      } else {
+        assert.equal(compact || overlay, false, 'wide desktop must not match narrow rules');
+      }
+    }
+  }
+});
+
 test('桌面窄矮窗有独立紧凑布局：隐藏手机浮层并恢复桌面功能栏', () => {
-  const block = findBlock(theaterCss, '@media (max-width: 760px) and (max-height: 599px)');
+  const block = findBlock(theaterCss, COMPACT_HEADER);
   for (const selector of [
     '.drama-mobile-top',
     '.drama-mobile-rail',

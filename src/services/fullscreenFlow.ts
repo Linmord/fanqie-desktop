@@ -102,6 +102,89 @@ export function shouldReleaseBorrowedNative(session: DramaFullscreenSession | nu
   return !!session && !session.nativeWasOn;
 }
 
+/**
+ * 进入本地全屏时的原生基线：
+ * - 若本页的异步桥还在驱动原生全屏（在途 exit/enter），以最新期望为准，
+ *   避免快速 exit→enter 时把「自己刚借出的原生全屏」误记成用户原本就开着；
+ * - 队列已收敛则以最近确认的原生状态为准。
+ */
+export function resolveNativeFullscreenBaseline(
+  confirmed: boolean | null,
+  pendingDesired: boolean | null,
+): boolean {
+  return pendingDesired !== null ? pendingDesired : !!confirmed;
+}
+
+export interface NativeFullscreenSetter {
+  setFullScreen(on: boolean): Promise<unknown>;
+}
+
+export interface NativeFullscreenCoordinator {
+  /** 请求原生全屏目标状态；所有桥调用串行执行，await 后按最新期望校正 */
+  request(on: boolean): Promise<void>;
+  /** 切换原生全屏（同样进入串行队列，避免与在途 enter/exit 交错） */
+  toggle(): Promise<void>;
+  /** 外部 isFullScreen / onFullScreenChange 同步已确认状态 */
+  observeNative(on: boolean): void;
+  /** 最近一次由本页确认的原生全屏状态（桥调用结果或外部事件） */
+  confirmed(): boolean | null;
+  /** 队列在途/排队时的最新期望；已收敛返回 null */
+  pendingDesired(): boolean | null;
+  /** 等待所有已排队桥调用收敛 */
+  settle(): Promise<void>;
+}
+
+/**
+ * 串行化原生全屏桥调用：
+ * - 同一时刻最多只有一个 setFullScreen 在途，取消 busyRef 门闩也不会死锁；
+ * - 每次请求覆盖最新期望，前一次 await 返回后若期望已变化就继续校正，
+ *   从而避免「在途 exit 覆盖新 enter」或「在途 enter 覆盖新 exit」。
+ */
+export function createNativeFullscreenCoordinator(setter: NativeFullscreenSetter): NativeFullscreenCoordinator {
+  let desired: boolean | null = null;
+  let applied: boolean | null = null;
+  let seq = 0;
+  let tail: Promise<void> = Promise.resolve();
+
+  const enqueue = (): Promise<void> => {
+    const mySeq = ++seq;
+    const job = tail.then(async () => {
+      while (desired !== null && desired !== applied) {
+        const target = desired;
+        try {
+          await setter.setFullScreen(target);
+        } catch {
+          // 桥失败不无限重试；仅在没有更新请求时清掉期望，下一次请求可再试
+          if (seq === mySeq) desired = null;
+          return;
+        }
+        applied = target;
+      }
+      if (seq === mySeq) desired = null;
+    });
+    tail = job.catch(() => undefined);
+    return job;
+  };
+
+  return {
+    request(on) {
+      desired = on;
+      return enqueue();
+    },
+    toggle() {
+      const current = desired ?? applied ?? false;
+      desired = !current;
+      return enqueue();
+    },
+    observeNative(on) {
+      if (desired === null) applied = on;
+    },
+    confirmed: () => applied,
+    pendingDesired: () => desired,
+    settle: () => tail,
+  };
+}
+
 export interface NativeFullscreenBridge {
   fullscreen(on: boolean): Promise<boolean>;
   isFullscreen(): Promise<boolean>;

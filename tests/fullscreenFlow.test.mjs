@@ -4,12 +4,14 @@ import test from 'node:test';
 import {
   FULLSCREEN_OVERLAY_SELECTORS,
   beginLocalFullscreenSession,
+  createNativeFullscreenCoordinator,
   decideEscAction,
   exitAllLocalFullscreen,
   hasActiveLocalFullscreen,
   isVisibleOverlayBox,
   planFullscreenHotkey,
   registerPageEscapeController,
+  resolveNativeFullscreenBaseline,
   shouldReleaseBorrowedNative,
   toggleNativeFullscreenViaBridge,
 } from '../src/services/fullscreenFlow.ts';
@@ -23,6 +25,8 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test('Esc 分层：浮层 > 元素全屏 > 本地全屏 > 原生全屏 > 无', () => {
   const base = { overlayOpen: false, documentFullscreen: false, localFullscreen: false, nativeFullscreen: false };
@@ -150,4 +154,123 @@ test('页面协调器：本地全屏激活时一次退出本地+原生；未激�
   }
   assert.equal(hasActiveLocalFullscreen(), false);
   assert.equal(exitAllLocalFullscreen(), false);
+});
+
+test('原生全屏桥串行化：在途 exit 不覆盖快速 enter，会话基线不误记为用户原生全屏', async () => {
+  const calls = [];
+  const pending = [];
+  const coordinator = createNativeFullscreenCoordinator({
+    setFullScreen: (on) => {
+      calls.push(on);
+      const gate = deferred();
+      pending.push(gate);
+      return gate.promise;
+    },
+  });
+  coordinator.observeNative(false);
+
+  const entered1 = coordinator.request(true);
+  await tick();
+  assert.deepEqual(calls, [true]);
+  pending[0].resolve(true);
+  await entered1;
+  coordinator.observeNative(true);
+
+  const exited = coordinator.request(false);
+  await tick();
+  assert.deepEqual(calls, [true, false]);
+  // exit 的 setFullScreen(false) 仍在途时快速再进；native 事件也还没落到 false
+  const baseline = resolveNativeFullscreenBaseline(coordinator.confirmed(), coordinator.pendingDesired());
+  assert.equal(baseline, false, '仍由本页归还中的原生全屏不算用户原本开着');
+  const session = beginLocalFullscreenSession(null, baseline);
+  assert.equal(shouldReleaseBorrowedNative(session), true);
+  const entered2 = coordinator.request(true);
+  await tick();
+  assert.deepEqual(calls, [true, false], 'enter 必须等待在途 exit 完成');
+
+  pending[1].resolve(false);
+  await tick();
+  // 上一次 exit 返回后发现期望已变为 true，立即校正而不是让原生全屏停在关闭态
+  assert.deepEqual(calls, [true, false, true]);
+  pending[2].resolve(true);
+  await Promise.all([exited, entered2]);
+  assert.equal(coordinator.confirmed(), true);
+  assert.equal(coordinator.pendingDesired(), null);
+  assert.equal(shouldReleaseBorrowedNative(session), true);
+});
+
+test('原生全屏桥串行化：在途 enter 不覆盖快速 exit，且不死锁', async () => {
+  const calls = [];
+  const pending = [];
+  const coordinator = createNativeFullscreenCoordinator({
+    setFullScreen: (on) => {
+      calls.push(on);
+      const gate = deferred();
+      pending.push(gate);
+      return gate.promise;
+    },
+  });
+  coordinator.observeNative(false);
+
+  const entered = coordinator.request(true);
+  await tick();
+  assert.deepEqual(calls, [true]);
+  const exited = coordinator.request(false);
+  pending[0].resolve(true);
+  await tick();
+  assert.deepEqual(calls, [true, false]);
+  pending[1].resolve(false);
+  await Promise.all([entered, exited]);
+  assert.equal(coordinator.confirmed(), false);
+  assert.equal(coordinator.pendingDesired(), null);
+});
+
+test('原生全屏桥：toggle 与在途设置串行，已确认同态不重复调用，用户原生全屏保留', async () => {
+  const calls = [];
+  const pending = [];
+  const coordinator = createNativeFullscreenCoordinator({
+    setFullScreen: (on) => {
+      calls.push(on);
+      const gate = deferred();
+      pending.push(gate);
+      return gate.promise;
+    },
+  });
+  coordinator.observeNative(true);
+  await coordinator.request(true);
+  assert.deepEqual(calls, [], '已确认原生全屏时 enter 不重复调桥');
+  const userSession = beginLocalFullscreenSession(
+    null,
+    resolveNativeFullscreenBaseline(coordinator.confirmed(), coordinator.pendingDesired()),
+  );
+  assert.equal(shouldReleaseBorrowedNative(userSession), false, '用户自己开的 F11 不该被归还');
+
+  const toggled = coordinator.toggle();
+  await tick();
+  assert.deepEqual(calls, [false]);
+  const reentered = coordinator.request(true);
+  pending[0].resolve(false);
+  await tick();
+  // toggle 返回后发现期望已变回 true，立刻补回 enter
+  assert.deepEqual(calls, [false, true]);
+  pending[1].resolve(true);
+  await Promise.all([toggled, reentered]);
+  assert.equal(coordinator.confirmed(), true);
+  assert.equal(coordinator.pendingDesired(), null);
+
+  // 桥失败也不阻塞后续请求
+  let shouldFail = true;
+  const retryCoordinator = createNativeFullscreenCoordinator({
+    setFullScreen: async (on) => {
+      calls.push(['retry', on]);
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error('bridge lost');
+      }
+    },
+  });
+  await retryCoordinator.request(true);
+  assert.equal(retryCoordinator.pendingDesired(), null);
+  await retryCoordinator.request(false);
+  assert.deepEqual(calls.slice(-2), [['retry', true], ['retry', false]]);
 });

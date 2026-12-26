@@ -44,8 +44,9 @@ const EMPTY_BYTES = new Uint8Array(0);
 
 /**
  * Emscripten 在 pthread 中触发共享内存增长时，主 worker 线程缓存的 HEAPU8 不会自动刷新；
- * 流式路径在 pump 返回后直接读写 HEAPU8，需先借助 ccall 的数组参数转换调用
- * Emscripten 生成的 growMemViews()，同步到最新 buffer 后再分配/拷贝/读取。
+ * 流式路径在 pump / _malloc 等可能触发内存增长的操作后直接读写 HEAPU8，
+ * 需借助 ccall 的数组参数转换调用 Emscripten 生成的 growMemViews()，
+ * 同步到最新 buffer 后再检查长度、拷贝或读取。
  */
 function syncHeapViews(core) {
   try {
@@ -516,6 +517,9 @@ async function executeStream(job) {
       if (!bytes || bytes.length <= 0) continue;
       syncHeapViews(core);
       const ptr = core._malloc(bytes.length) >>> 0;
+      // _malloc 自身可能触发共享内存增长，主线程缓存的 HEAPU8 会过期；
+      // 必须在分配之后再同步一次视图，再检查长度与拷贝。
+      syncHeapViews(core);
       if (!ptr || ptr + bytes.length > core.HEAPU8.length) throw new Error('WASM 内存分配失败');
       try {
         core.HEAPU8.set(bytes, ptr);
