@@ -69,6 +69,14 @@ import {
 } from '@/services/dramaOrientation';
 import { parseDramaCommentPage, parseDramaTimePoint } from '@/services/dramaParse';
 import {
+  DRAMA_PREWARM_DELAY_MS,
+  DramaPrewarmScheduler,
+  dramaPrewarmKey,
+  resolveDramaNextPrewarmEpisode,
+  resolveDramaPrewarmTarget,
+  shouldShowDramaPrewarmBadge,
+} from '@/services/dramaPrewarm';
+import {
   dramaStreamUrl,
   dramaStreamVideoId,
   latchDramaStreamQuality,
@@ -634,13 +642,18 @@ export default function Drama() {
   const [recStatus, setRecStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const recBusyRef = useRef(false);
   const recRequestRef = useRef(0);
-  // 移动端播放器浮层：鼠标移出画面或停手几秒后淡出，只留视频
-  const [chromeHidden, setChromeHidden] = useState(false);
+  // 移动端播放器浮层：鼠标移出画面或停手几秒后淡出，只留视频。
+  // 用 ref + classList 直接切 chrome-hidden，避免每次鼠标进出都重渲染整个播放页。
   const chromeTimerRef = useRef<number | undefined>(undefined);
+  const chromeHiddenRef = useRef(false);
+  const chromeWakeAtRef = useRef(0);
+  const controlsWakeAtRef = useRef(0);
+  const mainRef = useRef<HTMLDivElement | null>(null);
   const chromeBootedRef = useRef(false);
   const overlayOpenRef = useRef(false);
   const quietOverlayRef = useRef(false);
   const pageRef = useRef<HTMLDivElement>(null);
+  const parallaxRef = useRef<HTMLDivElement>(null);
   const pointerGlowRef = useRef<HTMLElement>(null);
   const fullscreenSessionRef = useRef<{ nativeWasOn: boolean } | null>(null);
   const nativeFullscreenRef = useRef(false);
@@ -681,6 +694,8 @@ export default function Drama() {
   const [quality, setQuality] = useState(() => (pipBoot?.quality || readQuality()));
   const [downloadQuality, setDownloadQuality] = useState(readQuality);
   const [streamChoice, setStreamChoice] = useState<DramaStreamChoice>({ videoId: '', quality: '' });
+  // 浏览器侧真正预热就绪的下一集流地址（由 MediaController 确认已拿到首帧数据后才写入）
+  const [prewarmReadySource, setPrewarmReadySource] = useState('');
   const downloadPreferenceRef = useRef(downloadQuality);
   downloadPreferenceRef.current = downloadQuality;
   const [qualityLoading, setQualityLoading] = useState(false);
@@ -826,9 +841,8 @@ export default function Drama() {
   const watchTick = useRef(0);
   const gestureLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
-  const prewarmTimerRef = useRef<number | undefined>(undefined);
-  const prewarmGenerationRef = useRef(0);
-  const prewarmKeyRef = useRef('');
+  const prewarmSchedulerRef = useRef<DramaPrewarmScheduler | null>(null);
+  if (!prewarmSchedulerRef.current) prewarmSchedulerRef.current = new DramaPrewarmScheduler();
   // 从上一季最后一集自动续播下一季时，强制下一季从第一集开始，不读取它上次的进度
   const autoFirstSeriesRef = useRef('');
   // 选集面板点别季某一集时记下目标 videoId，切季回来直接播那一集
@@ -925,7 +939,8 @@ export default function Drama() {
   // 页内浮窗序号：离开播放页进入页内画中画时递增并记下当前快照，回来时恢复。
   const inPagePipEnteredRef = useRef(false);
   const pipModeState = useDramaPip((s) => s.mode);
-  const pipSnapshot = useDramaPip((s) => s.snapshot);
+  // 不订阅 snapshot：主播放时快照每 1.5s 写入一次，订阅会让整个播放页每 1.5s 全量重渲染。
+  // 需要恢复时在 effect 里用 getState() 取当时快照即可（切回 main 会递增 seq 触发恢复）。
   const pipSeq = useDramaPip((s) => s.seq);
 
   // 页内浮窗还挂着 A 剧时进入 B 剧：A 的浮窗已因 onDramaPage 被静默隐藏销毁，store 必须同步作废。
@@ -1070,6 +1085,7 @@ export default function Drama() {
   // 恢复条件看 store（savedView 只在进页内浮窗时写入），这样页面重新挂载（组件 ref 已重置）也能接住。
   useEffect(() => {
     if (pipMode || pipModeState !== 'main') return;
+    const pipSnapshot = useDramaPip.getState().snapshot;
     if (!data || !pipSnapshot || pipSnapshot.seriesId !== seriesId) return;
     const savedView = useDramaPip.getState().savedView;
     if (!savedView) return;
@@ -1100,7 +1116,7 @@ export default function Drama() {
     }
     if (pipSnapshot.time > 0) el.currentTime = pipSnapshot.time;
     if (pipSnapshot.playing) void el.play().catch(() => undefined);
-  }, [pipMode, pipModeState, pipSnapshot, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
+  }, [pipMode, pipModeState, pipSeq, data, seriesId, fullscreen, inPageFullscreen, quality]);
 
   // 浮窗交棒回 main（播放页上点画中画按钮退出 / 浮窗「关闭」）后复位标记：
   // 否则在播放页上关闭浮窗（exitPip 清 savedView，恢复 effect 不会跑）后离开页面，收窗会被跳过。
@@ -1190,9 +1206,9 @@ export default function Drama() {
   }, []);
 
   useEffect(() => () => {
-    window.clearTimeout(prewarmTimerRef.current);
-    prewarmGenerationRef.current += 1;
-  }, []);
+    prewarmSchedulerRef.current?.reset();
+    mediaController.clearPrewarm();
+  }, [mediaController]);
 
   useEffect(() => {
     let alive = true;
@@ -1575,30 +1591,53 @@ export default function Drama() {
     loadRecommendDramas();
   }, [theater, currentSeriesId, recStatus, loadRecommendDramas]);
 
-  const wakeChrome = useCallback(() => {
+  const applyChromeHidden = useCallback((hidden: boolean) => {
+    chromeHiddenRef.current = hidden;
+    const main = mainRef.current;
+    if (main) main.classList.toggle('chrome-hidden', hidden);
+  }, []);
+
+  // 回调 ref：.drama-main 挂载/重挂时同步当前 chrome 显示状态
+  const mainRefCallback = useCallback((node: HTMLDivElement | null) => {
+    mainRef.current = node;
+    if (node) node.classList.toggle('chrome-hidden', chromeHiddenRef.current);
+  }, []);
+
+  const wakeChrome = useCallback((soft = false) => {
     if (!theater) return;
-    setChromeHidden(false);
+    const wasHidden = chromeHiddenRef.current;
+    if (wasHidden) applyChromeHidden(false);
+    const now = performance.now();
+    // pointermove 高频触发：可见时最多 200ms 刷新一次隐藏计时，避免每个指针事件都重设定时器
+    if (soft && !wasHidden && now - chromeWakeAtRef.current < 200) return;
+    chromeWakeAtRef.current = now;
     window.clearTimeout(chromeTimerRef.current);
     if (episodesOpen || mobileMoreOpen || mobileInfoOpen || playerPanelOpen) {
       chromeTimerRef.current = undefined;
       return;
     }
     // chrome 隐藏时右侧切集条跟控制条一起收（CSS 驱动），这里只管计时。
-    chromeTimerRef.current = window.setTimeout(() => setChromeHidden(true), 3600);
-  }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
+    chromeTimerRef.current = window.setTimeout(() => {
+      chromeTimerRef.current = undefined;
+      applyChromeHidden(true);
+    }, 3600);
+  }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen, applyChromeHidden]);
 
   const hideChrome = useCallback((event?: { pointerType?: string }) => {
     if (event?.pointerType === 'touch') return;
     if (!theater || episodesOpen || mobileMoreOpen || mobileInfoOpen || playerPanelOpen) return;
     window.clearTimeout(chromeTimerRef.current);
     chromeTimerRef.current = undefined;
-    setChromeHidden(true);
-  }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen]);
+    applyChromeHidden(true);
+  }, [theater, episodesOpen, mobileMoreOpen, mobileInfoOpen, playerPanelOpen, applyChromeHidden]);
 
-  // 全屏侧栏操作也唤醒 chrome 与控制条计时
-  const wakeFullscreenSide = useCallback(() => {
+  // 全屏侧栏操作也唤醒 chrome 与控制条计时（pointermove 同样限频）
+  const wakeFullscreenSide = useCallback((soft = false) => {
     if (!isFullscreen) return;
-    wakeChrome();
+    wakeChrome(soft);
+    const now = performance.now();
+    if (soft && now - controlsWakeAtRef.current < 200) return;
+    controlsWakeAtRef.current = now;
     window.dispatchEvent(new Event('drama-controls-wake'));
   }, [isFullscreen, wakeChrome]);
 
@@ -1615,8 +1654,9 @@ export default function Drama() {
         raf = 0;
       }
       if (pointerGlowRef.current) pointerGlowRef.current.style.opacity = '0';
-      pageRef.current?.style.setProperty('--th-mx', '0');
-      pageRef.current?.style.setProperty('--th-my', '0');
+      if (parallaxRef.current) {
+        parallaxRef.current.style.transform = 'translate3d(0%, 0%, 0) scale(1.06)';
+      }
     };
     const paint = () => {
       raf = 0;
@@ -1630,10 +1670,10 @@ export default function Drama() {
         glow.style.transform = `translate3d(${Math.round(response.glowX - 310)}px, ${Math.round(response.glowY - 310)}px, 0)`;
         glow.style.opacity = String(response.glowOpacity);
       }
-      const page = pageRef.current;
-      if (page) {
-        page.style.setProperty('--th-mx', String(response.translateX));
-        page.style.setProperty('--th-my', String(response.translateY));
+      // 只改独立图层自己的 transform，不再写页面根部 CSS 变量导致整棵 DOM 树逐帧重算样式。
+      const parallax = parallaxRef.current;
+      if (parallax) {
+        parallax.style.transform = `translate3d(${response.translateX}%, ${response.translateY}%, 0) scale(1.06)`;
       }
     };
     const onMove = (event: PointerEvent) => {
@@ -1707,9 +1747,7 @@ export default function Drama() {
   // 打开页面：先挑上次看的那一集，没有就让后端挑第一集能看的
   useEffect(() => {
     let cancelled = false;
-    window.clearTimeout(prewarmTimerRef.current);
-    prewarmGenerationRef.current += 1;
-    prewarmKeyRef.current = '';
+    prewarmSchedulerRef.current?.reset();
     const forceFirst = autoFirstSeriesRef.current === seriesId;
     autoFirstSeriesRef.current = '';
     // 选集面板点别季集：用它指定的那一集，不要回落到本季上次进度
@@ -2122,7 +2160,7 @@ export default function Drama() {
       quietOverlayRef.current = true;
       window.clearTimeout(chromeTimerRef.current);
       chromeTimerRef.current = undefined;
-      setChromeHidden(true);
+      applyChromeHidden(true);
       setError('');
       setVideoError('');
       const requestSeq = ++playRequestSeqRef.current;
@@ -2132,6 +2170,7 @@ export default function Drama() {
       savedRef.current = null; // 换集不续播，从头放
       setUseBackup(false);
       setPreparing(true);
+      setPrewarmReadySource('');
       mediaController.setSlideDirection(slideDirection);
       // 立即把播放目标切到目标集并触发 /drama-stream 加载，不再干等缓存查询与 dramaPlay RPC。
       setStreamChoice({ videoId, quality: lockedQuality });
@@ -2176,7 +2215,7 @@ export default function Drama() {
         }
       })();
     },
-    [effectiveQuality, mediaController, online, persistWatch, pipMode, seekSeriesEpisode, seriesId],
+    [applyChromeHidden, effectiveQuality, mediaController, online, persistWatch, pipMode, seekSeriesEpisode, seriesId],
   );
 
   // 当前季播完：保存上一季进度，切到系列里的下一季第一集。
@@ -2302,7 +2341,7 @@ export default function Drama() {
     setPreparing(false);
     setSwitching(false);
     setWasmProgress(null);
-    window.clearTimeout(prewarmTimerRef.current);
+    prewarmSchedulerRef.current?.reset();
     // 保留同一 tick 刚由 stopSeriesMode({ resumeEpisode: true }) 写入的续播目标；
     // 其余（分集模式遗留的换源 seek）清掉，防止旧集进度串进新状态。
     if (!resumeSeekPendingRef.current) pendingSeekRef.current = null;
@@ -2937,7 +2976,7 @@ export default function Drama() {
     if (!pipMode) return undefined;
     return () => {
       videoRef.current?.pause();
-      window.clearTimeout(prewarmTimerRef.current);
+      prewarmSchedulerRef.current?.reset();
       const engine = seriesEngineRef.current;
       seriesEngineRef.current = null;
       seriesEngineSeriesRef.current = '';
@@ -3243,33 +3282,53 @@ export default function Drama() {
   const totalEpisodes = data ? (data.episodeCount || data.episodes.length) : 0;
 
   useEffect(() => {
-    window.clearTimeout(prewarmTimerRef.current);
-    prewarmGenerationRef.current += 1;
-    prewarmKeyRef.current = '';
+    // 只清旧集的预热状态；下一集预热由 MediaController 在 load() 里按源地址接管或丢弃。
+    // 注意不要在 setup 里 reset 调度器：接管预热时 onCanPlay 可能同步触发 schedulePrewarm，
+    // 此时 setup 再 reset 会把刚排的新集预热取消掉。
+    setPrewarmReadySource('');
     return () => {
-      window.clearTimeout(prewarmTimerRef.current);
-      prewarmGenerationRef.current += 1;
+      prewarmSchedulerRef.current?.reset();
     };
   }, [data?.videoId, seriesId]);
 
+  const nextPrewarmEpisode = resolveDramaNextPrewarmEpisode(data);
+  const nextPrewarmSource = online && nextPrewarmEpisode
+    ? dramaStreamUrl(nextPrewarmEpisode.videoId, effectiveQuality, online)
+    : '';
+
   const schedulePrewarm = useCallback(() => {
-    if (!data || seriesActiveRef.current || prewarmKeyRef.current === data.videoId) return;
-    const future = data.episodes.find((episode) => episode.index > data.index && !episode.needUnlock);
-    const nextSeasonId = nextSeason?.seriesId || '';
-    // 本季最后一集没有下一集可预热，改预热下一季首集（服务端 DramaPlay 会顺带备好其第二集）
-    if (!future && !nextSeasonId) return;
-    prewarmKeyRef.current = data.videoId;
-    const generation = prewarmGenerationRef.current;
-    window.clearTimeout(prewarmTimerRef.current);
-    prewarmTimerRef.current = window.setTimeout(() => {
-      if (generation !== prewarmGenerationRef.current) return;
-      if (future) {
-        api.dramaPlay(seriesId, future.videoId, effectiveQuality).catch(() => undefined);
-      } else if (nextSeasonId) {
-        api.dramaPlay(nextSeasonId, '', effectiveQuality).catch(() => undefined);
-      }
-    }, 1200);
-  }, [data, effectiveQuality, nextSeason?.seriesId, seriesId]);
+    if (!data || seriesActiveRef.current) return;
+    const target = resolveDramaPrewarmTarget(
+      data,
+      seriesId,
+      effectiveQuality,
+      nextSeason?.seriesId || '',
+    );
+    if (!target) {
+      mediaController.clearPrewarm();
+      return;
+    }
+    prewarmSchedulerRef.current?.schedule(
+      dramaPrewarmKey(target, nextPrewarmSource),
+      DRAMA_PREWARM_DELAY_MS,
+      // 后端 DramaPlay 预热的是该集之后的后续集：这里传当前集 N，才会预热到下一集 N+1。
+      // 同时浏览器侧预建下一集的流解析与首段解码缓冲，切集时直接接管，避免重新起 worker。
+      async () => {
+        if (nextPrewarmSource) {
+          mediaController.prewarm(nextPrewarmSource);
+        } else {
+          mediaController.clearPrewarm();
+        }
+        await api.dramaPlay(target.seriesId, target.videoId, target.quality);
+      },
+    );
+  }, [data, effectiveQuality, mediaController, nextPrewarmSource, nextSeason?.seriesId, seriesId]);
+
+  // 就绪后再兜底触发一次预热：即使 onCanPlay 早于切集重置 effect 到达，也能在 preparing 落下后补排。
+  useEffect(() => {
+    if (!data || seriesActiveRef.current || preparing || switching) return;
+    schedulePrewarm();
+  }, [data, preparing, switching, schedulePrewarm]);
 
   const switchEpisodeByStep = useCallback(
     (dir: number) => {
@@ -3860,6 +3919,12 @@ export default function Drama() {
       },
       onError: () => {
         onMediaError();
+      },
+      onPrewarmReady: (source) => {
+        setPrewarmReadySource(source);
+      },
+      onPrewarmError: (source) => {
+        setPrewarmReadySource((current) => (current === source ? '' : current));
       },
     });
   });
@@ -4481,6 +4546,16 @@ export default function Drama() {
           });
           const selected = downloadMode && downloadSelected.has(downloadSelectionKey(browsingSeasonId, ep.videoId));
           const cached = epState === 'cached';
+          // 只标浏览器侧真正拿到首帧数据、且与当前下一集流地址完全一致的预热目标。
+          const prewarmed = shouldShowDramaPrewarmBadge({
+            episodeVideoId: ep.videoId,
+            nextEpisode: nextPrewarmEpisode,
+            nextSource: nextPrewarmSource,
+            readySource: prewarmReadySource,
+            browsingSeasonId,
+            currentSeriesId,
+            isPlayingEpisode: isPlayingEp,
+          });
           return (
             <button
               key={`${browsingSeasonId}:${ep.videoId}`}
@@ -4493,6 +4568,7 @@ export default function Drama() {
                 + (ep.needUnlock ? ' locked' : '')
                 + (selected ? ' selected' : '')
                 + (cached ? ' downloaded' : '')
+                + (prewarmed ? ' prewarmed' : '')
                 + (epState === 'failed' ? ' ep-failed' : '')
                 + (epState === 'downloading' ? ' ep-downloading' : '')
               }
@@ -4501,16 +4577,18 @@ export default function Drama() {
                 ep.needUnlock
                   ? '这一集要解锁才能看'
                   : cached
-                    ? '已下载到应用数据目录'
+                    ? `已下载到应用数据目录${prewarmed ? '，下一集已预载' : ''}`
                     : epState === 'failed'
                       ? '这一集下载失败，可重试'
                       : epState === 'downloading'
                         ? '正在下载这一集'
                         : downloadMode
                           ? (selected ? '取消选择这一集' : '选择这一集下载')
-                          : `第 ${ep.index} 集`
+                          : prewarmed
+                            ? `第 ${ep.index} 集，下一集已预载`
+                            : `第 ${ep.index} 集`
               }
-              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}`}
+              aria-label={`第 ${ep.index} 集${isPlayingEp ? '，正在播放' : ''}${cached ? '，已下载' : epState === 'failed' ? '，下载失败' : epState === 'downloading' ? '，下载中' : ''}${prewarmed ? '，已预载' : ''}`}
               aria-current={isPlayingEp ? 'true' : undefined}
               aria-pressed={downloadMode ? selected : undefined}
               onClick={() => {
@@ -4521,13 +4599,16 @@ export default function Drama() {
                 playBrowsedEpisode(ep.videoId);
               }}
             >
-              {isPlayingEp && (
-                <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
-              )}
-              {ep.index}
+              <span className="drama-fs-ep-num">
+                {isPlayingEp && (
+                  <span className="drama-fs-ep-play" aria-hidden="true"><PlayTriangleIcon /></span>
+                )}
+                {ep.index}
+              </span>
               {cached && <span className="drama-fs-ep-cache" aria-hidden="true" />}
               {epState === 'failed' && !cached && <span className="drama-fs-ep-failed-dot" aria-hidden="true" />}
               {epState === 'downloading' && !cached && <span className="drama-fs-ep-downloading-dot" aria-hidden="true" />}
+              {prewarmed && <span className="drama-fs-ep-prewarm" aria-hidden="true">已预载</span>}
             </button>
           );
         }) : (
@@ -4626,6 +4707,7 @@ export default function Drama() {
         '--drama-video-ratio': String(videoAspect),
       } as CSSProperties}
     >
+      <div ref={parallaxRef} className="drama-parallax-bg" aria-hidden="true" />
       <div className="drama-pointer-glow" aria-hidden="true">
         <i ref={pointerGlowRef} />
       </div>
@@ -4771,17 +4853,17 @@ export default function Drama() {
                 if (isFullscreen || !autoExplore || wideExploreClosed) return;
                 setWideExploreClosed(true);
               }}
-              onPointerEnter={wakeFullscreenSide}
-              onPointerMove={wakeFullscreenSide}
-              onPointerDown={wakeFullscreenSide}
+              onPointerEnter={() => wakeFullscreenSide()}
+              onPointerMove={() => wakeFullscreenSide(true)}
+              onPointerDown={() => wakeFullscreenSide()}
             >
 <aside
                     id="drama-left-panel"
                     className={`drama-left-panel${leftPanelExpanded ? ' is-open' : ''}`}
                     aria-label="剧目功能与简介"
-                    onPointerEnter={wakeFullscreenSide}
-                    onPointerMove={wakeFullscreenSide}
-                    onPointerDown={wakeFullscreenSide}
+                    onPointerEnter={() => wakeFullscreenSide()}
+                    onPointerMove={() => wakeFullscreenSide(true)}
+                    onPointerDown={() => wakeFullscreenSide()}
                     onClick={(event) => {
                       // 页面全宽时点左边卡片空白处收起探索卡，画面挤回来
                       if ((event.target as Element).closest('button, a, input, textarea, select')) return;
@@ -4835,10 +4917,11 @@ export default function Drama() {
           )}
           <div
             key="main"
-            className={`drama-main${theater && chromeHidden ? ' chrome-hidden' : ''}`}
-            onPointerEnter={theater ? wakeChrome : undefined}
-            onPointerMove={theater ? wakeChrome : undefined}
-            onPointerDown={theater ? wakeChrome : undefined}
+            ref={mainRefCallback}
+            className="drama-main"
+            onPointerEnter={theater ? () => wakeChrome() : undefined}
+            onPointerMove={theater ? () => wakeChrome(true) : undefined}
+            onPointerDown={theater ? () => wakeChrome() : undefined}
             onPointerLeave={theater ? hideChrome : undefined}
           >
             <div
@@ -5651,9 +5734,9 @@ export default function Drama() {
               setShortcutTipsOpen(false);
               setSwitchOpen(false);
             }}
-            onPointerEnter={wakeFullscreenSide}
-            onPointerMove={wakeFullscreenSide}
-            onPointerDown={wakeFullscreenSide}
+            onPointerEnter={() => wakeFullscreenSide()}
+            onPointerMove={() => wakeFullscreenSide(true)}
+            onPointerDown={() => wakeFullscreenSide()}
           >
             <span className="drama-right-peek" aria-hidden="true">
               <span className="drama-right-peek-label">探索</span>

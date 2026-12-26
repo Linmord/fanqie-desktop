@@ -46,6 +46,10 @@ export interface DramaMediaHandlers {
   onTimeUpdate?: () => void;
   onError?: () => void;
   onTranscodeProgress?: (percent: number | null) => void;
+  /** 浏览器侧下一集预热真正就绪（首帧数据已可播）时通知。 */
+  onPrewarmReady?: (source: string) => void;
+  /** 浏览器侧下一集预热重试耗尽后通知。 */
+  onPrewarmError?: (source: string) => void;
 }
 
 export interface DramaMediaElement {
@@ -73,6 +77,8 @@ const BVC2_WORKER_URL = '/workers/bvc2-worker.js';
 const BVC2_CRF = 31;
 const BVC2_STREAM_CRF = 27;
 const BVC2_PRESET = 0;
+const PREWARM_READY_TIMEOUT_MS = 15000;
+const PREWARM_RETRY_DELAYS_MS = [2000, 5000] as const;
 
 type WorkerMessage =
   | { type: 'log'; message?: string }
@@ -129,8 +135,8 @@ function rawSourceUrl(url: URL): string {
   if (!isDramaStream(url)) return url.href;
   const raw = new URL(url.href);
   raw.pathname = raw.pathname.replace(/^\/drama-stream\//, '/drama-source/');
-  // /drama-source 保持原有 URL 规则，不带 /drama-stream 的 hevc 选档参数。
-  raw.searchParams.delete('hevc');
+  // 保留 hevc 选档参数：/drama-source 与 /drama-stream 必须选到同一编码版本，
+  // 否则 HEAD 探测到 HEVC/H.264 后，worker 实际拉取的原始流可能不是同一档。
   return raw.href;
 }
 
@@ -299,6 +305,7 @@ class MseStreamSession {
   private readonly jobId: number;
   private readonly startTime: number;
   private readonly callbacks: MseStreamCallbacks;
+  private readonly threadScale: number;
 
   private worker: Worker | null = null;
   private mediaSource: MediaSource | null = null;
@@ -327,6 +334,7 @@ class MseStreamSession {
     jobId: number,
     startTime: number,
     callbacks: MseStreamCallbacks,
+    threadScale = 1,
   ) {
     this.video = video;
     this.input = input;
@@ -334,6 +342,7 @@ class MseStreamSession {
     this.jobId = jobId;
     this.startTime = startTime > 0 ? startTime : 0;
     this.callbacks = callbacks;
+    this.threadScale = Math.max(0.25, Math.min(1, threadScale));
   }
 
   get duration(): number {
@@ -388,6 +397,9 @@ class MseStreamSession {
         worker.onerror = (event) => this.fail(new Error(event.message || 'bvc2 stream worker failed'));
         worker.onmessageerror = () => this.fail(new Error('bvc2 stream worker message error'));
         const corePlan = resolveCurrentDramaTranscodePlan();
+        const cores = Math.max(1, Math.floor(corePlan.effectiveCores * this.threadScale));
+        const decodeThreads = Math.max(1, Math.floor(corePlan.decode * this.threadScale));
+        const encodeThreads = Math.max(1, Math.floor(corePlan.encode * this.threadScale));
         worker.postMessage({
           type: 'stream-transcode',
           id: this.jobId,
@@ -395,9 +407,9 @@ class MseStreamSession {
           crf: BVC2_STREAM_CRF,
           preset: BVC2_PRESET,
           startTime: this.startTime,
-          cores: corePlan.effectiveCores,
-          decodeThreads: corePlan.decode,
-          encodeThreads: corePlan.encode,
+          cores,
+          decodeThreads,
+          encodeThreads,
         });
         this.flowTimer = window.setInterval(() => this.checkBackpressure(), 300);
       } catch (err) {
@@ -727,9 +739,11 @@ class NativeVideoPlayer {
   private pendingFrame = false;
   private loadCancel: (() => void) | null = null;
   private transcodeAttempted = false;
+  private prewarmMode: boolean;
 
-  constructor(onProgress: (percent: number | null) => void) {
+  constructor(onProgress: (percent: number | null) => void, options: { prewarm?: boolean } = {}) {
     this.onProgress = onProgress;
+    this.prewarmMode = !!options.prewarm;
     const video = document.createElement('video');
     video.className = 'drama-video';
     video.playsInline = true;
@@ -828,6 +842,16 @@ class NativeVideoPlayer {
 
   resize(_width: number, _height: number): void {}
 
+  /**
+   * 预热播放器被正式切集接管后退出「后台预热限制模式」：
+   * 之后整集兜底、seek 重启新建的流式会话都会按普通全核计划执行。
+   * 注意已经启动的 MseStreamSession 线程数在 worker 启动时已经固定，
+   * 会继续保持启动时的半核预算直到该会话结束（避免中途重启丢失已预热的缓冲）。
+   */
+  promoteFromPrewarm(): void {
+    this.prewarmMode = false;
+  }
+
   async load(source: string): Promise<void> {
     const seq = ++this.loadSeq;
     // 取消上一轮还没结束的 metadata 等待，避免旧 loadedmetadata / 超时回调串到新源。
@@ -872,6 +896,7 @@ class NativeVideoPlayer {
         }
         if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
         if (!streamed) {
+          if (this.prewarmMode) throw new Error('stream prewarm unavailable');
           await this.useTranscodedSource(url, seq);
         }
         if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
@@ -886,6 +911,7 @@ class NativeVideoPlayer {
       this.markLoaded();
     } catch (err) {
       if (this.destroyed || seq !== this.loadSeq || isAbortError(err) || this.transcodeAttempted) throw err;
+      if (this.prewarmMode) throw err;
       await this.useTranscodedSource(url, seq);
       if (this.destroyed || seq !== this.loadSeq) throw new DOMException('Aborted', 'AbortError');
       this.markLoaded();
@@ -1026,6 +1052,7 @@ class NativeVideoPlayer {
           void this.cacheTranscoded(uploadTarget.id, uploadTarget.quality, buffer);
         },
       },
+      this.prewarmMode ? 0.5 : 1,
     );
     this.streamSession = session;
     this.onProgress(0);
@@ -1061,6 +1088,7 @@ class NativeVideoPlayer {
     }
     if (this.destroyed || seq !== this.loadSeq) return;
     if (!ok) {
+      if (this.prewarmMode) return;
       try {
         await this.useTranscodedSource(url, seq);
         if (this.destroyed || seq !== this.loadSeq) return;
@@ -1206,6 +1234,11 @@ class NativeVideoPlayer {
 
   private async handleVideoError(): Promise<void> {
     if (this.destroyed || !this.loaded || this.transcodeAttempted) return;
+    if (this.prewarmMode) {
+      // 后台预热只允许已限核的流式路径；禁止错误兜底绕过限制启动全核整集转码。
+      this.emit('error');
+      return;
+    }
     const seq = this.loadSeq;
     try {
       const url = new URL(this.source, window.location.href);
@@ -1240,6 +1273,21 @@ class NativeVideoPlayer {
       }
     }
   }
+}
+
+interface DramaPrewarmJob {
+  source: string;
+  generation: number;
+  attempts: number;
+  player: NativeVideoPlayer | null;
+  loadTask: Promise<void> | null;
+  /** 每次尝试只建一个「加载完成 + readyState>=2 首帧数据就绪」watcher，预热与接管共用同一 promise。 */
+  readyTask: Promise<void> | null;
+  cancelReady: (() => void) | null;
+  adopted: boolean;
+  ready: boolean;
+  failed: boolean;
+  retryTimer: number | undefined;
 }
 
 export class DramaMediaController implements DramaMediaElement {
@@ -1281,6 +1329,9 @@ export class DramaMediaController implements DramaMediaElement {
   private tickTimer: number | undefined;
   private listeners = new Map<string, Set<() => void>>();
   private handlers: DramaMediaHandlers = {};
+  private prewarmJob: DramaPrewarmJob | null = null;
+  private prewarmGeneration = 0;
+  private adoptedPrewarmCancel: (() => void) | null = null;
   readonly style: { objectFit: string };
 
   constructor() {
@@ -1398,6 +1449,7 @@ export class DramaMediaController implements DramaMediaElement {
    */
   takeOverExternalVideo(): HTMLVideoElement | null {
     if (typeof document === 'undefined' || !this.stage) return null;
+    this.clearPrewarm();
     if (this.externalVideo) this.releaseExternalVideo();
     this.token += 1;
     this.stopTick();
@@ -1615,6 +1667,380 @@ export class DramaMediaController implements DramaMediaElement {
     this.source = String(source || '').trim();
   }
 
+  /**
+   * 在后台预建下一集的播放资源（HEAD 探测、MSE 首段转码/原生首帧），
+   * 切到同一 URL 时直接接管这个播放器，不再重新请求或重新起 worker。
+   * 同一目标重复调用会复用现有任务；目标变化会清掉旧任务。
+   */
+  prewarm(source: string): boolean {
+    const target = String(source || '').trim();
+    if (!target || target === this.source) return false;
+    if (this.prewarmJob) {
+      if (this.prewarmJob.source === target) return true;
+      this.clearPrewarm();
+    }
+    const generation = ++this.prewarmGeneration;
+    const job: DramaPrewarmJob = {
+      source: target,
+      generation,
+      attempts: 0,
+      player: null,
+      loadTask: null,
+      readyTask: null,
+      cancelReady: null,
+      adopted: false,
+      ready: false,
+      failed: false,
+      retryTimer: undefined,
+    };
+    this.prewarmJob = job;
+    this.startPrewarmAttempt(job);
+    return true;
+  }
+
+  clearPrewarm(): void {
+    this.prewarmGeneration += 1;
+    const job = this.prewarmJob;
+    this.prewarmJob = null;
+    if (!job) return;
+    if (job.retryTimer != null) {
+      window.clearTimeout(job.retryTimer);
+      job.retryTimer = undefined;
+    }
+    // 先同步终止旧 watcher（取消路径只停轮询/计时器，绝不 pause/改 muted/改时间）。
+    const cancelReady = job.cancelReady;
+    job.cancelReady = null;
+    cancelReady?.();
+    const player = job.player;
+    job.player = null;
+    job.loadTask = null;
+    job.readyTask = null;
+    if (player) {
+      try {
+        void player.destroy().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private cancelAdoptedPrewarm(): void {
+    const cancel = this.adoptedPrewarmCancel;
+    this.adoptedPrewarmCancel = null;
+    cancel?.();
+  }
+
+  getPrewarmState(): { source: string; ready: boolean; failed: boolean; attempts: number } | null {
+    const job = this.prewarmJob;
+    if (!job) return null;
+    return { source: job.source, ready: job.ready, failed: job.failed, attempts: job.attempts };
+  }
+
+  private startPrewarmAttempt(job: DramaPrewarmJob): void {
+    if (this.prewarmJob !== job || job.generation !== this.prewarmGeneration) return;
+    if (!job.source || job.source === this.source) return;
+    job.attempts += 1;
+    job.failed = false;
+    job.ready = false;
+    job.adopted = false;
+    let player: NativeVideoPlayer;
+    try {
+      player = new NativeVideoPlayer(() => undefined, { prewarm: true });
+    } catch (err) {
+      this.failPrewarmAttempt(job, null, err);
+      return;
+    }
+    job.player = player;
+    const generation = job.generation;
+    const isPrewarmOwner = () => (
+      this.prewarmJob === job
+      && job.generation === this.prewarmGeneration
+      && generation === this.prewarmGeneration
+      && !job.failed
+      && !job.ready
+      && !job.adopted
+      && job.player === player
+    );
+    let cancelWatcher: (() => void) | null = null;
+    let cancelRequested = false;
+    job.cancelReady = () => {
+      cancelRequested = true;
+      const cancel = cancelWatcher;
+      cancelWatcher = null;
+      cancel?.();
+    };
+    player.on('error', () => {
+      if (!isPrewarmOwner()) return;
+      this.failPrewarmAttempt(job, player, new Error('prewarm playback failed'));
+    });
+    let task: Promise<void>;
+    try {
+      task = player.load(job.source);
+    } catch (err) {
+      this.failPrewarmAttempt(job, player, err);
+      return;
+    }
+    job.loadTask = task;
+    const registerCancel = (cancel: () => void) => {
+      if (cancelRequested) cancel();
+      else cancelWatcher = cancel;
+    };
+    // 先等待 load()（HEAD/起 worker/拿到 metadata），再用同一个 watcher 等到首帧数据可播
+    // （readyState>=2）。预热完成和切集接管都 await 这同一个 readyTask，避免接管时旧 watcher
+    // 还在轮询，也避免 native 路径只等 loadedmetadata 就黑帧 markCanPlay。
+    const readyTask = task.then(() => {
+      job.loadTask = null;
+      if (cancelRequested) throw new DOMException('Aborted', 'AbortError');
+      if (!job.adopted && !isPrewarmOwner()) throw new DOMException('Aborted', 'AbortError');
+      return this.watchPrewarmReady(player, registerCancel);
+    });
+    job.readyTask = readyTask;
+    readyTask.then(() => {
+      if (!isPrewarmOwner()) return;
+      this.finishPrewarmVideo(player);
+      job.ready = true;
+      job.failed = false;
+      this.handlers.onPrewarmReady?.(job.source);
+    }).catch((err) => {
+      if (!isPrewarmOwner()) return;
+      this.failPrewarmAttempt(job, player, err);
+    });
+  }
+
+  private finishPrewarmVideo(player: NativeVideoPlayer): void {
+    const video = player.video;
+    try {
+      if (!video.paused) video.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      video.muted = false;
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (video.currentTime > 0.001) video.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private failPrewarmAttempt(job: DramaPrewarmJob, player: NativeVideoPlayer | null, _err: unknown): void {
+    if (job.failed || this.prewarmJob !== job) return;
+    if (player && job.player !== player) return;
+    job.failed = true;
+    job.ready = false;
+    job.loadTask = null;
+    job.readyTask = null;
+    const cancelReady = job.cancelReady;
+    job.cancelReady = null;
+    cancelReady?.();
+    if (job.player) {
+      const current = job.player;
+      job.player = null;
+      try {
+        void current.destroy().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (job.generation !== this.prewarmGeneration) return;
+    const delay = PREWARM_RETRY_DELAYS_MS[job.attempts - 1];
+    if (delay != null) {
+      job.retryTimer = window.setTimeout(() => {
+        job.retryTimer = undefined;
+        if (this.prewarmJob !== job || job.generation !== this.prewarmGeneration) return;
+        job.failed = false;
+        this.startPrewarmAttempt(job);
+      }, delay);
+      return;
+    }
+    const source = job.source;
+    this.prewarmJob = null;
+    this.prewarmGeneration += 1;
+    this.handlers.onPrewarmError?.(source);
+  }
+
+  /**
+   * 语义：resolve 时只代表 readyState>=2（有可渲染首帧数据）。
+   * 成功/失败/取消都不在这里 pause、改 muted 或改 currentTime：
+   * 预热拥有者成功后自行收尾；被接管后由接管方统一收尾，旧 watcher 的取消绝不能冻结新播放。
+   */
+  private watchPrewarmReady(
+    player: NativeVideoPlayer,
+    registerCancel: (cancel: () => void) => void,
+  ): Promise<void> {
+    const video = player.video;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      let poll: number | undefined;
+      let timeout: number | undefined;
+      const cleanup = () => {
+        if (poll != null) {
+          window.clearInterval(poll);
+          poll = undefined;
+        }
+        if (timeout != null) {
+          window.clearTimeout(timeout);
+          timeout = undefined;
+        }
+      };
+      const finish = (err?: unknown) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        if (err) {
+          reject(err instanceof Error ? err : new Error(String(err || 'prewarm failed')));
+          return;
+        }
+        resolve();
+      };
+      const cancel = () => finish(new DOMException('Aborted', 'AbortError'));
+      registerCancel(cancel);
+      const check = () => {
+        if (done) return;
+        if (video.error) {
+          finish(new Error(`prewarm video error ${video.error.code}`));
+          return;
+        }
+        if (video.readyState >= 2) {
+          finish();
+        }
+      };
+      timeout = window.setTimeout(() => finish(new Error('prewarm ready timeout')), PREWARM_READY_TIMEOUT_MS);
+      check();
+      if (done) return;
+      // 游离 <video> 在暂停态下浏览器可能只预载 metadata；短暂静音自播拿到首帧数据后由收尾方暂停，
+      // 接管后停在 0 秒，不产生声音也不推进剧情。
+      try {
+        video.muted = true;
+      } catch {
+        /* ignore */
+      }
+      try {
+        void player.play().catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+      poll = window.setInterval(check, 80);
+    });
+  }
+
+  private takePrewarmForAdoption(): DramaPrewarmJob | null {
+    const job = this.prewarmJob;
+    if (!job || job.source !== this.source) return null;
+    if (!job.ready && !(job.player && !job.failed)) return null;
+    job.adopted = true;
+    this.prewarmJob = null;
+    this.prewarmGeneration += 1;
+    if (job.retryTimer != null) {
+      window.clearTimeout(job.retryTimer);
+      job.retryTimer = undefined;
+    }
+    return job;
+  }
+
+  private adoptPrewarm(token: number, job: DramaPrewarmJob): void {
+    const player = job.player;
+    if (token !== this.token) {
+      job.cancelReady?.();
+      job.cancelReady = null;
+      return;
+    }
+    if (!player) {
+      job.cancelReady?.();
+      job.cancelReady = null;
+      this.fail(token, new Error('prewarm player missing'));
+      return;
+    }
+    job.player = null;
+    const adoptedCancel = job.cancelReady;
+    this.adoptedPrewarmCancel = adoptedCancel;
+    this.player = player;
+    this.players.add(player);
+    this.playerDirections.set(player, this.slideDirection);
+    player.promoteFromPrewarm();
+    player.clearListeners();
+    const video = player.video;
+    video.classList.remove(
+      'drama-video-enter-up',
+      'drama-video-enter-down',
+      'drama-video-leave-up',
+      'drama-video-leave-down',
+    );
+    video.classList.add('drama-video-visible');
+    const mount = this.stage;
+    if (mount) {
+      for (const child of Array.from(mount.children)) {
+        if (child !== video && child.tagName === 'VIDEO') child.remove();
+      }
+      if (video.parentElement !== mount) mount.appendChild(video);
+    }
+    this.bindPlayerEvents(player, token);
+    const finish = async () => {
+      try {
+        if (!job.ready) {
+          const readyTask = job.readyTask;
+          if (readyTask) await readyTask;
+          if (token !== this.token || this.failed || this.player !== player) return;
+          // 接管仍在预热的任务时，等同一个 readyTask 到 readyState>=2（首帧数据）才继续；
+          // 这里统一恢复音频/回到 0 秒并暂停，随后按 pendingPlay 正常起播。
+          try {
+            video.muted = false;
+          } catch {
+            /* ignore */
+          }
+          try {
+            if (video.currentTime > 0.001) video.currentTime = 0;
+          } catch {
+            /* ignore */
+          }
+        } else {
+          try {
+            video.muted = false;
+          } catch {
+            /* ignore */
+          }
+        }
+        try {
+          if (!video.paused) video.pause();
+        } catch {
+          /* ignore */
+        }
+        this.loaded = true;
+        this.loading = false;
+        this.syncDurationFromPlayer();
+        this.applyVolume();
+        player.setPlaybackRate(this.rateValue);
+        this.layout();
+        this.emit('durationchange');
+        this.emit('loadedmetadata');
+        this.handlers.onLoadedMetadata?.();
+        if (this.seekPromise) {
+          try {
+            await this.seekPromise;
+          } catch {
+            /* keep going */
+          }
+        }
+        if (token !== this.token || this.failed || this.player !== player) return;
+        this.syncSizeFromStats();
+        this.revealPlayer(token, player);
+        this.markCanPlay();
+        if (this.pendingPlay && this.wantPlaying) {
+          this.pendingPlay = false;
+          await this.startPlayback(token);
+        }
+      } catch (err) {
+        if (token === this.token && !this.failed) this.fail(token, err);
+      } finally {
+        if (this.adoptedPrewarmCancel === adoptedCancel) this.adoptedPrewarmCancel = null;
+      }
+    };
+    void finish();
+  }
+
   setSlideDirection(direction: DramaSlideDirection) {
     this.slideDirection = direction === 'down' ? 'down' : 'up';
   }
@@ -1635,6 +2061,8 @@ export class DramaMediaController implements DramaMediaElement {
   }
 
   unload() {
+    this.clearPrewarm();
+    this.cancelAdoptedPrewarm();
     if (this.externalVideo) this.releaseExternalVideo();
     this.token += 1;
     this.stopTick();
@@ -1668,6 +2096,7 @@ export class DramaMediaController implements DramaMediaElement {
 
   load(): void {
     if (this.externalVideo) return;
+    this.cancelAdoptedPrewarm();
     const token = ++this.token;
     this.stopTick();
     this.clearTransitionTimers();
@@ -1681,6 +2110,9 @@ export class DramaMediaController implements DramaMediaElement {
       this.handlers.onPause?.();
     }
     const old = this.player;
+    // 切到的源正好有浏览器侧预热好的播放器时直接接管：不重复 HEAD/起 worker。
+    const prewarm = pipPlayer ? null : this.takePrewarmForAdoption();
+    if (pipPlayer || (!prewarm && this.prewarmJob)) this.clearPrewarm();
     const reusable = pipPlayer || this.reusablePlayer(old);
     this.player = null;
     if (old) void old.pause().catch(() => undefined);
@@ -1698,6 +2130,12 @@ export class DramaMediaController implements DramaMediaElement {
     this.seekPromise = null;
     this.playPromise = null;
     this.handlers.onTranscodeProgress?.(null);
+    if (prewarm) {
+      this.discardPlayers();
+      if (this.stage) this.stage.replaceChildren();
+      this.adoptPrewarm(token, prewarm);
+      return;
+    }
     if (reusable) {
       // 普通切集/换档与系统原生 PiP 一样原地复用同一个 <video>：
       // 不再每次新建元素、滑屏 380ms 和延迟销毁旧节点。
@@ -2219,6 +2657,8 @@ export class DramaMediaController implements DramaMediaElement {
   private fail(token: number, err: unknown) {
     if (token !== this.token || this.failed) return;
     this.failed = true;
+    this.clearPrewarm();
+    this.cancelAdoptedPrewarm();
     const wasPlaying = this.playing;
     const player = this.player;
     this.player = null;

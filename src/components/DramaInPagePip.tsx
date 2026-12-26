@@ -58,7 +58,9 @@ export default function DramaInPagePip() {
   const nav = useNavigate();
   const mode = useDramaPip((s) => s.mode);
   const seq = useDramaPip((s) => s.seq);
-  const snapshot = useDramaPip((s) => s.snapshot);
+  // 主播放模式（mode === 'main'）下快照每 1.5s 更新一次，但浮窗此时不渲染；
+  // selector 在主模式返回 null 保持引用不变，避免隐藏的浮窗跟着主播放每 1.5s 重渲染。
+  const snapshot = useDramaPip((s) => (s.mode === 'main' ? null : s.snapshot));
   const exitPip = useDramaPip((s) => s.exitPip);
   const updateSnapshot = useDramaPip((s) => s.updateSnapshot);
   const volume = usePlayerVolume((s) => s.volume);
