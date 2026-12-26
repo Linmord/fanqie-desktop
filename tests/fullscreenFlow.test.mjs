@@ -166,6 +166,7 @@ test('原生全屏桥串行化：在途 exit 不覆盖快速 enter，会话基�
       pending.push(gate);
       return gate.promise;
     },
+    isFullScreen: async () => false,
   });
   coordinator.observeNative(false);
 
@@ -209,6 +210,7 @@ test('原生全屏桥串行化：在途 enter 不覆盖快速 exit，且不死�
       pending.push(gate);
       return gate.promise;
     },
+    isFullScreen: async () => false,
   });
   coordinator.observeNative(false);
 
@@ -235,6 +237,7 @@ test('原生全屏桥：toggle 与在途设置串行，已确认同态不重复�
       pending.push(gate);
       return gate.promise;
     },
+    isFullScreen: async () => true,
   });
   coordinator.observeNative(true);
   await coordinator.request(true);
@@ -268,9 +271,95 @@ test('原生全屏桥：toggle 与在途设置串行，已确认同态不重复�
         throw new Error('bridge lost');
       }
     },
+    isFullScreen: async () => false,
   });
   await retryCoordinator.request(true);
   assert.equal(retryCoordinator.pendingDesired(), null);
   await retryCoordinator.request(false);
   assert.deepEqual(calls.slice(-2), [['retry', true], ['retry', false]]);
+});
+
+test('协调器只按桥返回的真实布尔状态更新 applied：返回 false/抛错不假装已应用', async () => {
+  const calls = [];
+  let nextResult = false;
+  const coordinator = createNativeFullscreenCoordinator({
+    setFullScreen: async (on) => {
+      calls.push(on);
+      if (nextResult === 'throw') throw new Error('bridge rejected');
+      return typeof nextResult === 'boolean' ? nextResult : undefined;
+    },
+    isFullScreen: async () => false,
+  });
+  coordinator.observeNative(false);
+
+  await coordinator.request(true);
+  assert.deepEqual(calls, [true]);
+  assert.equal(coordinator.confirmed(), false, '桥报告 false 时不能把 applied 记成 true');
+  assert.equal(coordinator.pendingDesired(), null);
+  assert.equal(resolveNativeFullscreenBaseline(coordinator.confirmed(), coordinator.pendingDesired()), false);
+
+  nextResult = 'throw';
+  await coordinator.request(true);
+  assert.deepEqual(calls, [true, true], '上次未生效时同目标请求必须重试');
+  assert.equal(coordinator.confirmed(), false);
+
+  nextResult = true;
+  await coordinator.request(true);
+  assert.deepEqual(calls, [true, true, true]);
+  assert.equal(coordinator.confirmed(), true);
+  assert.equal(resolveNativeFullscreenBaseline(coordinator.confirmed(), coordinator.pendingDesired()), true);
+});
+
+test('initial applied=null 且壳实际已全屏：toggle 走权威查询/原子结果，不猜 false 误发 setFullScreen(true)', async () => {
+  const calls = [];
+  const queryCoordinator = createNativeFullscreenCoordinator({
+    setFullScreen: async (on) => {
+      calls.push(['set', on]);
+      return on;
+    },
+    isFullScreen: async () => true,
+  });
+  // 基线未 resolve（applied === null），壳实际已全屏
+  assert.equal(queryCoordinator.confirmed(), null);
+  await queryCoordinator.toggle();
+  assert.deepEqual(calls, [['set', false]], '应直接退出已开启的原生全屏，而不是误发 true');
+  assert.equal(queryCoordinator.confirmed(), false);
+
+  const atomicCalls = [];
+  const atomicCoordinator = createNativeFullscreenCoordinator({
+    setFullScreen: async (on) => {
+      atomicCalls.push(['set', on]);
+      return on;
+    },
+    isFullScreen: async () => true,
+    toggleFullScreen: async () => {
+      atomicCalls.push(['toggle']);
+      return false;
+    },
+  });
+  await atomicCoordinator.toggle();
+  assert.deepEqual(atomicCalls, [['toggle']], '原子 toggle 已返回权威结果，无需再猜方向调 setFullScreen');
+  assert.equal(atomicCoordinator.confirmed(), false);
+
+  // 原子 toggle 在途时若被新 request 覆盖，await 后按最新期望校正
+  const gate = deferred();
+  const raceCalls = [];
+  const raceCoordinator = createNativeFullscreenCoordinator({
+    setFullScreen: async (on) => {
+      raceCalls.push(['set', on]);
+      return on;
+    },
+    isFullScreen: async () => true,
+    toggleFullScreen: () => {
+      raceCalls.push(['toggle']);
+      return gate.promise;
+    },
+  });
+  const toggled = raceCoordinator.toggle();
+  await tick();
+  const requested = raceCoordinator.request(true);
+  gate.resolve(false);
+  await Promise.all([toggled, requested]);
+  assert.deepEqual(raceCalls, [['toggle'], ['set', true]], '原子切换结果落后于新期望时补回 enter');
+  assert.equal(raceCoordinator.confirmed(), true);
 });

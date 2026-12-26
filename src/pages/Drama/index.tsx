@@ -649,6 +649,8 @@ export default function Drama() {
   if (!nativeCoordinatorRef.current) {
     nativeCoordinatorRef.current = createNativeFullscreenCoordinator({
       setFullScreen: (on) => api.setFullScreen(on),
+      isFullScreen: () => api.isFullScreen(),
+      toggleFullScreen: () => api.toggleFullScreen(),
     });
   }
   const nativeCoordinator = nativeCoordinatorRef.current;

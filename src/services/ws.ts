@@ -34,7 +34,7 @@ import type { AppPaths, CacheResource, CacheStat, DeviceInfo, DeviceRegistration
   ShelfGroups,
 } from '@/types';
 import type { AudioCacheClearResult, AudioCacheStats } from '@/services/audioLocal';
-import { toggleNativeFullscreenViaBridge } from './fullscreenFlow.ts';
+import { toggleNativeFullscreenViaBridge, type NativeFullscreenBridge } from './fullscreenFlow.ts';
 
 interface Boot {
   token?: string;
@@ -42,12 +42,8 @@ interface Boot {
   base?: string;
 }
 
-/** 桌面壳注入的真全屏桥；浏览器里没有，返回 null */
-interface ShellFullscreenBridge {
-  fullscreen(on: boolean): Promise<boolean>;
-  isFullscreen(): Promise<boolean>;
-  toggle?: () => Promise<boolean>;
-}
+/** 桌面壳注入的真全屏桥（复用 fullscreenFlow 的权威接口）；浏览器里没有，返回 null */
+type ShellFullscreenBridge = NativeFullscreenBridge;
 
 function shellBridge(): ShellFullscreenBridge | null {
   const shell = (window as unknown as {
@@ -486,26 +482,39 @@ export const ws: NativeAPI = {
     const bridge = shellBridge();
     if (bridge) {
       const outcome = await toggleNativeFullscreenViaBridge(bridge);
-      if (outcome.state !== null) lastNativeFullscreen = outcome.state;
-      return;
+      const actual = outcome.state !== null
+        ? outcome.state
+        : !!(await bridge.isFullscreen().catch(() => lastNativeFullscreen ?? false));
+      lastNativeFullscreen = actual;
+      return actual;
     }
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
+    const actual = !!document.fullscreenElement;
+    lastNativeFullscreen = actual;
+    return actual;
   },
   // 指定方向而不是切换：播放器要同时管「元素全屏」和「窗口全屏」，
   // 各自 toggle 很容易一半成功一半失败，最后状态对不上。
+  // 返回桥/文档确认的实际状态，绝不把目标值当成已生效结果。
   setFullScreen: async (on: boolean) => {
     const bridge = shellBridge();
     if (bridge) {
       const result = await bridge.fullscreen(on);
-      lastNativeFullscreen = typeof result === 'boolean' ? result : on;
-      return;
+      const actual = typeof result === 'boolean'
+        ? result
+        : !!(await bridge.isFullscreen().catch(() => lastNativeFullscreen ?? on));
+      lastNativeFullscreen = actual;
+      return actual;
     }
     if (on) {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
     } else if (document.fullscreenElement) {
       await document.exitFullscreen();
     }
+    const actual = !!document.fullscreenElement;
+    lastNativeFullscreen = actual;
+    return actual;
   },
   onFullScreenChange: (cb) => {
     const listener = () => cb(!!document.fullscreenElement);

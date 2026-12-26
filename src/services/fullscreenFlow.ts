@@ -115,18 +115,23 @@ export function resolveNativeFullscreenBaseline(
   return pendingDesired !== null ? pendingDesired : !!confirmed;
 }
 
-export interface NativeFullscreenSetter {
-  setFullScreen(on: boolean): Promise<unknown>;
+export interface NativeFullscreenCoordinatorBridge {
+  /** 设置原生全屏并返回实际生效的状态；失败时抛错 */
+  setFullScreen(on: boolean): Promise<boolean | void>;
+  /** 权威查询当前原生全屏状态 */
+  isFullScreen(): Promise<boolean>;
+  /** 可选：壳自身的原子切换，返回切换后的权威状态 */
+  toggleFullScreen?: () => Promise<boolean>;
 }
 
 export interface NativeFullscreenCoordinator {
-  /** 请求原生全屏目标状态；所有桥调用串行执行，await 后按最新期望校正 */
+  /** 请求原生全屏目标状态；所有桥调用串行执行，await 后按实际结果与最新期望校正 */
   request(on: boolean): Promise<void>;
-  /** 切换原生全屏（同样进入串行队列，避免与在途 enter/exit 交错） */
+  /** 切换原生全屏（方向在队列内由权威状态决定，不在状态未知时猜 false） */
   toggle(): Promise<void>;
   /** 外部 isFullScreen / onFullScreenChange 同步已确认状态 */
   observeNative(on: boolean): void;
-  /** 最近一次由本页确认的原生全屏状态（桥调用结果或外部事件） */
+  /** 最近一次由本页确认的原生全屏状态（桥返回值或外部事件） */
   confirmed(): boolean | null;
   /** 队列在途/排队时的最新期望；已收敛返回 null */
   pendingDesired(): boolean | null;
@@ -136,31 +141,79 @@ export interface NativeFullscreenCoordinator {
 
 /**
  * 串行化原生全屏桥调用：
- * - 同一时刻最多只有一个 setFullScreen 在途，取消 busyRef 门闩也不会死锁；
+ * - 同一时刻最多只有一个桥调用在途，取消 busyRef 门闩也不会死锁；
+ * - 只以桥返回的真实布尔状态（或权威查询）更新 applied，失败不假装已应用；
  * - 每次请求覆盖最新期望，前一次 await 返回后若期望已变化就继续校正，
- *   从而避免「在途 exit 覆盖新 enter」或「在途 enter 覆盖新 exit」。
+ *   从而避免「在途 exit 覆盖新 enter」或「在途 enter 覆盖新 exit」；
+ * - toggle 方向在队列内通过权威查询 / 原子 toggle 返回值确定，初始未知不猜。
  */
-export function createNativeFullscreenCoordinator(setter: NativeFullscreenSetter): NativeFullscreenCoordinator {
+export function createNativeFullscreenCoordinator(
+  bridge: NativeFullscreenCoordinatorBridge,
+): NativeFullscreenCoordinator {
   let desired: boolean | null = null;
   let applied: boolean | null = null;
+  let pendingToggle = false;
   let seq = 0;
   let tail: Promise<void> = Promise.resolve();
 
   const enqueue = (): Promise<void> => {
     const mySeq = ++seq;
     const job = tail.then(async () => {
-      while (desired !== null && desired !== applied) {
+      for (;;) {
+        if (pendingToggle && desired === null) {
+          // 优先用壳的原子 toggle 返回值作为权威状态，避免先猜方向再误发 setFullScreen
+          if (bridge.toggleFullScreen) {
+            let toggled: boolean | null = null;
+            try {
+              const result = await bridge.toggleFullScreen();
+              if (typeof result === 'boolean') toggled = result;
+            } catch {
+              // 原子切换失败，退回权威查询
+            }
+            if (toggled !== null) {
+              applied = toggled;
+              pendingToggle = false;
+              continue;
+            }
+          }
+          let current: boolean;
+          try {
+            current = await bridge.isFullScreen();
+          } catch {
+            // 查询也失败：不猜方向，直接放弃本次 toggle
+            if (seq === mySeq) {
+              pendingToggle = false;
+              desired = null;
+            }
+            return;
+          }
+          applied = current;
+          pendingToggle = false;
+          if (desired === null) desired = !current;
+          continue;
+        }
+        if (desired === null || desired === applied) break;
         const target = desired;
+        let actual: boolean;
         try {
-          await setter.setFullScreen(target);
+          const result = await bridge.setFullScreen(target);
+          actual = typeof result === 'boolean' ? result : await bridge.isFullScreen();
         } catch {
-          // 桥失败不无限重试；仅在没有更新请求时清掉期望，下一次请求可再试
+          // 桥失败不更新 applied，也不无限重试；新请求可重试
           if (seq === mySeq) desired = null;
           return;
         }
-        applied = target;
+        applied = actual;
+        if (actual !== target) {
+          // 桥明确反馈未生效：以实际为准，停止本轮避免死循环
+          if (seq === mySeq) desired = null;
+          return;
+        }
       }
-      if (seq === mySeq) desired = null;
+      if (seq === mySeq) {
+        pendingToggle = false;
+        desired = null;
+      }
     });
     tail = job.catch(() => undefined);
     return job;
@@ -168,16 +221,17 @@ export function createNativeFullscreenCoordinator(setter: NativeFullscreenSetter
 
   return {
     request(on) {
+      pendingToggle = false;
       desired = on;
       return enqueue();
     },
     toggle() {
-      const current = desired ?? applied ?? false;
-      desired = !current;
+      pendingToggle = true;
+      desired = null;
       return enqueue();
     },
     observeNative(on) {
-      if (desired === null) applied = on;
+      if (desired === null && !pendingToggle) applied = on;
     },
     confirmed: () => applied,
     pendingDesired: () => desired,

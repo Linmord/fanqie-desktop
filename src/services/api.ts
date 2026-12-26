@@ -105,12 +105,19 @@ const fallback: NativeAPI = {
   bossKeyRegistered: () => Promise.resolve(true),
   // 浏览器里预览时退回网页全屏
   isFullScreen: () => Promise.resolve(!!document.fullscreenElement),
-  toggleFullScreen: () =>
-    document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
-  setFullScreen: (on: boolean) =>
-    on
-      ? (document.fullscreenElement ? Promise.resolve() : document.documentElement.requestFullscreen())
-      : (document.fullscreenElement ? document.exitFullscreen() : Promise.resolve()),
+  toggleFullScreen: async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+    return !!document.fullscreenElement;
+  },
+  setFullScreen: async (on: boolean) => {
+    if (on) {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    }
+    return !!document.fullscreenElement;
+  },
   onFullScreenChange: (cb) => {
     const listener = () => cb(!!document.fullscreenElement);
     document.addEventListener('fullscreenchange', listener);
