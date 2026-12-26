@@ -5580,9 +5580,11 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
 
 /* ============================================================
    桌面窄矮窗布局（宽 ≤760 且高 <600）
-   · 手机竖屏 App 浮层只在「宽 ≤760 且高 ≥600」时启用（见 drama-theater-mobile.css）
-   · 桌面端可自由拖出的宽矮窗口仍由 JS narrowMode 提供整窗播放器，
-     这里把全屏控制层整理成桌面紧凑版：功能圆钮 + 选集胶囊 + 右侧切集条，
+   · 基础窄窗布局（drama-theater-mobile.css 的两个 @media (max-width:760px) 基块）覆盖全部高度：
+     竖屏按高度 9:16、横屏按宽度 16:9 铺满可用内容区，左栏/探索栏收起；
+     手机 App 专属浮层只在「宽 ≤760 且高 ≥600」启用。
+   · 这里的桌面紧凑块对「自动全屏」与「退出全屏 / narrowAutoSuppressed 后的非全屏」同时生效：
+     补回被基础窄窗块或 ≤760 手机隐藏规则收起的选集胶囊/简探/功能圆钮/切集条，
      进度条/控制栏沿用既有 chrome 显示逻辑，互不重叠、不遮挡画面中心
    ============================================================ */
 @media (max-width: 760px) and (max-height: 599px) {
@@ -5604,89 +5606,120 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
     padding: 0 !important;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls {
-    padding: 22px 12px 8px;
+  /* 收起手机画布下半屏的压暗渐变（非全屏竖屏基块带来） */
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen)::after {
+    display: none !important;
+  }
+
+  /* 全屏与非全屏共用一套紧凑控制层，覆盖手机基块对 bottom/背景/内边距的改写 */
+  .drama-page.theater-mode .drama-player .drama-controls {
+    right: 0;
+    bottom: 0 !important;
+    left: 0;
+    padding: 22px 12px 8px !important;
+    border-radius: 0 !important;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.82)) !important;
+  }
+
+  /* 选集胶囊 + 简/探：手机基块隐藏了 .drama-controls-top，这里恢复 */
+  .drama-page.theater-mode .drama-player .drama-controls-top {
+    display: flex !important;
+    gap: 6px;
+    margin: 0 2px 6px;
   }
 
   /* 窄窗桌面也要保留收藏/点赞/评论/下载/弹幕入口（覆盖 ≤760 的手机隐藏规则） */
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-actions {
+  .drama-page.theater-mode .drama-player .drama-controls-actions {
     display: inline-flex !important;
     gap: 8px;
     margin: 0 2px 6px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-act-btn {
+  .drama-page.theater-mode .drama-player .drama-act-btn {
     width: 40px;
     height: 40px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-act-btn .anticon,
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-act-btn .drama-act-glyph {
+  .drama-page.theater-mode .drama-player .drama-act-btn .anticon,
+  .drama-page.theater-mode .drama-player .drama-act-btn .drama-act-glyph {
     font-size: 14px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-act-btn .drama-act-label {
+  .drama-page.theater-mode .drama-player .drama-act-btn .drama-act-label {
     max-width: 34px;
     font-size: 8.5px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-top {
-    gap: 6px;
-    margin: 0 2px 6px;
-  }
-
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-pick-pill {
+  .drama-page.theater-mode .drama-player .drama-pick-pill {
     height: 28px;
     padding: 0 9px;
     font-size: 11px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-pick-pill em {
+  .drama-page.theater-mode .drama-player .drama-pick-pill em {
     font-size: 10px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-novel-inplayer {
+  /* 简 / 探切换在非全屏默认隐藏，窄矮窗同样需要入口 */
+  .drama-page.theater-mode .drama-player .drama-pick-act {
+    display: inline-flex;
+    width: 30px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-novel-inplayer {
     display: none !important;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar {
+  .drama-page.theater-mode .drama-player .drama-controls-bar {
     gap: 3px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar .drama-ctrl,
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar .audio-volume-trigger {
+  .drama-page.theater-mode .drama-player .drama-controls-bar .drama-ctrl,
+  .drama-page.theater-mode .drama-player .drama-controls-bar .audio-volume-trigger {
     min-width: 28px;
     height: 30px;
     padding: 0 5px;
     font-size: 12px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-bar .drama-play {
+  .drama-page.theater-mode .drama-player .drama-controls-bar .drama-play {
     min-width: 32px;
     height: 32px;
     font-size: 14px;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-ctrl-time,
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-ctrl-spacer {
+  .drama-page.theater-mode .drama-player .drama-ctrl-time,
+  .drama-page.theater-mode .drama-player .drama-ctrl-spacer,
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-pip,
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-playmode {
     display: none;
   }
 
-  .drama-page.theater-mode .drama-player:is(.fullscreen, :fullscreen) .drama-controls-progress {
+  .drama-page.theater-mode .drama-player .drama-controls-progress {
     height: 4px;
-    margin: 0 2px 6px;
+    margin: 0 2px 6px !important;
+    background: rgba(255, 255, 255, 0.26) !important;
   }
 
-  /* 右侧切集条不再为手机互动栏让位 */
+  /* 非全屏切集条也恢复（以相同特异性覆盖前面 ≤760 的隐藏规则，不用 !important） */
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail,
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+    display: flex;
+  }
+
+  /* 右侧切集条不再为手机互动栏让位，且上移避开底部紧凑控制层 */
   .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail {
+    top: 42%;
     right: 10px;
-    gap: 6px;
+    gap: 4px;
   }
 
   .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail-btn {
-    width: 34px;
-    height: 34px;
-    font-size: 14px;
+    width: 30px;
+    height: 30px;
+    font-size: 12px;
   }
 
   .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail-count {
@@ -5707,12 +5740,13 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
   }
 
   .drama-page.theater-mode .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
-    width: min(760px, 100%);
-    max-height: min(88vh, 440px);
+    width: min(760px, 100%) !important;
+    height: auto !important;
+    max-height: min(88vh, 440px) !important;
     margin: 0 auto;
-    padding: 16px 16px 10px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 20px;
+    padding: 16px 16px 10px !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-radius: 20px !important;
     box-shadow:
       0 24px 64px -24px rgba(0, 0, 0, 0.7),
       inset 0 1px 0 rgba(255, 255, 255, 0.08);
