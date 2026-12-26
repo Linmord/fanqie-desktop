@@ -50,6 +50,7 @@ test('页面预热接线：先浏览器首帧预热、再服务端 dramaPlay；�
   const scheduleBlock = sliceBetween(pageSrc, 'const schedulePrewarm = useCallback(', '}, [data, effectiveQuality');
   assert.match(scheduleBlock, /resolveDramaPrewarmTarget\(\s*data,\s*seriesId,\s*effectiveQuality/);
   assert.match(scheduleBlock, /DRAMA_PREWARM_DELAY_MS/);
+  assert.match(scheduleBlock, /dramaPrewarmKey\(target, nextPrewarmSource\)/);
   const prewarmCall = scheduleBlock.indexOf('mediaController.prewarm(nextPrewarmSource)');
   const serverCall = scheduleBlock.indexOf('api.dramaPlay(target.seriesId, target.videoId, target.quality)');
   assert.ok(prewarmCall >= 0 && serverCall > prewarmCall, 'browser prewarm should start before server warm RPC');
@@ -88,6 +89,17 @@ test('MediaController 接管预载播放器而不重启 HEAD/worker；失败/离
   assert.match(adoptBlock, /this\.bindPlayerEvents\(player, token\)/);
   assert.match(adoptBlock, /this\.revealPlayer\(token, player\)/);
   assert.match(adoptBlock, /this\.markCanPlay\(\)/);
+  // 接管与预热共用同一个 readyTask；未就绪时先等 readyState>=2 的 watcher 再 markCanPlay。
+  assert.match(adoptBlock, /if \(!job\.ready\) \{\s*const readyTask = job\.readyTask;\s*if \(readyTask\) await readyTask;/);
+  assert.ok(adoptBlock.indexOf('await readyTask') < adoptBlock.indexOf('this.markCanPlay()'));
+  assert.doesNotMatch(adoptBlock, /if \(!job\.ready && job\.loadTask\)/);
+  // 共用 watcher 取消/错误收尾不 pause、不改 muted/currentTime。
+  const watchBlock = sliceBetween(mediaSrc, 'private watchPrewarmReady(', 'private takePrewarmForAdoption');
+  assert.doesNotMatch(watchBlock, /video\.pause\(|video\.muted = false|video\.currentTime = 0/);
+  assert.match(watchBlock, /if \(video\.readyState >= 2\)/);
+  assert.match(mediaSrc, /private finishPrewarmVideo\(player: NativeVideoPlayer\)/);
+  assert.match(mediaSrc, /private cancelAdoptedPrewarm\(\)/);
+  assert.match(mediaSrc, /this\.cancelAdoptedPrewarm\(\);/);
 
   const loadBlock = sliceBetween(mediaSrc, 'load(): void {\n    if (this.externalVideo) return;', 'private reusablePlayer');
   assert.match(loadBlock, /const prewarm = pipPlayer \? null : this\.takePrewarmForAdoption\(\);/);
@@ -115,6 +127,13 @@ test('预趁热转码限制 CPU 并发、禁止整集重转码兜底，HEAD 与�
   assert.match(mediaSrc, /this\.prewarmMode \? 0\.5 : 1/);
   assert.match(mediaSrc, /if \(this\.prewarmMode\) throw new Error\('stream prewarm unavailable'\)/);
   assert.match(mediaSrc, /if \(this\.prewarmMode\) throw err;/);
+  // 视频 error 兜底同样不能在 prewarm 模式绕过限核整集转码
+  const errorBlock = sliceBetween(mediaSrc, 'private async handleVideoError()', 'private revokeBlob(');
+  assert.match(errorBlock, /if \(this\.prewarmMode\) \{\s*\/\/[^\n]*\n\s*this\.emit\('error'\);\s*return;/);
+  assert.ok(errorBlock.indexOf('if (this.prewarmMode)') < errorBlock.indexOf('this.useTranscodedSource('));
+  // 接管后退出预热限制模式；已启动的流会话保持启动预算，后续 seek/兜底才用全核
+  assert.match(mediaSrc, /promoteFromPrewarm\(\): void \{\s*this\.prewarmMode = false;\s*\}/);
+  assert.match(mediaSrc, /已经启动的 MseStreamSession 线程数在 worker 启动时已经固定/);
   // 探测与 worker 拉流必须带同一个 hevc 参数，避免 HEAD 选 HEVC、流又拉成别的档
   assert.doesNotMatch(mediaSrc, /searchParams\.delete\('hevc'\)/);
 });

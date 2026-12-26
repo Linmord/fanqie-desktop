@@ -842,7 +842,12 @@ class NativeVideoPlayer {
 
   resize(_width: number, _height: number): void {}
 
-  /** 预热播放器被正式切集接管后恢复普通模式（允许整集转码兜底与全核转码）。 */
+  /**
+   * 预热播放器被正式切集接管后退出「后台预热限制模式」：
+   * 之后整集兜底、seek 重启新建的流式会话都会按普通全核计划执行。
+   * 注意已经启动的 MseStreamSession 线程数在 worker 启动时已经固定，
+   * 会继续保持启动时的半核预算直到该会话结束（避免中途重启丢失已预热的缓冲）。
+   */
   promoteFromPrewarm(): void {
     this.prewarmMode = false;
   }
@@ -1083,6 +1088,7 @@ class NativeVideoPlayer {
     }
     if (this.destroyed || seq !== this.loadSeq) return;
     if (!ok) {
+      if (this.prewarmMode) return;
       try {
         await this.useTranscodedSource(url, seq);
         if (this.destroyed || seq !== this.loadSeq) return;
@@ -1228,6 +1234,11 @@ class NativeVideoPlayer {
 
   private async handleVideoError(): Promise<void> {
     if (this.destroyed || !this.loaded || this.transcodeAttempted) return;
+    if (this.prewarmMode) {
+      // 后台预热只允许已限核的流式路径；禁止错误兜底绕过限制启动全核整集转码。
+      this.emit('error');
+      return;
+    }
     const seq = this.loadSeq;
     try {
       const url = new URL(this.source, window.location.href);
@@ -1270,6 +1281,10 @@ interface DramaPrewarmJob {
   attempts: number;
   player: NativeVideoPlayer | null;
   loadTask: Promise<void> | null;
+  /** 每次尝试只建一个「加载完成 + readyState>=2 首帧数据就绪」watcher，预热与接管共用同一 promise。 */
+  readyTask: Promise<void> | null;
+  cancelReady: (() => void) | null;
+  adopted: boolean;
   ready: boolean;
   failed: boolean;
   retryTimer: number | undefined;
@@ -1316,6 +1331,7 @@ export class DramaMediaController implements DramaMediaElement {
   private handlers: DramaMediaHandlers = {};
   private prewarmJob: DramaPrewarmJob | null = null;
   private prewarmGeneration = 0;
+  private adoptedPrewarmCancel: (() => void) | null = null;
   readonly style: { objectFit: string };
 
   constructor() {
@@ -1670,6 +1686,9 @@ export class DramaMediaController implements DramaMediaElement {
       attempts: 0,
       player: null,
       loadTask: null,
+      readyTask: null,
+      cancelReady: null,
+      adopted: false,
       ready: false,
       failed: false,
       retryTimer: undefined,
@@ -1688,9 +1707,14 @@ export class DramaMediaController implements DramaMediaElement {
       window.clearTimeout(job.retryTimer);
       job.retryTimer = undefined;
     }
+    // 先同步终止旧 watcher（取消路径只停轮询/计时器，绝不 pause/改 muted/改时间）。
+    const cancelReady = job.cancelReady;
+    job.cancelReady = null;
+    cancelReady?.();
     const player = job.player;
     job.player = null;
     job.loadTask = null;
+    job.readyTask = null;
     if (player) {
       try {
         void player.destroy().catch(() => undefined);
@@ -1698,6 +1722,12 @@ export class DramaMediaController implements DramaMediaElement {
         /* ignore */
       }
     }
+  }
+
+  private cancelAdoptedPrewarm(): void {
+    const cancel = this.adoptedPrewarmCancel;
+    this.adoptedPrewarmCancel = null;
+    cancel?.();
   }
 
   getPrewarmState(): { source: string; ready: boolean; failed: boolean; attempts: number } | null {
@@ -1712,6 +1742,7 @@ export class DramaMediaController implements DramaMediaElement {
     job.attempts += 1;
     job.failed = false;
     job.ready = false;
+    job.adopted = false;
     let player: NativeVideoPlayer;
     try {
       player = new NativeVideoPlayer(() => undefined, { prewarm: true });
@@ -1721,16 +1752,25 @@ export class DramaMediaController implements DramaMediaElement {
     }
     job.player = player;
     const generation = job.generation;
-    const isCurrent = () => (
+    const isPrewarmOwner = () => (
       this.prewarmJob === job
       && job.generation === this.prewarmGeneration
       && generation === this.prewarmGeneration
       && !job.failed
       && !job.ready
+      && !job.adopted
       && job.player === player
     );
+    let cancelWatcher: (() => void) | null = null;
+    let cancelRequested = false;
+    job.cancelReady = () => {
+      cancelRequested = true;
+      const cancel = cancelWatcher;
+      cancelWatcher = null;
+      cancel?.();
+    };
     player.on('error', () => {
-      if (!isCurrent()) return;
+      if (!isPrewarmOwner()) return;
       this.failPrewarmAttempt(job, player, new Error('prewarm playback failed'));
     });
     let task: Promise<void>;
@@ -1741,18 +1781,49 @@ export class DramaMediaController implements DramaMediaElement {
       return;
     }
     job.loadTask = task;
-    task.then(async () => {
-      if (!isCurrent()) return;
+    const registerCancel = (cancel: () => void) => {
+      if (cancelRequested) cancel();
+      else cancelWatcher = cancel;
+    };
+    // 先等待 load()（HEAD/起 worker/拿到 metadata），再用同一个 watcher 等到首帧数据可播
+    // （readyState>=2）。预热完成和切集接管都 await 这同一个 readyTask，避免接管时旧 watcher
+    // 还在轮询，也避免 native 路径只等 loadedmetadata 就黑帧 markCanPlay。
+    const readyTask = task.then(() => {
       job.loadTask = null;
-      await this.waitPrewarmReady(player, isCurrent);
-      if (!isCurrent()) return;
+      if (cancelRequested) throw new DOMException('Aborted', 'AbortError');
+      if (!job.adopted && !isPrewarmOwner()) throw new DOMException('Aborted', 'AbortError');
+      return this.watchPrewarmReady(player, registerCancel);
+    });
+    job.readyTask = readyTask;
+    readyTask.then(() => {
+      if (!isPrewarmOwner()) return;
+      this.finishPrewarmVideo(player);
       job.ready = true;
       job.failed = false;
       this.handlers.onPrewarmReady?.(job.source);
     }).catch((err) => {
-      if (!isCurrent()) return;
+      if (!isPrewarmOwner()) return;
       this.failPrewarmAttempt(job, player, err);
     });
+  }
+
+  private finishPrewarmVideo(player: NativeVideoPlayer): void {
+    const video = player.video;
+    try {
+      if (!video.paused) video.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      video.muted = false;
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (video.currentTime > 0.001) video.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
   }
 
   private failPrewarmAttempt(job: DramaPrewarmJob, player: NativeVideoPlayer | null, _err: unknown): void {
@@ -1761,6 +1832,10 @@ export class DramaMediaController implements DramaMediaElement {
     job.failed = true;
     job.ready = false;
     job.loadTask = null;
+    job.readyTask = null;
+    const cancelReady = job.cancelReady;
+    job.cancelReady = null;
+    cancelReady?.();
     if (job.player) {
       const current = job.player;
       job.player = null;
@@ -1787,9 +1862,14 @@ export class DramaMediaController implements DramaMediaElement {
     this.handlers.onPrewarmError?.(source);
   }
 
-  private waitPrewarmReady(
+  /**
+   * 语义：resolve 时只代表 readyState>=2（有可渲染首帧数据）。
+   * 成功/失败/取消都不在这里 pause、改 muted 或改 currentTime：
+   * 预热拥有者成功后自行收尾；被接管后由接管方统一收尾，旧 watcher 的取消绝不能冻结新播放。
+   */
+  private watchPrewarmReady(
     player: NativeVideoPlayer,
-    isCurrent: () => boolean,
+    registerCancel: (cancel: () => void) => void,
   ): Promise<void> {
     const video = player.video;
     return new Promise((resolve, reject) => {
@@ -1810,33 +1890,16 @@ export class DramaMediaController implements DramaMediaElement {
         if (done) return;
         done = true;
         cleanup();
-        try {
-          if (!video.paused) video.pause();
-        } catch {
-          /* ignore */
-        }
-        try {
-          video.muted = false;
-        } catch {
-          /* ignore */
-        }
         if (err) {
           reject(err instanceof Error ? err : new Error(String(err || 'prewarm failed')));
           return;
         }
-        try {
-          if (video.currentTime > 0.001) video.currentTime = 0;
-        } catch {
-          /* ignore */
-        }
         resolve();
       };
+      const cancel = () => finish(new DOMException('Aborted', 'AbortError'));
+      registerCancel(cancel);
       const check = () => {
         if (done) return;
-        if (!isCurrent()) {
-          finish(new DOMException('Aborted', 'AbortError'));
-          return;
-        }
         if (video.error) {
           finish(new Error(`prewarm video error ${video.error.code}`));
           return;
@@ -1848,8 +1911,8 @@ export class DramaMediaController implements DramaMediaElement {
       timeout = window.setTimeout(() => finish(new Error('prewarm ready timeout')), PREWARM_READY_TIMEOUT_MS);
       check();
       if (done) return;
-      // 游离 <video> 在暂停态下浏览器可能只预载 metadata；短暂静音自播拿到首帧数据后立即暂停，
-      // 接管后的播放器停在 0 秒，不产生声音也不推进剧情。
+      // 游离 <video> 在暂停态下浏览器可能只预载 metadata；短暂静音自播拿到首帧数据后由收尾方暂停，
+      // 接管后停在 0 秒，不产生声音也不推进剧情。
       try {
         video.muted = true;
       } catch {
@@ -1868,6 +1931,7 @@ export class DramaMediaController implements DramaMediaElement {
     const job = this.prewarmJob;
     if (!job || job.source !== this.source) return null;
     if (!job.ready && !(job.player && !job.failed)) return null;
+    job.adopted = true;
     this.prewarmJob = null;
     this.prewarmGeneration += 1;
     if (job.retryTimer != null) {
@@ -1879,12 +1943,20 @@ export class DramaMediaController implements DramaMediaElement {
 
   private adoptPrewarm(token: number, job: DramaPrewarmJob): void {
     const player = job.player;
-    if (token !== this.token) return;
+    if (token !== this.token) {
+      job.cancelReady?.();
+      job.cancelReady = null;
+      return;
+    }
     if (!player) {
+      job.cancelReady?.();
+      job.cancelReady = null;
       this.fail(token, new Error('prewarm player missing'));
       return;
     }
     job.player = null;
+    const adoptedCancel = job.cancelReady;
+    this.adoptedPrewarmCancel = adoptedCancel;
     this.player = player;
     this.players.add(player);
     this.playerDirections.set(player, this.slideDirection);
@@ -1908,17 +1980,28 @@ export class DramaMediaController implements DramaMediaElement {
     this.bindPlayerEvents(player, token);
     const finish = async () => {
       try {
-        if (!job.ready && job.loadTask) {
-          const task = job.loadTask;
-          this.playerLoads.set(player, task.then(() => undefined, () => undefined));
-          await task;
-          if (token !== this.token || this.failed) return;
-        } else if (!job.ready) {
-          await this.waitPrewarmReady(
-            player,
-            () => token === this.token && this.player === player && !this.failed,
-          );
-          if (token !== this.token || this.failed) return;
+        if (!job.ready) {
+          const readyTask = job.readyTask;
+          if (readyTask) await readyTask;
+          if (token !== this.token || this.failed || this.player !== player) return;
+          // 接管仍在预热的任务时，等同一个 readyTask 到 readyState>=2（首帧数据）才继续；
+          // 这里统一恢复音频/回到 0 秒并暂停，随后按 pendingPlay 正常起播。
+          try {
+            video.muted = false;
+          } catch {
+            /* ignore */
+          }
+          try {
+            if (video.currentTime > 0.001) video.currentTime = 0;
+          } catch {
+            /* ignore */
+          }
+        } else {
+          try {
+            video.muted = false;
+          } catch {
+            /* ignore */
+          }
         }
         try {
           if (!video.paused) video.pause();
@@ -1941,7 +2024,7 @@ export class DramaMediaController implements DramaMediaElement {
             /* keep going */
           }
         }
-        if (token !== this.token) return;
+        if (token !== this.token || this.failed || this.player !== player) return;
         this.syncSizeFromStats();
         this.revealPlayer(token, player);
         this.markCanPlay();
@@ -1950,7 +2033,9 @@ export class DramaMediaController implements DramaMediaElement {
           await this.startPlayback(token);
         }
       } catch (err) {
-        if (token === this.token) this.fail(token, err);
+        if (token === this.token && !this.failed) this.fail(token, err);
+      } finally {
+        if (this.adoptedPrewarmCancel === adoptedCancel) this.adoptedPrewarmCancel = null;
       }
     };
     void finish();
@@ -1977,6 +2062,7 @@ export class DramaMediaController implements DramaMediaElement {
 
   unload() {
     this.clearPrewarm();
+    this.cancelAdoptedPrewarm();
     if (this.externalVideo) this.releaseExternalVideo();
     this.token += 1;
     this.stopTick();
@@ -2010,6 +2096,7 @@ export class DramaMediaController implements DramaMediaElement {
 
   load(): void {
     if (this.externalVideo) return;
+    this.cancelAdoptedPrewarm();
     const token = ++this.token;
     this.stopTick();
     this.clearTransitionTimers();
@@ -2571,6 +2658,7 @@ export class DramaMediaController implements DramaMediaElement {
     if (token !== this.token || this.failed) return;
     this.failed = true;
     this.clearPrewarm();
+    this.cancelAdoptedPrewarm();
     const wasPlaying = this.playing;
     const player = this.player;
     this.player = null;

@@ -3309,7 +3309,7 @@ export default function Drama() {
       return;
     }
     prewarmSchedulerRef.current?.schedule(
-      dramaPrewarmKey(target),
+      dramaPrewarmKey(target, nextPrewarmSource),
       DRAMA_PREWARM_DELAY_MS,
       // 后端 DramaPlay 预热的是该集之后的后续集：这里传当前集 N，才会预热到下一集 N+1。
       // 同时浏览器侧预建下一集的流解析与首段解码缓冲，切集时直接接管，避免重新起 worker。

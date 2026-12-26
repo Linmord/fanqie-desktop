@@ -88,13 +88,33 @@ test('后续集全部锁定时不预热本季（避免无效预热）', () => {
   });
 });
 
-test('预热 key 随剧集与清晰度变化', () => {
+test('预热 key 随剧集、清晰度与浏览器来源 URL 变化', () => {
   const a = resolveDramaPrewarmTarget(makeData(), 'series-1', '720p', '');
   const b = resolveDramaPrewarmTarget(makeData({ videoId: 'vid-2', index: 2 }), 'series-1', '720p', '');
   const c = resolveDramaPrewarmTarget(makeData(), 'series-1', '1080p', '');
   assert.notEqual(dramaPrewarmKey(a), dramaPrewarmKey(b));
   assert.notEqual(dramaPrewarmKey(a), dramaPrewarmKey(c));
+  // 同一当前集下 online/解锁/源 URL 变化时浏览器预建来源变化，key 必须变化才能补跑
+  const src1 = dramaPrewarmKey(a, '/drama-stream/vid-2?q=720p&hevc=0');
+  const src2 = dramaPrewarmKey(a, '/drama-stream/vid-2?q=720p&hevc=1');
+  assert.notEqual(src1, src2);
+  assert.equal(dramaPrewarmKey(a, '/drama-stream/vid-2?q=720p&hevc=0'), src1);
+  assert.notEqual(dramaPrewarmKey(a), src1);
   assert.equal(DRAMA_PREWARM_DELAY_MS, 1200);
+});
+
+test('同一当前集下浏览器源 URL 变化会触发新一次调度，不被旧 key 去重', () => {
+  const clock = createClock();
+  const scheduler = new DramaPrewarmScheduler(clock);
+  const a = resolveDramaPrewarmTarget(makeData(), 'series-1', '720p', '');
+  const runs = [];
+  const src1 = '/drama-stream/vid-2?q=720p&hevc=0';
+  const src2 = '/drama-stream/vid-2?q=720p&hevc=1';
+  assert.equal(scheduler.schedule(dramaPrewarmKey(a, src1), 1200, () => { runs.push(src1); }), true);
+  assert.equal(scheduler.schedule(dramaPrewarmKey(a, src1), 1200, () => { runs.push(src1); }), false);
+  assert.equal(scheduler.schedule(dramaPrewarmKey(a, src2), 1200, () => { runs.push(src2); }), true);
+  clock.tick(1200);
+  assert.deepEqual(runs, [src2]);
 });
 
 test('调度器延迟触发且同一集重复调用不重复预热', () => {

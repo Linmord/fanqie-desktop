@@ -98,8 +98,12 @@ export function shouldShowDramaPrewarmBadge(input: {
   return !input.isPlayingEpisode;
 }
 
-export function dramaPrewarmKey(target: DramaPrewarmTarget): string {
-  return `${target.seriesId}\u0001${target.videoId}\u0001${target.quality}`;
+/**
+ * 去重 key 同时包含浏览器侧下一集源地址：同一当前集下清晰度/online/解锁状态或
+ * 源 URL 变化时 key 会变化，调度器才会补跑浏览器预建，而不是被同集去重挡掉。
+ */
+export function dramaPrewarmKey(target: DramaPrewarmTarget, browserSource = ''): string {
+  return `${target.seriesId}\u0001${target.videoId}\u0001${target.quality}\u0001${browserSource}`;
 }
 
 interface TimerApi {
