@@ -22,7 +22,7 @@ emcc "$HERE/transcode.c" \
   -sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,ccall \
   -sALLOW_MEMORY_GROWTH=1 \
   -sINITIAL_MEMORY=134217728 \
-  -sMAXIMUM_MEMORY=1073741824 \
+  -sMAXIMUM_MEMORY=2147483648 \
   -sSTACK_SIZE=2097152 \
   -sPTHREAD_POOL_SIZE='Math.min(16,Math.max(2,(globalThis.navigator&&globalThis.navigator.hardwareConcurrency)||4))' \
   -sFILESYSTEM=1 \

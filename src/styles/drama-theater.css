@@ -5577,3 +5577,446 @@ body:has(.drama-page.theater-mode) .app-fullscreen-hotzone-hint {
     height: 34px;
   }
 }
+
+/* ============================================================
+   桌面窄矮窗布局（宽 ≤760 且高 <600）
+   · 基础窄窗布局（drama-theater-mobile.css 的两个 @media (max-width:760px) 基块）覆盖全部高度：
+     竖屏按高度 9:16、横屏按宽度 16:9 铺满可用内容区，左栏/探索栏收起；
+     手机 App 专属浮层只在「宽 ≤760 且高 ≥600」启用。
+     两者用 not (min-height: 600px) 与 min-height: 600px 严格互补，小数 DPR/缩放下不留 599–600 缝隙。
+   · 这里的桌面紧凑块对「自动全屏」与「退出全屏 / narrowAutoSuppressed 后的非全屏」同时生效：
+     补回被基础窄窗块或 ≤760 手机隐藏规则收起的选集胶囊/简探/功能圆钮/切集条，
+     进度条/控制栏沿用既有 chrome 显示逻辑，互不重叠、不遮挡画面中心
+   ============================================================ */
+@media (max-width: 760px) and (not (min-height: 600px)) {
+  .drama-mobile-top,
+  .drama-mobile-rail,
+  .drama-mobile-info,
+  .drama-mobile-dock,
+  .drama-mobile-bigplay,
+  .drama-mobile-sheet {
+    display: none !important;
+  }
+
+  /* 窄矮窗走整窗播放器，右侧探索栏（手机规则原本在 ≤760 隐藏）一并收起 */
+  .drama-page.theater-mode > .drama-right-card {
+    display: none !important;
+  }
+
+  .drama-page.theater-mode .drama-main {
+    padding: 0 !important;
+  }
+
+  /* 收起手机画布下半屏的压暗渐变（非全屏竖屏基块带来） */
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen)::after {
+    display: none !important;
+  }
+
+  /* 全屏与非全屏共用一套紧凑控制层，覆盖手机基块对 bottom/背景/内边距的改写 */
+  .drama-page.theater-mode .drama-player .drama-controls {
+    right: 0;
+    bottom: 0 !important;
+    left: 0;
+    padding: 22px 12px 8px !important;
+    border-radius: 0 !important;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.82)) !important;
+  }
+
+  /* 选集胶囊 + 简/探：手机基块隐藏了 .drama-controls-top，这里恢复 */
+  .drama-page.theater-mode .drama-player .drama-controls-top {
+    display: flex !important;
+    gap: 6px;
+    margin: 0 2px 6px;
+  }
+
+  /* 窄窗桌面也要保留收藏/点赞/评论/下载/弹幕入口（覆盖 ≤760 的手机隐藏规则） */
+  .drama-page.theater-mode .drama-player .drama-controls-actions {
+    display: inline-flex !important;
+    gap: 8px;
+    margin: 0 2px 6px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-act-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-act-btn .anticon,
+  .drama-page.theater-mode .drama-player .drama-act-btn .drama-act-glyph {
+    font-size: 14px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-act-btn .drama-act-label {
+    max-width: 34px;
+    font-size: 8.5px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-pick-pill {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-pick-pill em {
+    font-size: 10px;
+  }
+
+  /* 简 / 探切换在非全屏默认隐藏，窄矮窗同样需要入口 */
+  .drama-page.theater-mode .drama-player .drama-pick-act {
+    display: inline-flex;
+    width: 30px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-novel-inplayer {
+    display: none !important;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-controls-bar {
+    gap: 3px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-controls-bar .drama-ctrl,
+  .drama-page.theater-mode .drama-player .drama-controls-bar .audio-volume-trigger {
+    min-width: 28px;
+    height: 30px;
+    padding: 0 5px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-controls-bar .drama-play {
+    min-width: 32px;
+    height: 32px;
+    font-size: 14px;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-ctrl-time,
+  .drama-page.theater-mode .drama-player .drama-ctrl-spacer,
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-pip,
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ctrl-playmode {
+    display: none;
+  }
+
+  .drama-page.theater-mode .drama-player .drama-controls-progress {
+    height: 4px;
+    margin: 0 2px 6px !important;
+    background: rgba(255, 255, 255, 0.26) !important;
+  }
+
+  /* 非全屏切集条也恢复（以相同特异性覆盖前面 ≤760 的隐藏规则，不用 !important） */
+  .drama-page.theater-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-ep-rail,
+  .drama-page.theater-mode .drama-player.portrait:not(.fullscreen):not(:fullscreen) .drama-ep-rail {
+    display: flex;
+  }
+
+  /* 右侧切集条不再为手机互动栏让位，且上移避开底部紧凑控制层 */
+  .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail {
+    top: 42%;
+    right: 10px;
+    gap: 4px;
+  }
+
+  .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-player.narrow-mode .drama-ep-rail-count {
+    font-size: 10px;
+  }
+
+  /* 选集/下载面板：整窗固定遮罩 + 居中宽面板，内部网格独立滚动 */
+  .drama-page.theater-mode .drama-main > .drama-inplayer-eps {
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+  }
+
+  .drama-page.theater-mode .drama-main > .drama-inplayer-eps > .drama-inplayer-scrim {
+    background: rgba(4, 6, 10, 0.55);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    width: min(760px, 100%) !important;
+    height: auto !important;
+    max-height: min(88vh, 440px) !important;
+    margin: 0 auto;
+    padding: 16px 16px 10px !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-radius: 20px !important;
+    box-shadow:
+      0 24px 64px -24px rgba(0, 0, 0, 0.7),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-drawer.theater-sheet::before {
+    display: none;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-drawer-head {
+    align-items: center;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-drawer-title h3 {
+    font-size: 15px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-drawer-title p {
+    margin-top: 3px;
+    font-size: 11px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-close {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-drawer-sub {
+    margin-top: 8px;
+    padding-bottom: 6px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-season-nav {
+    margin-bottom: 8px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-content: start;
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: 6px;
+    padding: 4px 4px 8px 2px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-ep {
+    height: 34px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-fs-foot {
+    padding-top: 7px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-download-tools {
+    width: auto;
+    max-width: 100%;
+    margin: 0 auto 8px;
+    padding: 6px 10px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-download-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-download-actions button {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  .drama-page.theater-mode .drama-inplayer-eps .drama-download-quality select {
+    height: 30px;
+  }
+}
+
+/* ============================================================
+   桌面横屏（非全屏）选集/下载面板：脱离播放器列，改为视口级居中宽弹层
+   · 宽度 min(900px, 100%)，最大高度 min(84vh, 640px)
+   · 头部/页签/季条/下载工具固定，剧集网格 auto-fill 8–10 列并独立滚动
+   ============================================================ */
+@media (min-width: 761px) {
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps {
+    position: fixed;
+    inset: 0;
+    left: 0;
+    right: 0;
+    z-index: 900;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: clamp(14px, 3.2vh, 36px) clamp(16px, 3vw, 40px);
+    overflow: hidden;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps > .drama-inplayer-scrim {
+    background: rgba(4, 6, 10, 0.5);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps > .drama-fs-drawer.theater-sheet {
+    width: min(900px, 100%);
+    max-width: 920px;
+    height: auto;
+    max-height: min(84vh, 640px);
+    margin: 0 auto;
+    padding: 18px 22px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 22px;
+    background:
+      radial-gradient(120% 160% at 10% -20%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 55%),
+      linear-gradient(180deg, rgba(30, 32, 42, 0.9) 0%, rgba(16, 17, 24, 0.94) 100%);
+    box-shadow:
+      0 28px 80px -24px rgba(0, 0, 0, 0.7),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps > .drama-fs-drawer.theater-sheet::before {
+    display: none;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-drawer-head {
+    flex: none;
+    align-items: center;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-drawer-title h3 {
+    font-size: 16px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-drawer-title p {
+    margin-top: 4px;
+    font-size: 11.5px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-close {
+    width: 30px;
+    height: 30px;
+    font-size: 12px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-drawer-sub {
+    flex: none;
+    margin-top: 10px;
+    padding-bottom: 8px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-season-nav {
+    flex: none;
+    margin-bottom: 10px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-content: start;
+    grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+    gap: 8px;
+    padding: 4px 6px 10px 2px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-ep {
+    height: 38px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-fs-foot {
+    flex: none;
+    padding-top: 9px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-download-tools {
+    flex: none;
+    width: auto;
+    max-width: 100%;
+    margin: 0 auto 10px;
+    padding: 8px 12px;
+  }
+
+  .drama-page.theater-mode.landscape-mode:not(:has(.drama-player:is(.fullscreen, :fullscreen))) > .drama-body:not(.drama-body-loading) > .drama-main > .drama-inplayer-eps .drama-download-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+
+/* ============================================================
+   桌面横屏（非全屏）窄窗/矮窗：压缩常驻控制层
+   · 761–1100px 或高度 ≤760px 时，横屏剧场播放器高度有限，
+     把常驻的选集胶囊/功能圆钮/进度条/控制条整体收紧，减少对画面的遮挡
+   · 宽屏基线（如 1280×800、1440×900）不命中，保持原样
+   ============================================================ */
+@media (min-width: 761px) and (max-width: 1100px), (min-width: 761px) and (max-height: 760px) {
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen):not(.episodes-open) .drama-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 8px;
+    padding: 18px 10px 7px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-novel-inplayer {
+    display: none;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-top {
+    grid-column: 1;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-pick-pill {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-pick-pill em {
+    font-size: 10px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-actions {
+    grid-column: 2;
+    justify-self: end;
+    gap: 8px;
+    margin: 0;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-act-btn {
+    width: 40px;
+    height: 40px;
+    font-size: 9px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-act-btn .anticon,
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-act-btn.drama-act-danmaku .drama-act-glyph {
+    font-size: 14px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-act-btn .drama-act-label {
+    max-width: 34px;
+    font-size: 8.5px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress,
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-comment-row,
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar {
+    grid-column: 1 / -1;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-progress {
+    margin: 6px 2px 6px;
+  }
+
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-ctrl,
+  .drama-page.theater-mode.landscape-mode .drama-player:not(.fullscreen):not(:fullscreen) .drama-controls-bar .drama-volume-control .audio-volume-trigger {
+    height: 30px;
+  }
+}

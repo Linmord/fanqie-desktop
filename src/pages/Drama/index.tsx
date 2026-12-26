@@ -54,13 +54,19 @@ import { backgroundPointerResponse } from '@/services/backgroundLogic';
 import { readerAntdTheme, readerThemeVars } from '@/components/Reader/readerTheme';
 import { addDramaWatchSeconds, rememberDramaWatch } from '@/services/dramaLocal';
 import { patchAccountState, readAccountState } from '@/services/accountState';
+import { isOfflineDramaQuery, shouldHintOnlineSeriesOffline } from '@/services/dramaOfflinePlay';
 import {
   DRAMA_QUALITY_OPTIONS,
   patchDramaPlayerPrefs,
   readDramaPlayerPrefs,
   readDramaQualityPreference,
+  resolveCurrentDramaTranscodePlan,
   writeDramaQualityPreference,
 } from '@/services/playbackPrefs';
+import {
+  resolveDramaOrientationPortrait,
+  type DramaOrientation,
+} from '@/services/dramaOrientation';
 import { parseDramaCommentPage, parseDramaTimePoint } from '@/services/dramaParse';
 import {
   dramaStreamUrl,
@@ -109,6 +115,7 @@ import {
   dramaSeasonLabel,
   dramaSeasonLabelOf,
   isAudiobookAdaptation,
+  mergeDramaAdaptationSources,
   splitDramaAdaptationLayout,
   visibleSeriesGroups,
   type DramaAdaptationKind,
@@ -143,7 +150,7 @@ import type {
   DramaTimePointMap,
 } from '@/types';
 import { imageSrc } from '@/utils/image';
-import { humanizeError, toastError, toastOk } from '@/utils/toast';
+import { humanizeError, toastError, toastInfo, toastOk } from '@/utils/toast';
 import {
   DRAMA_NARROW_MAX_WIDTH,
   dramaDragDirection,
@@ -152,9 +159,17 @@ import {
   isDramaNarrowWidth,
   resolveDramaFullscreen,
 } from '@/services/dramaNarrowMode';
+import {
+  beginLocalFullscreenSession,
+  createNativeFullscreenCoordinator,
+  hasVisibleFullscreenOverlay,
+  registerPageEscapeController,
+  resolveNativeFullscreenBaseline,
+  shouldReleaseBorrowedNative,
+  type NativeFullscreenCoordinator,
+} from '@/services/fullscreenFlow';
 
 const PROGRESS_STATE_KEY = 'dramaProgress';
-const PORTRAIT_STATE_KEY = 'dramaPortrait';
 const GESTURE_LOCK_MS = 550;
 const SWIPE_MIN_PX = 42; // 宽屏触摸门槛；窄屏拖拽见 dramaNarrowMode
 /** 已消费的页内浮窗交棒序号（模块级，页面重新挂载后仍记得，避免同一快照恢复两次）。 */
@@ -245,19 +260,6 @@ function writeProgress(seriesId: string, p: Progress) {
     : {};
   map[seriesId] = p;
   patchAccountState({ [PROGRESS_STATE_KEY]: map });
-}
-
-function readPortrait(seriesId: string): boolean | null {
-  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
-  const raw = saved && typeof saved === 'object' ? saved[seriesId] : undefined;
-  return typeof raw === 'boolean' ? raw : null;
-}
-
-function writePortrait(seriesId: string, portrait: boolean) {
-  const saved = readAccountState<Record<string, boolean> | null>(PORTRAIT_STATE_KEY, null);
-  patchAccountState({
-    [PORTRAIT_STATE_KEY]: { ...(saved && typeof saved === 'object' ? saved : {}), [seriesId]: portrait },
-  });
 }
 
 /** 清晰度偏好按账号保存，不分剧：同一账号选过 1080p，换一部也尽量用 1080p。 */
@@ -476,6 +478,11 @@ export default function Drama() {
     };
   }, []);
   const pipMode = !!pipBoot;
+  // 离线全剧入口：仅用本地已下载分集重建播放数据，不依赖远端 remux。
+  const offlineMode = useMemo(() => {
+    if (typeof window === 'undefined' || pipMode) return false;
+    return isOfflineDramaQuery(window.location.search);
+  }, [pipMode]);
   const nativePipBridge = typeof window !== 'undefined'
     && typeof (window as unknown as { goPipOpen?: unknown }).goPipOpen === 'function';
   const [nativePipActive, setNativePipActive] = useState(false);
@@ -527,7 +534,15 @@ export default function Drama() {
   const [videoError, setVideoError] = useState('');
   // 主地址放不出来时退到备用地址
   const [useBackup, setUseBackup] = useState(false);
-  const [portrait, setPortrait] = useState(false);
+  const [portrait, setPortrait] = useState(() => resolveDramaOrientationPortrait(
+    readDramaPlayerPrefs().orientation,
+    0,
+    0,
+  ));
+  /** 本次播放页会话生效的播放方向设置（打开/换剧时从全局偏好读取）。 */
+  const orientationRef = useRef<DramaOrientation>('auto');
+  /** 用户本次播放页会话是否手动切过横竖屏；手动切换只影响当前页面，不写全局设置。 */
+  const manualPortraitOverrideRef = useRef(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const [liked, setLiked] = useState(false);
@@ -556,7 +571,9 @@ export default function Drama() {
   const [shortcutTipsOpen, setShortcutTipsOpen] = useState(false);
   const [autoNext, setAutoNext] = useState(() => readDramaPlayerPrefs().autoNext);
   // 全剧无缝长片模式（方案 A）：单 video + 单条全剧时间轴，默认分集不改变老行为
-  const [playMode, setPlayMode] = useState<DramaPlayMode>(() => readDramaPlayerPrefs().playMode);
+  const [playMode, setPlayMode] = useState<DramaPlayMode>(() => (
+    offlineMode ? 'series' : readDramaPlayerPrefs().playMode
+  ));
   const [seriesActive, setSeriesActive] = useState(false);
   const seriesActiveRef = useRef(false);
   const [seriesState, setSeriesState] = useState<SeriesEngineState | null>(null);
@@ -576,6 +593,7 @@ export default function Drama() {
   const [fullscreen, setFullscreen] = useState(false);
   const [inPageFullscreen, setInPageFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [nativeReady, setNativeReady] = useState(false);
   const [narrowMode, setNarrowMode] = useState<boolean>(() => (
     typeof window !== 'undefined' && isDramaNarrowWidth(window.innerWidth)
   ));
@@ -625,8 +643,24 @@ export default function Drama() {
   const pageRef = useRef<HTMLDivElement>(null);
   const pointerGlowRef = useRef<HTMLElement>(null);
   const fullscreenSessionRef = useRef<{ nativeWasOn: boolean } | null>(null);
-  const fullscreenBusyRef = useRef(false);
   const nativeFullscreenRef = useRef(false);
+  // 异步原生全屏桥串行化：避免快速 exit→enter / enter→exit 时在途调用覆盖最新期望
+  const nativeCoordinatorRef = useRef<NativeFullscreenCoordinator | null>(null);
+  if (!nativeCoordinatorRef.current) {
+    nativeCoordinatorRef.current = createNativeFullscreenCoordinator({
+      setFullScreen: (on) => api.setFullScreen(on),
+      isFullScreen: () => api.isFullScreen(),
+      toggleFullScreen: () => api.toggleFullScreen(),
+    });
+  }
+  const nativeCoordinator = nativeCoordinatorRef.current;
+  const nativeBaseline = useCallback(
+    () => resolveNativeFullscreenBaseline(
+      nativeCoordinator.confirmed() ?? nativeFullscreenRef.current,
+      nativeCoordinator.pendingDesired(),
+    ),
+    [nativeCoordinator],
+  );
   const backgroundMotion = useBackground((s) => s.motion);
   const backgroundSpeed = useBackground((s) => s.speed);
   // 剧↔原著映射，用来出「本集原著」
@@ -719,7 +753,10 @@ export default function Drama() {
   })));
   // 真正的下一季要按详情返回的稳定 seriesId 查；抽屉里的封面候选可能在列表还没探活完成时
   // 只有临时 label 而没有正确 title，那种列表不能拿来自动跳季。
-  const seriesLayout = useMemo(() => splitDramaAdaptationLayout(switchItems), [switchItems]);
+  const seriesLayout = useMemo(
+    () => splitDramaAdaptationLayout(mergeDramaAdaptationSources(switchItems, albumSeasonItems)),
+    [switchItems, albumSeasonItems],
+  );
   // 无原著短剧（如《算死仙》）没有原著改编列表，用合集季列表分组兜底。
   const albumLayout = useMemo(() => splitDramaAdaptationLayout(albumSeasonItems), [albumSeasonItems]);
   // 下一季优先按合集季列表顺序取，不在合集里时回退原著改编剧的系列分组
@@ -1043,7 +1080,7 @@ export default function Drama() {
     // 全剧模式由引擎维护同一 video 的全局进度，不被浮窗快照的分集进度覆盖。
     if (seriesActiveRef.current) return;
     setPortrait(savedView.portrait);
-    writePortrait(seriesId, savedView.portrait);
+    manualPortraitOverrideRef.current = true;
     setFullscreen(savedView.fullscreen);
     setInPageFullscreen(savedView.inPageFullscreen);
     if (pipSnapshot.videoId && pipSnapshot.videoId !== data.videoId) {
@@ -1160,57 +1197,78 @@ export default function Drama() {
   useEffect(() => {
     let alive = true;
     void api.isFullScreen().then((on) => {
-      if (alive) {
-        nativeFullscreenRef.current = on;
-        setNativeFullscreen(on);
-      }
-    }).catch(() => undefined);
-    return api.onFullScreenChange((on) => {
-      if (alive) {
-        nativeFullscreenRef.current = on;
-        setNativeFullscreen(on);
-      }
+      if (!alive) return;
+      nativeFullscreenRef.current = on;
+      nativeCoordinator.observeNative(on);
+      setNativeFullscreen(on);
+    }).catch(() => undefined).finally(() => {
+      if (alive) setNativeReady(true);
     });
-  }, []);
+    const off = api.onFullScreenChange((on) => {
+      if (!alive) return;
+      nativeFullscreenRef.current = on;
+      nativeCoordinator.observeNative(on);
+      setNativeFullscreen(on);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [nativeCoordinator]);
+
+  // 本地全屏会话：首次进入（含窄屏自动全屏）记录进入前原生全屏是否本来就开着；
+  // 退出本地全屏时仅归还「本次借用的」原生全屏。
+  const prevLocalFullscreenRef = useRef(false);
+  useEffect(() => {
+    if (!nativeReady) return;
+    const was = prevLocalFullscreenRef.current;
+    prevLocalFullscreenRef.current = isFullscreen;
+    if (isFullscreen && !was && !fullscreenSessionRef.current) {
+      fullscreenSessionRef.current = beginLocalFullscreenSession(null, nativeBaseline());
+    }
+    if (!isFullscreen && was) {
+      const session = fullscreenSessionRef.current;
+      fullscreenSessionRef.current = null;
+      if (shouldReleaseBorrowedNative(session)) void nativeCoordinator.request(false);
+    }
+  }, [isFullscreen, nativeReady, nativeBaseline, nativeCoordinator]);
+
+  const releaseFullscreenSession = useCallback(() => {
+    const session = fullscreenSessionRef.current;
+    fullscreenSessionRef.current = null;
+    if (shouldReleaseBorrowedNative(session)) {
+      void nativeCoordinator.request(false);
+    }
+  }, [nativeCoordinator]);
 
   // 播放器全屏：播放器铺满播放页，同时进入窗体全屏；退出时只还原本次借用的窗体全屏。
   const enterPlayerFullscreen = useCallback(async () => {
-    if (fullscreenBusyRef.current) return;
-    fullscreenBusyRef.current = true;
-    try {
-      const nativeWasOn = nativeFullscreenRef.current;
-      fullscreenSessionRef.current = { nativeWasOn };
-      if (!nativeWasOn) await api.setFullScreen(true);
-      setInPageFullscreen(false);
-      setFullscreen(true);
-    } catch {
-      fullscreenSessionRef.current = null;
-    } finally {
-      fullscreenBusyRef.current = false;
-    }
-  }, []);
+    fullscreenSessionRef.current = beginLocalFullscreenSession(
+      fullscreenSessionRef.current,
+      nativeBaseline(),
+    );
+    // 先落本地状态，再异步借窗体：中途按 Esc/F11 也能立刻退出，不会卡在 await 上
+    setInPageFullscreen(false);
+    setFullscreen(true);
+    // 交给串行队列：若上一次 exit 仍在途，await 返回后会按最新期望补回 enter
+    await nativeCoordinator.request(true);
+  }, [nativeBaseline, nativeCoordinator]);
 
   // keepPage：从播放器全屏切到页内全屏，保留铺满播放页，只还原本次借用的窗体全屏。
   const exitPlayerFullscreen = useCallback(async (keepPage = false) => {
-    if (fullscreenBusyRef.current) return;
-    fullscreenBusyRef.current = true;
-    try {
-      const session = fullscreenSessionRef.current;
-      fullscreenSessionRef.current = null;
-      if (keepPage) {
-        setInPageFullscreen(true);
-        setFullscreen(true);
-      } else {
-        setInPageFullscreen(false);
-        setFullscreen(false);
-      }
-      if (session && !session.nativeWasOn) {
-        await api.setFullScreen(false).catch(() => undefined);
-      }
-    } finally {
-      fullscreenBusyRef.current = false;
+    const session = fullscreenSessionRef.current;
+    fullscreenSessionRef.current = null;
+    if (keepPage) {
+      setInPageFullscreen(true);
+      setFullscreen(true);
+    } else {
+      setInPageFullscreen(false);
+      setFullscreen(false);
     }
-  }, []);
+    if (shouldReleaseBorrowedNative(session)) {
+      await nativeCoordinator.request(false);
+    }
+  }, [nativeCoordinator]);
 
   const togglePlayerFullscreen = useCallback(() => {
     if (fullscreen && !inPageFullscreen) {
@@ -1227,26 +1285,33 @@ export default function Drama() {
       setFullscreen(false);
       setInPageFullscreen(false);
       if (narrowMode) setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (!fullscreen && narrowMode && isInPageFullscreen) {
       setFullscreen(false);
       setInPageFullscreen(false);
       setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (fullscreen) {
       void exitPlayerFullscreen(true);
       return;
     }
+    fullscreenSessionRef.current = beginLocalFullscreenSession(
+      fullscreenSessionRef.current,
+      nativeBaseline(),
+    );
     setInPageFullscreen(true);
     setFullscreen(true);
     setNarrowAutoSuppressed(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession, nativeBaseline]);
 
   const exitCurrentFullscreen = useCallback(() => {
     if (narrowMode && isInPageFullscreen && !fullscreen) {
       setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     if (!fullscreen && !isFullscreen) return;
@@ -1254,14 +1319,28 @@ export default function Drama() {
       setFullscreen(false);
       setInPageFullscreen(false);
       if (narrowMode) setNarrowAutoSuppressed(true);
+      releaseFullscreenSession();
       return;
     }
     void exitPlayerFullscreen(false);
-  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen]);
+  }, [fullscreen, inPageFullscreen, exitPlayerFullscreen, narrowMode, isInPageFullscreen, releaseFullscreenSession]);
 
-  // 播放页右上角热区：只负责应用窗口的窗体全屏 / 退出窗体全屏。
+  // F11 / 右上角热区：本地全屏激活时一次退出本地全屏并归还原生全屏，避免只切原生层
+  const exitAllFullscreen = useCallback(() => {
+    fullscreenSessionRef.current = null;
+    setFullscreen(false);
+    setInPageFullscreen(false);
+    if (narrowMode) setNarrowAutoSuppressed(true);
+    void nativeCoordinator.request(false);
+  }, [narrowMode, nativeCoordinator]);
+
+  // 播放页右上角热区：本地全屏时退出本地+窗体全屏；否则只开关窗体全屏。
   const toggleWindowFullscreen = () => {
-    void api.toggleFullScreen().catch(() => undefined);
+    if (isFullscreen) {
+      exitAllFullscreen();
+      return;
+    }
+    void nativeCoordinator.toggle();
   };
 
   // 最窄宽度→短剧模式：监听 760px 断点；初始最窄直接命中，拉宽恢复手动布局。
@@ -1280,8 +1359,8 @@ export default function Drama() {
   useEffect(() => () => {
     const session = fullscreenSessionRef.current;
     fullscreenSessionRef.current = null;
-    if (session && !session.nativeWasOn) void api.setFullScreen(false).catch(() => undefined);
-  }, []);
+    if (shouldReleaseBorrowedNative(session)) void nativeCoordinator.request(false);
+  }, [nativeCoordinator]);
 
   useEffect(() => {
     const sync = () => setOnline(navigator.onLine);
@@ -1293,43 +1372,54 @@ export default function Drama() {
     };
   }, []);
 
-  // 全屏/选集/移动端浮层时按 Esc 逐层关闭，再退出播放器全屏；不碰应用窗口全屏。
-  // 短剧模式下 effective 全屏也算一层，Esc 退出后抑制自动合成（见 toggleInPageFullscreen）。
+  // 注册页面级 Esc 协调器：App 统一先问本页；浮层/面板优先，再退本地全屏，最后才轮到 App 退原生全屏。
   useEffect(() => {
-    if (!isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !rightCardOpen && !downloadMode) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.target as HTMLElement | null)?.closest?.('input, textarea')) return;
-      if (document.querySelector('.ant-drawer-open, .ant-modal-wrap')) return;
-      event.preventDefault();
-      if (downloadMode) {
-        setDownloadMode(false);
-        setDownloadSelected(new Set());
-        return;
-      }
-      if (mobileMoreOpen) {
-        setMobileMoreOpen(false);
-        return;
-      }
-      if (mobileInfoOpen) {
-        setMobileInfoOpen(false);
-        return;
-      }
-      if (rightCardOpen) {
-        setRightCardOpen(false);
-        return;
-      }
-      if (episodesOpen) {
-        setEpisodesOpen(false);
-        setShortcutTipsOpen(false);
-        setEpisodePanelSeasonId('');
-        return;
-      }
-      exitCurrentFullscreen();
+    const controller = {
+      isLocalFullscreen: () => isFullscreen,
+      exitAllFullscreen: () => exitAllFullscreen(),
+      handleEscape: (): boolean => {
+        if (downloadMode) {
+          setDownloadMode(false);
+          setDownloadSelected(new Set());
+          return true;
+        }
+        if (mobileMoreOpen) {
+          setMobileMoreOpen(false);
+          return true;
+        }
+        if (mobileInfoOpen) {
+          setMobileInfoOpen(false);
+          return true;
+        }
+        if (rightCardOpen) {
+          setRightCardOpen(false);
+          return true;
+        }
+        if (episodesOpen) {
+          setEpisodesOpen(false);
+          setShortcutTipsOpen(false);
+          setEpisodePanelSeasonId('');
+          return true;
+        }
+        if (hasVisibleFullscreenOverlay(document)) return false;
+        if (isFullscreen) {
+          exitCurrentFullscreen();
+          return true;
+        }
+        return false;
+      },
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [episodesOpen, isFullscreen, mobileMoreOpen, mobileInfoOpen, rightCardOpen, downloadMode, exitCurrentFullscreen]);
+    return registerPageEscapeController(controller);
+  }, [
+    downloadMode,
+    episodesOpen,
+    exitAllFullscreen,
+    exitCurrentFullscreen,
+    isFullscreen,
+    mobileInfoOpen,
+    mobileMoreOpen,
+    rightCardOpen,
+  ]);
 
   // 退出全屏且不在竖屏模式时收起选集面板；竖屏窗口内仍保留。
   useEffect(() => {
@@ -1657,7 +1747,10 @@ export default function Drama() {
     setStreamChoice({ videoId: '', quality: '' });
     setQualityLoading(false);
     setQualityError('');
-    setPortrait(readPortrait(seriesId) === true);
+    const orientation = readDramaPlayerPrefs().orientation;
+    orientationRef.current = orientation;
+    manualPortraitOverrideRef.current = false;
+    setPortrait(resolveDramaOrientationPortrait(orientation, 0, 0));
     setDownloadMode(false);
     setDownloadSelected(new Set());
     setEpisodePanelSeasonId('');
@@ -1672,10 +1765,19 @@ export default function Drama() {
     setSeriesCommentCount(null);
     setNovelMap(null);
     setNovelChapters([]);
-    api
-      .dramaPlay(seriesId, pipMode ? (pipTarget?.videoId || navEpisode || '') : (navEpisode || saved?.videoId || ''), bootQuality)
+    const requestedVideo = pipMode
+      ? (pipTarget?.videoId || navEpisode || '')
+      : (navEpisode || saved?.videoId || '');
+    const loadPlay = (videoId: string) => (offlineMode
+      ? api.offlineDramaPlay(seriesId, videoId, bootQuality)
+      : api.dramaPlay(seriesId, videoId, bootQuality));
+    loadPlay(requestedVideo)
       .catch((err: Error) => {
-        // 断网启动时上次进度可能停在没下载的集上；退回让后端从已缓存的第一集打开。
+        // 离线入口或断网启动时，上次进度可能停在未下载集；退回从已缓存的第一集打开。
+        if (offlineMode) {
+          if (!requestedVideo) throw err;
+          return api.offlineDramaPlay(seriesId, '', bootQuality);
+        }
         if (!saved?.videoId || !/离线缓存/.test(String(err?.message || ''))) throw err;
         return api.dramaPlay(seriesId, '', bootQuality);
       })
@@ -1692,8 +1794,9 @@ export default function Drama() {
           res.episodes.map((episode) => episode.videoId),
           initialQuality,
         ).catch(() => undefined);
-        if (readPortrait(seriesId) == null) {
-          setPortrait(res.height > 0 && res.height >= res.width);
+        if (!manualPortraitOverrideRef.current) {
+          // metadata 就绪前先用响应宽高临时判定，真实 <video> 宽高到达后再校准。
+          setPortrait(resolveDramaOrientationPortrait(orientationRef.current, res.width, res.height));
         }
       })
       .catch((e: Error) => {
@@ -1708,7 +1811,7 @@ export default function Drama() {
     return () => {
       cancelled = true;
     };
-  }, [refreshDownloaded, seriesId, retryKey]);
+  }, [offlineMode, refreshDownloaded, seriesId, retryKey]);
 
   // 顶部「评 xxx」只取 total，count=1 足够，不拉整页评论。
   useEffect(() => {
@@ -2223,6 +2326,8 @@ export default function Drama() {
       autoPlay: opts?.autoPlay !== false,
       // 传 getter：用户在全剧播放中途调倍速后，跨集/换源重新应用的是最新倍速而不是建引擎时的旧值。
       playbackRate: () => mediaController.playbackRate,
+      // 每次新建流式转码 feeder/worker 时读取最新设置，当前会话不中断，下次起播/换集生效。
+      getTranscodePlan: resolveCurrentDramaTranscodePlan,
       onState: (state) => {
         if (seriesEngineRef.current !== engine) return;
         seriesStateRef.current = state;
@@ -2277,9 +2382,16 @@ export default function Drama() {
 
   const handleTogglePlayMode = useCallback(() => {
     const next: DramaPlayMode = playMode === 'series' ? 'episode' : 'series';
+    if (next === 'series' && !offlineMode) {
+      const cur = dataRef.current;
+      const total = cur?.episodes.length ?? 0;
+      if (shouldHintOnlineSeriesOffline(offlineMode, !!cur?.offline, downloaded.size, total)) {
+        toastInfo('在线全剧如在新集开头卡顿，可先整季离线下载，再从「离线内容」卡片的「离线全剧」进入');
+      }
+    }
     patchDramaPlayerPrefs({ playMode: next });
     setPlayMode(next);
-  }, [playMode]);
+  }, [downloaded.size, offlineMode, playMode]);
 
   // 全剧模式进度上报：停在未解锁集边界时，进度记在上一集末尾，不写到未解锁集上。
   const persistSeriesWatch = useCallback((force = false) => {
@@ -2878,10 +2990,23 @@ export default function Drama() {
     };
   }, [nativePipActive, pipMode]);
 
+  // 按真实 <video> 的 videoWidth/videoHeight 校准播放方向（自动档且本次会话未被手动覆盖）。
+  const syncPortraitFromVideo = () => {
+    if (manualPortraitOverrideRef.current) return;
+    const media = videoRef.current?.getVideoElement?.() ?? null;
+    if (!media) return;
+    const width = media.videoWidth;
+    const height = media.videoHeight;
+    if (!(width > 0 && height > 0)) return;
+    setPortrait(resolveDramaOrientationPortrait(orientationRef.current, width, height));
+  };
+
   // 元数据就绪后才能 seek，太靠前或快到结尾就不折腾了
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     const saved = savedRef.current;
+    // 全剧外部 video 也走这里，方向校准必须放在 seriesActiveRef 早退之前。
+    syncPortraitFromVideo();
     if (!v || !data) return;
     // 全剧模式的外部 video 由引擎负责 seek/恢复，这里不能按分集逻辑处理全局 currentTime。
     if (seriesActiveRef.current) return;
@@ -3455,11 +3580,9 @@ export default function Drama() {
   };
 
   const togglePortraitMode = () => {
-    setPortrait((value) => {
-      const next = !value;
-      writePortrait(seriesKey, next);
-      return next;
-    });
+    // 播放页内临时切换只影响当前观看布局，不写入/修改全局「播放方向」设置。
+    manualPortraitOverrideRef.current = true;
+    setPortrait((value) => !value);
   };
 
   const toggleDramaLike = async () => {
@@ -3692,6 +3815,9 @@ export default function Drama() {
       onLoadedMetadata: () => {
         onLoadedMetadata();
       },
+      onVideoResize: () => {
+        syncPortraitFromVideo();
+      },
       onCanPlay: () => {
         setWasmProgress(null);
         setPreparing(false);
@@ -3776,13 +3902,13 @@ export default function Drama() {
   // 右侧探索卡：同原著的其他改编 + 热播短剧推荐（首次展开时才去拉，不占首屏）
   // 探索栏与改编抽屉共用同一套分组：系列剧按季成组，其余进入其他改编
   const rightSeriesGroups = visibleSeriesGroups(
-    switchLayout.series,
+    seriesLayout.series,
     albumLayout.series,
     currentSeriesId,
   );
-  // 切换剧面板与探索栏共用同一口径：原著系列组过滤后为空时回退合集季分组。
+  // 切换剧面板与探索栏共用同一口径：原著系列组与合集季组按专辑/组键合并补全。
   const switchSeriesGroups = visibleSeriesGroups(
-    switchLayout.series,
+    seriesLayout.series,
     albumLayout.series,
     currentSeriesId,
   );
@@ -4750,6 +4876,11 @@ export default function Drama() {
                   {seriesState?.episodeTitle ? ` · ${seriesState.episodeTitle}` : ''}
                 </div>
               )}
+              {seriesActive && shouldHintOnlineSeriesOffline(offlineMode, !!data.offline, downloaded.size, data.episodes.length) && (
+                <div className="drama-series-offline-hint" role="note">
+                  在线全剧若在新集开头卡顿，可先整季离线下载，再到「离线内容」卡片点「离线全剧」
+                </div>
+              )}
               {seriesActive && seriesUnlockIndex != null && (() => {
                 const eps = toSeriesEpisodes(data);
                 const ep = eps[seriesUnlockIndex];
@@ -5382,7 +5513,7 @@ export default function Drama() {
               <section className="drama-switch-section">
                 <div className="drama-switch-section-title">系列剧</div>
                 {switchSeriesGroups.map((group) => (
-                  <section className="drama-switch-series" key={group.base}>
+                  <section className="drama-switch-series" key={group.key || group.base}>
                     <div className="drama-switch-series-head">
                       <div className="drama-switch-series-title">
                         <span className="drama-switch-series-prefix">系列剧 ·</span>
@@ -5592,7 +5723,7 @@ export default function Drama() {
                       <span>{rightSeriesGroups.length} 个系列</span>
                     </div>
                     {rightSeriesGroups.map((group) => (
-                      <div className="drama-rc-series" key={group.base}>
+                      <div className="drama-rc-series" key={group.key || group.base}>
                         <div className="drama-rc-series-head">
                           <div className="drama-rc-series-title">
                             <span className="drama-rc-series-prefix">系列</span>
@@ -5749,19 +5880,19 @@ export default function Drama() {
           antdTheme={antdDramaTheme}
         />
       )}
-      {data && theater && !isFullscreen && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
+      {data && theater && !episodesOpen && !mobileMoreOpen && !mobileInfoOpen && !downloadMode && (
         <>
           <button
             type="button"
-            className={`drama-fs-hotzone${nativeFullscreen ? ' is-active' : ''}${exploreExpanded ? ' is-side-open' : ''}`}
-            aria-label={nativeFullscreen ? '退出全屏' : '进入全屏'}
-            aria-pressed={nativeFullscreen}
+            className={`drama-fs-hotzone${isFullscreen || nativeFullscreen ? ' is-active' : ''}${exploreExpanded ? ' is-side-open' : ''}`}
+            aria-label={isFullscreen || nativeFullscreen ? '退出全屏' : '进入全屏'}
+            aria-pressed={isFullscreen || nativeFullscreen}
             onClick={toggleWindowFullscreen}
           >
             <span className="drama-fs-hotzone-shade" />
           </button>
           <span className="drama-fs-hotzone-hint" aria-hidden="true">
-            {nativeFullscreen ? '退出全屏' : '全屏'}
+            {isFullscreen || nativeFullscreen ? '退出全屏' : '全屏'}
           </span>
         </>
       )}

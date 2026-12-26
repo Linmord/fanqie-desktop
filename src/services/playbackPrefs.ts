@@ -1,4 +1,26 @@
 import { patchAccountState, readAccountState } from './accountState';
+import {
+  DRAMA_ORIENTATIONS,
+  DRAMA_ORIENTATION_LABEL,
+  DRAMA_ORIENTATION_OPTIONS,
+  normalizeDramaOrientation,
+  type DramaOrientation,
+} from './dramaOrientation';
+
+export {
+  DRAMA_ORIENTATIONS,
+  DRAMA_ORIENTATION_LABEL,
+  DRAMA_ORIENTATION_OPTIONS,
+};
+export type { DramaOrientation };
+import {
+  normalizeTranscodeCorePreference,
+  readTranscodeHardware,
+  resolveTranscodeJobPlan,
+  TRANSCODE_CORE_STORAGE_KEY,
+  type TranscodeCorePreference,
+  type TranscodeJobPlan,
+} from './transcodeCores';
 
 export const DRAMA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 export const DRAMA_RATIOS = ['contain', 'cover', 'fill'] as const;
@@ -21,6 +43,8 @@ export interface DramaPlayerPrefs {
   autoNext: boolean;
   /** 分集播放 / 全剧无缝长片播放；旧版本地数据缺省时为分集 */
   playMode: DramaPlayMode;
+  /** 播放方向：auto 按实际视频宽高决定；landscape/portrait 强制布局。缺省/非法为 auto */
+  orientation: DramaOrientation;
 }
 
 export const DRAMA_QUALITY_OPTIONS = [
@@ -64,6 +88,7 @@ export function normalizeDramaPlayerPrefs(raw: unknown): DramaPlayerPrefs {
     danmakuOn: record?.danmakuOn !== false,
     autoNext: record?.autoNext !== false,
     playMode: record?.playMode === 'series' ? 'series' : 'episode',
+    orientation: normalizeDramaOrientation(record),
   };
 }
 
@@ -87,4 +112,24 @@ export function readDramaQualityPreference(): string {
 
 export function writeDramaQualityPreference(quality: string) {
   patchAccountState({ [QUALITY_KEY]: quality });
+}
+
+export function readDramaTranscodeCorePreference(): TranscodeCorePreference {
+  return normalizeTranscodeCorePreference(
+    readAccountState<unknown>(TRANSCODE_CORE_STORAGE_KEY, undefined),
+  );
+}
+
+export function writeDramaTranscodeCorePreference(preference: TranscodeCorePreference) {
+  patchAccountState({ [TRANSCODE_CORE_STORAGE_KEY]: normalizeTranscodeCorePreference(preference) });
+}
+
+/** 按当前账号设置与本机核数/内存估算解析本次转码生效计划。 */
+export function resolveCurrentDramaTranscodePlan(): TranscodeJobPlan {
+  const hardware = readTranscodeHardware();
+  return resolveTranscodeJobPlan(
+    readDramaTranscodeCorePreference(),
+    hardware.reportedHardwareConcurrency ?? undefined,
+    hardware.deviceMemoryGb ?? undefined,
+  );
 }

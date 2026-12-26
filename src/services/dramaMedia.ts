@@ -1,4 +1,8 @@
-import { readDramaPlayerPrefs, type DramaRatio } from './playbackPrefs';
+import {
+  readDramaPlayerPrefs,
+  resolveCurrentDramaTranscodePlan,
+  type DramaRatio,
+} from './playbackPrefs';
 import { needsDramaH264Transcode } from './dramaTranscode';
 import { withDramaAuthToken } from './dramaQuality';
 import {
@@ -33,6 +37,8 @@ export interface DramaPipPlayer {
 
 export interface DramaMediaHandlers {
   onLoadedMetadata?: () => void;
+  /** 视频固有宽高变化（如全剧 MSE 换集/换源触发 resize） */
+  onVideoResize?: () => void;
   onCanPlay?: () => void;
   onPlay?: () => void;
   onPause?: () => void;
@@ -381,6 +387,7 @@ class MseStreamSession {
         worker.onmessage = (event: MessageEvent<WorkerMessage>) => this.handleMessage(event.data);
         worker.onerror = (event) => this.fail(new Error(event.message || 'bvc2 stream worker failed'));
         worker.onmessageerror = () => this.fail(new Error('bvc2 stream worker message error'));
+        const corePlan = resolveCurrentDramaTranscodePlan();
         worker.postMessage({
           type: 'stream-transcode',
           id: this.jobId,
@@ -388,6 +395,9 @@ class MseStreamSession {
           crf: BVC2_STREAM_CRF,
           preset: BVC2_PRESET,
           startTime: this.startTime,
+          cores: corePlan.effectiveCores,
+          decodeThreads: corePlan.decode,
+          encodeThreads: corePlan.encode,
         });
         this.flowTimer = window.setInterval(() => this.checkBackpressure(), 300);
       } catch (err) {
@@ -1136,12 +1146,16 @@ class NativeVideoPlayer {
         }
         if (data.type === 'done') finish(null, data.buffer);
       };
+      const corePlan = resolveCurrentDramaTranscodePlan();
       worker.postMessage({
         type: 'transcode',
         id: job,
         source: input,
         crf: BVC2_CRF,
         preset: BVC2_PRESET,
+        cores: corePlan.effectiveCores,
+        decodeThreads: corePlan.decode,
+        encodeThreads: corePlan.encode,
       });
     });
   }
@@ -1487,6 +1501,7 @@ export class DramaMediaController implements DramaMediaElement {
     });
     add('resize', () => {
       if (video.videoWidth > 0 && video.videoHeight > 0) this.setVideoSize(video.videoWidth, video.videoHeight);
+      this.handlers.onVideoResize?.();
     });
     add('canplay', () => {
       this.canPlayFired = true;

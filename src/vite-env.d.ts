@@ -44,6 +44,8 @@ interface NativeAPI {
   rankBoard(id: string, limit?: number): Promise<import('./types').RankBoardResult>;
   /** 短剧：拿分集与直连播放地址；videoId 为空时后端挑第一集能看的 */
   dramaPlay(seriesId: string, videoId?: string, quality?: string): Promise<import('./types').DramaPlay>;
+  /** 短剧：只取本地已下载分集的离线全剧播放数据（离线/下载区全剧连播用） */
+  offlineDramaPlay?(seriesId: string, videoId?: string, quality?: string): Promise<import('./types').DramaPlay>;
   /** 短剧：按需补齐当前集可切换的清晰度列表（离线元数据或 App 多档通道） */
   dramaResolutions?(videoId: string): Promise<{
     resolutions: import('./types').DramaResolution[];
@@ -145,9 +147,10 @@ interface NativeAPI {
   /** 老板键 ⌥+Q 是否注册成功（被其他 App 占用时为 false） */
   bossKeyRegistered(): Promise<boolean>;
   isFullScreen(): Promise<boolean>;
-  toggleFullScreen(): Promise<void>;
-  /** 直接指定全屏状态：桌面壳走系统级全屏，浏览器退回网页全屏 */
-  setFullScreen?(on: boolean): Promise<void>;
+  /** 切换原生/网页全屏，返回切换后实际生效的状态 */
+  toggleFullScreen(): Promise<boolean>;
+  /** 直接指定全屏状态：桌面壳走系统级全屏，浏览器退回网页全屏；返回实际生效的状态 */
+  setFullScreen?(on: boolean): Promise<boolean>;
   /** 返回取消监听的函数 */
   onFullScreenChange(cb: (fullScreen: boolean) => void): () => void;
 

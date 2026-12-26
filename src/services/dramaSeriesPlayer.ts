@@ -15,6 +15,7 @@
  */
 
 import {
+  fmp4InitCompatible,
   isTimeBuffered,
   offsetFmp4Tfdt,
   parseFmp4InitInfo,
@@ -22,6 +23,10 @@ import {
   type Fmp4TrackTimescalesDetailed,
 } from './dramaMseUtils.ts';
 import { withDramaAuthToken } from './dramaQuality.ts';
+import {
+  resolveTranscodeJobPlan,
+  type TranscodeJobPlan,
+} from './transcodeCores.ts';
 
 export interface SeriesEpisode {
   videoId: string;
@@ -52,6 +57,16 @@ export interface SeriesLocation {
 function finiteDuration(value: unknown): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * 选取全剧时间轴的单集时长：优先服务端返回的视频解码跨度
+ * （X-Drama-Video-Duration），让下一集的视频 tfdt 正好接在上一集视频解码
+ * 结束点上；缺失/非法时回退到容器总时长（X-Drama-Duration）。
+ */
+export function pickEpisodeTimelineDuration(videoHeader: unknown, fallbackHeader: unknown): number {
+  const video = finiteDuration(videoHeader);
+  return video > 0 ? video : finiteDuration(fallbackHeader);
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -574,6 +589,8 @@ export interface DramaSeriesEngineOptions {
   sourceUrlForEpisode?: (episode: SeriesTimelineEpisode, quality: string) => string;
   fetchImpl?: typeof fetch;
   createWorker?: () => Worker;
+  /** 当前 VVC 转码核心数计划；页面传入读取账号设置的实现，缺省按自动档。 */
+  getTranscodePlan?: () => TranscodeJobPlan;
   createMediaSource?: () => MediaSource;
   onState?: (state: SeriesEngineState) => void;
   onEpisodeChange?: (episodeIndex: number, episode: SeriesTimelineEpisode, localTime: number) => void;
@@ -629,6 +646,7 @@ class TranscodeFeeder {
   constructor(
     source: string,
     createWorker: () => Worker,
+    plan?: TranscodeJobPlan,
   ) {
     this.source = source;
     this.worker = null;
@@ -649,6 +667,11 @@ class TranscodeFeeder {
         crf: 27,
         preset: 0,
         startTime: 0,
+        cores: plan?.effectiveCores,
+        decodeThreads: plan?.decode,
+        encodeThreads: plan?.encode,
+        // 全剧流式转码边转边 append，不需要 worker 在内存里拼整集缓存。
+        accumulate: false,
       });
     } catch (error) {
       this.pushEvent({ kind: 'error', error: error instanceof Error ? error : new Error(String(error)) });
@@ -804,12 +827,15 @@ export class DramaSeriesEngine {
   private readonly options: DramaSeriesEngineOptions;
   private readonly fetchImpl: typeof fetch;
   private readonly createWorker: () => Worker;
+  private readonly getTranscodePlan: () => TranscodeJobPlan;
   private readonly createMediaSource: () => MediaSource;
   private timeline: SeriesTimeline;
   private mediaSource: MediaSource | null = null;
   private objectUrl = '';
   private sourceBuffer: SourceBuffer | null = null;
   private sourceBufferMime = '';
+  /** 当前 SourceBuffer 已追加的 init 段，用于跨集复用兼容解码配置，避免重建解码器。 */
+  private appendedInit: Uint8Array | null = null;
   private gen = 0;
   private disposed = false;
   private cursor: SeriesFetchCursor = { episodeIndex: 0, localStart: 0 };
@@ -843,6 +869,12 @@ export class DramaSeriesEngine {
     this.timeline = buildSeriesTimeline(options.episodes);
     this.fetchImpl = options.fetchImpl || ((input, init) => fetch(input, init));
     this.createWorker = options.createWorker || (() => new Worker('/workers/bvc2-worker.js', { type: 'module' }));
+    this.getTranscodePlan = options.getTranscodePlan || (() => {
+      const nav = typeof navigator !== 'undefined'
+        ? navigator as Navigator & { deviceMemory?: number }
+        : null;
+      return resolveTranscodeJobPlan('auto', nav?.hardwareConcurrency, nav?.deviceMemory);
+    });
     this.createMediaSource = options.createMediaSource || (() => new MediaSource());
   }
 
@@ -1350,6 +1382,7 @@ export class DramaSeriesEngine {
         try {
           changeType.call(existing, mime);
           this.sourceBufferMime = mime;
+          this.appendedInit = null;
           try {
             existing.mode = 'segments';
             existing.timestampOffset = 0;
@@ -1368,6 +1401,7 @@ export class DramaSeriesEngine {
       }
       this.sourceBuffer = null;
       this.sourceBufferMime = '';
+      this.appendedInit = null;
       // 给浏览器一个宏任务释放 SourceBuffer 槽位
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     }
@@ -1397,6 +1431,7 @@ export class DramaSeriesEngine {
     }
     this.sourceBuffer = sb;
     this.sourceBufferMime = mime;
+    this.appendedInit = null;
   }
 
   private async appendBytes(bytes: Uint8Array, gen: number, retryOnQuota = true): Promise<void> {
@@ -1459,6 +1494,15 @@ export class DramaSeriesEngine {
     throw new Error('MSE 缓冲回收后仍无法追加片段');
   }
 
+  private async appendInitIfNeeded(bytes: Uint8Array, gen: number): Promise<void> {
+    if (this.appendedInit && fmp4InitCompatible(this.appendedInit, bytes)) {
+      // 同一条 MSE 时间轴上跨集复用解码配置：跳过重复 init append，避免解码器重配等待下一关键帧。
+      return;
+    }
+    await this.appendBytes(bytes, gen);
+    this.appendedInit = bytes.slice();
+  }
+
   private async prepareEpisode(index: number, gen: number): Promise<void> {
     const ep = this.timeline.episodes[index];
     if (!ep) throw new Error('全剧分集不存在');
@@ -1472,7 +1516,10 @@ export class DramaSeriesEngine {
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (gen !== this.gen) throw abortError();
         const headerMime = (res.headers.get('X-Drama-Mime') || '').trim();
-        const headerDuration = Number(res.headers.get('X-Drama-Duration') || '0');
+        const headerDuration = pickEpisodeTimelineDuration(
+          res.headers.get('X-Drama-Video-Duration'),
+          res.headers.get('X-Drama-Duration'),
+        );
         let mime = headerMime;
         if (!mime) {
           try {
@@ -1507,12 +1554,16 @@ export class DramaSeriesEngine {
         void updated;
       }
       await this.ensureSourceBuffer(remuxInit.mime, gen);
-      await this.appendBytes(remuxInit.bytes, gen);
+      await this.appendInitIfNeeded(remuxInit.bytes, gen);
       this.prepared = { index, mode: 'remux', mime: remuxInit.mime };
       return;
     }
     // WASM 流式转码兜底（worker 内 fetch 源片同样带 token）
-    const feeder = new TranscodeFeeder(withDramaAuthToken(this.transcodeSourceUrl(ep)), this.createWorker);
+    const feeder = new TranscodeFeeder(
+      withDramaAuthToken(this.transcodeSourceUrl(ep)),
+      this.createWorker,
+      this.getTranscodePlan(),
+    );
     let init: Awaited<ReturnType<TranscodeFeeder['start']>>;
     try {
       init = await feeder.start();
@@ -1529,7 +1580,7 @@ export class DramaSeriesEngine {
       this.updateTimelineDuration(index, init.duration);
     }
     await this.ensureSourceBuffer(init.mime, gen);
-    await this.appendBytes(init.bytes, gen);
+    await this.appendInitIfNeeded(init.bytes, gen);
     this.prepared = {
       index,
       mode: 'transcode',
@@ -1722,6 +1773,7 @@ export class DramaSeriesEngine {
           if (gen !== this.gen) throw abortError();
           if (next.kind === 'done') {
             this.cursor = { episodeIndex: request.episodeIndex + 1, localStart: 0 };
+            feeder.dispose();
             this.prepared = null;
             skipWindow = true;
             break;
